@@ -38,9 +38,9 @@ A sequência de calendário permite comparar mudanças isoladas. A sprint 09 dep
 
 ### Sprint 03 · #5 · 01–14 fev
 
-- [ ] Consolidar em `GrassDistributionSampler` a geração por seed e coordenadas inteiras da célula. Verificar a escala atual de Perlin e Voronoi em terrenos de tamanhos diferentes. Adicionar escala mundial e mapa de densidade opcional com valor neutro 1, preservando o modo existente para cenas antigas.
-- [ ] Comparar registros ordenados por célula e índice da planta após geração normal, inversa, mudança de tamanho do chunk e invalidação parcial. Testar máscara zero, cheia e em gradiente.
-- **Aceite** — mesmas posições e espécies com parâmetros idênticos, máscara zero sem vegetação e nenhuma mudança fora da região editada. Anexar resultado da comparação e visualização da máscara.
+- [x] Consolidar em `GrassDistributionSampler` a geração por seed e coordenadas inteiras da célula. Verificar a escala atual de Perlin e Voronoi em terrenos de tamanhos diferentes. Adicionar escala mundial e mapa de densidade opcional com valor neutro 1, preservando o modo existente para cenas antigas.
+- [x] Comparar registros ordenados por célula e índice da planta após geração normal, inversa, mudança de tamanho do chunk e invalidação parcial. Testar máscara zero, cheia e em gradiente.
+- **Aceite** — concluído em [docs/validacao/sprint-03/README.md](validacao/sprint-03/README.md): **62/62 Edit Mode** e **8/8 Play Mode** aprovados (`70/70`), **`0` divergências** entre ordem normal, inversa, `chunkSize` `8/16/32` e fora da região editada, máscara zero com `0` plantas, gradiente monotônico (`172 → 539 → 826 → 1.100`), continuidade entre terrenos adjacentes em `WorldMeters`, e visualização anexada ([density-mask-comparison.png](validacao/sprint-03/density-mask-comparison.png), [world-scale-noise-continuity.png](validacao/sprint-03/world-scale-noise-continuity.png), [determinism-comparison.md](validacao/sprint-03/determinism-comparison.md)).
 
 ### Sprint 04 · #6 · 15–28 fev
 

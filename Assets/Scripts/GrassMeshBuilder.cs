@@ -85,7 +85,11 @@ public class GrassMeshBuilder
         bool markNoLongerReadableInRuntime = false,
         long maxMemoryBudgetBytes = 0L,
         GrassDistributionMode distributionMode = GrassDistributionMode.LegacyIndividual,
-        float targetBladesPerSquareMeter = 12f)
+        float targetBladesPerSquareMeter = 12f,
+        GrassNoiseSpaceMode noiseSpaceMode = GrassNoiseSpaceMode.NormalizedLegacy,
+        float perlinWorldScaleMeters = 24f,
+        float clumpingWorldScaleMeters = 12f,
+        Texture2D densityMap = null)
     {
         Stopwatch sw = Stopwatch.StartNew();
 
@@ -119,6 +123,10 @@ public class GrassMeshBuilder
             MinTextureWeight = minTextureWeight,
             PerlinNoiseScale = perlinNoiseScale,
             ClumpingScale = clumpingScale,
+            NoiseSpaceMode = noiseSpaceMode,
+            PerlinWorldScaleMeters = perlinWorldScaleMeters,
+            ClumpingWorldScaleMeters = clumpingWorldScaleMeters,
+            DensityMap = densityMap,
             MinimumAcceptableNoise = minimumAcceptableNoise,
             TerrainNormalBlend = terrainNormalBlend,
             MinScaleMultiplier = minScaleMultiplier,

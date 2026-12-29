@@ -501,4 +501,64 @@ public class GrassPlayModeTests
             DestroyTerrainBundle(terrainGo, td, layers, texs);
         }
     }
+
+    [UnityTest]
+    public IEnumerator Sprint03_PlayMode_StreamingPartialInvalidation_UpdatesOnlyEditedDensityMaskRegion()
+    {
+        CreateSlopedDisplacedTerrain(Vector3.zero, new Vector3(128f, 8f, 128f), out var terrainGo, out _, out var td, out var layers, out var texs);
+        GameObject camGo = new GameObject("Sprint03StreamCam");
+        Camera cam = camGo.AddComponent<Camera>();
+        cam.tag = "MainCamera";
+        camGo.transform.position = new Vector3(64f, 6f, 64f);
+        camGo.transform.LookAt(new Vector3(64f, 2f, 96f));
+
+        Texture2D maskTex = new Texture2D(32, 32, TextureFormat.RGBA32, false, true);
+        for (int y = 0; y < 32; y++)
+            for (int x = 0; x < 32; x++)
+                maskTex.SetPixel(x, y, Color.white);
+        maskTex.Apply(false, false);
+
+        try
+        {
+            GrassGenerationController ctrl = terrainGo.AddComponent<GrassGenerationController>();
+            ctrl.InjectDefaultTestData();
+            ctrl.ApplyLushFieldPreset(205f, enableExtendedFill11: false, nearDensityMultiplier: 1.0f, budgetMiB: 128f);
+            ctrl.SetReferenceCamera(cam);
+
+            var noiseModeField = typeof(GrassGenerationController).GetField("_noiseSpaceMode", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+            var maskField = typeof(GrassGenerationController).GetField("_densityMap", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+            var minNoiseField = typeof(GrassGenerationController).GetField("_minimumAcceptableNoise", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+            noiseModeField.SetValue(ctrl, GrassNoiseSpaceMode.WorldMeters);
+            maskField.SetValue(ctrl, maskTex);
+            minNoiseField.SetValue(ctrl, 0f);
+
+            ctrl.GenerateGrass();
+            for (int f = 0; f < 40; f++) yield return null;
+
+            int beforeInstances = ctrl.IndirectRenderer.ResidentInstanceCount;
+            Assert.Greater(beforeInstances, 100, "Streaming inicial com máscara cheia deve carregar instâncias.");
+
+            // Zera metade esquerda da máscara (X < 64 m) e invalida apenas essa região
+            for (int y = 0; y < 32; y++)
+                for (int x = 0; x < 16; x++)
+                    maskTex.SetPixel(x, y, Color.black);
+            maskTex.Apply(false, false);
+
+            Bounds editedHalf = new Bounds(new Vector3(32f, 4f, 64f), new Vector3(60f, 16f, 124f));
+            int invalidated = ctrl.InvalidateTerrainRegion(editedHalf);
+            Assert.Greater(invalidated, 0, "InvalidateTerrainRegion deve invalidar os chunks da metade editada.");
+
+            for (int f = 0; f < 40; f++) yield return null;
+
+            int afterInstances = ctrl.IndirectRenderer.ResidentInstanceCount;
+            Assert.Less(afterInstances, beforeInstances, "Após zerar metade da máscara e invalidar a região, o total residente deve reduzir.");
+            Assert.Greater(afterInstances, 0, "A metade não editada deve permanecer povoada.");
+        }
+        finally
+        {
+            Object.Destroy(maskTex);
+            Object.Destroy(camGo);
+            DestroyTerrainBundle(terrainGo, td, layers, texs);
+        }
+    }
 }

@@ -803,6 +803,7 @@ public class GrassStreamingManager
         {
             _sampler.TerrainProcessor.RefreshAlphamapRegion(worldBounds);
             _sampler.TerrainProcessor.RefreshHeightmapRegion(worldBounds);
+            _sampler.RefreshDensityMapCache();
         }
 
         if (_inProgressBuild.IsActive)

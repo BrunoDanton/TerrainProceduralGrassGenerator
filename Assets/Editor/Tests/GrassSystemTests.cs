@@ -4015,6 +4015,309 @@ public class GrassSystemTests
         }
     }
 
+    [Test]
+    public void Sprint03_WorldScaleNoise_IndependentOfTerrainSizeAndContinuousAcrossAdjacentTerrains()
+    {
+        GrassDistributionSettings worldSettings = new GrassDistributionSettings
+        {
+            NoiseSpaceMode = GrassNoiseSpaceMode.WorldMeters,
+            PerlinWorldScaleMeters = 20f,
+            ClumpingWorldScaleMeters = 10f,
+            PerlinNoiseScale = 0.1f,
+            ClumpingScale = 10f,
+            MinimumAcceptableNoise = 0.25f
+        };
+
+        // 1. Mesmo ponto mundial (37.5, 42.25) em terreno de 64 m vs terreno de 512 m deve produzir score bit-a-bit idêntico
+        float scoreOn64m = GrassDistributionSampler.EvaluateNoiseScore(37.5f / 64f, 42.25f / 64f, 37.5f, 42.25f, worldSettings);
+        float scoreOn512m = GrassDistributionSampler.EvaluateNoiseScore(37.5f / 512f, 42.25f / 512f, 37.5f, 42.25f, worldSettings);
+        Assert.AreEqual(scoreOn64m, scoreOn512m, 0f, "Em WorldMeters, o ruído Perlin+Voronoi não pode depender do tamanho do terreno.");
+
+        // 2. Continuidade exata na costura X=128 m entre Terreno A [0..128] e Terreno B [128..256]
+        float seamA = GrassDistributionSampler.EvaluateNoiseScore(1.0f, 0.5f, 128.0f, 64.0f, worldSettings);
+        float seamB = GrassDistributionSampler.EvaluateNoiseScore(0.0f, 0.5f, 128.0f, 64.0f, worldSettings);
+        Assert.AreEqual(seamA, seamB, 0f, "Na costura entre terrenos adjacentes, WorldMeters deve retornar valor idêntico.");
+
+        float leftOfSeam = GrassDistributionSampler.EvaluateNoiseScore(127.95f / 128f, 0.5f, 127.95f, 64.0f, worldSettings);
+        float rightOfSeam = GrassDistributionSampler.EvaluateNoiseScore(0.05f / 128f, 0.5f, 128.05f, 64.0f, worldSettings);
+        Assert.Less(Mathf.Abs(leftOfSeam - rightOfSeam), 0.03f, "A transição através da fronteira entre terrenos adjacentes deve ser contínua.");
+
+        // 3. Modo NormalizedLegacy preserva exatamente a fórmula legada (depende de u,v normalizados)
+        GrassDistributionSettings legacySettings = worldSettings;
+        legacySettings.NoiseSpaceMode = GrassNoiseSpaceMode.NormalizedLegacy;
+        float leg64 = GrassDistributionSampler.EvaluateNoiseScore(37.5f / 64f, 42.25f / 64f, 37.5f, 42.25f, legacySettings);
+        float leg512 = GrassDistributionSampler.EvaluateNoiseScore(37.5f / 512f, 42.25f / 512f, 37.5f, 42.25f, legacySettings);
+        Assert.AreNotEqual(leg64, leg512, "NormalizedLegacy deve preservar o comportamento existente baseado em UV normalizado.");
+    }
+
+    [Test]
+    public void Sprint03_DeterministicOrderInvariance_NormalReverseChunkSizeAndPartialInvalidation()
+    {
+        CreateTestTerrain(new Vector3(10f, 0f, -20f), new Vector3(64f, 8f, 64f), out var terrainGo, out var terrain, out var td, out var l0, out var l1);
+        Texture2D maskTex = new Texture2D(32, 32, TextureFormat.RGBA32, false, true);
+        for (int y = 0; y < 32; y++)
+            for (int x = 0; x < 32; x++)
+                maskTex.SetPixel(x, y, Color.white);
+        maskTex.Apply(false, false);
+
+        try
+        {
+            TerrainDataProcessor proc = new TerrainDataProcessor();
+            Assert.IsTrue(proc.TryInitialize(terrain));
+
+            List<GrassLayerConfig> layers = new List<GrassLayerConfig> { new GrassLayerConfig(0, true), new GrassLayerConfig(1, true) };
+            List<BladeSegment> segs = new List<BladeSegment> { new BladeSegment(0.03f, 0.5f) };
+            List<BladeType> species = new List<BladeType>
+            {
+                new BladeType("SpA", new Vector2(0.06f, 0.6f), 1f, segs),
+                new BladeType("SpB", new Vector2(0.05f, 0.9f), 1f, segs)
+            };
+
+            GrassDistributionSettings settings = new GrassDistributionSettings
+            {
+                ChunkSize = 16,
+                GrassDensity = 2,
+                TargetBladesPerSquareMeter = 6f,
+                DistributionMode = GrassDistributionMode.Clumps,
+                DistributionVersion = GrassDistributionVersion.ProgressiveV2,
+                LeafDispersion = 0.4f,
+                MinTextureWeight = 0.1f,
+                NoiseSpaceMode = GrassNoiseSpaceMode.WorldMeters,
+                PerlinWorldScaleMeters = 18f,
+                ClumpingWorldScaleMeters = 9f,
+                DensityMap = maskTex,
+                MinimumAcceptableNoise = 0.15f,
+                TerrainNormalBlend = 0.7f,
+                MinScaleMultiplier = 0.8f,
+                MaxScaleMultiplier = 1.2f,
+                HasTerrainColorMap = true,
+                Seed = 2027
+            };
+
+            GrassDistributionSampler sampler = new GrassDistributionSampler(proc, layers, species, settings);
+
+            List<GrassBladeSample> CollectChunks(int chunkSz, bool reverseOrder)
+            {
+                sampler.GetChunkGridDimensions(chunkSz, out int cxCount, out int czCount);
+                List<GrassBladeSample> all = new List<GrassBladeSample>();
+                List<GrassBladeSample> scratch = new List<GrassBladeSample>();
+                if (!reverseOrder)
+                {
+                    for (int cx = 0; cx < cxCount; cx++)
+                        for (int cz = 0; cz < czCount; cz++)
+                        {
+                            sampler.SampleChunkProgressive(cx, cz, chunkSz, 0f, 1f, scratch, out _, out _);
+                            all.AddRange(scratch);
+                        }
+                }
+                else
+                {
+                    for (int cx = cxCount - 1; cx >= 0; cx--)
+                        for (int cz = czCount - 1; cz >= 0; cz--)
+                        {
+                            sampler.SampleChunkProgressive(cx, cz, chunkSz, 0f, 1f, scratch, out _, out _);
+                            all.AddRange(scratch);
+                        }
+                }
+                GrassDistributionSampler.SortSamplesByCellAndAttempt(all);
+                return all;
+            }
+
+            List<GrassBladeSample> normal16 = CollectChunks(16, reverseOrder: false);
+            List<GrassBladeSample> reverse16 = CollectChunks(16, reverseOrder: true);
+            List<GrassBladeSample> normal32 = CollectChunks(32, reverseOrder: false);
+            List<GrassBladeSample> normal8 = CollectChunks(8, reverseOrder: false);
+
+            Assert.Greater(normal16.Count, 100, "Deve gerar amostra representativa para comparação determinística.");
+
+            void AssertExactMatch(List<GrassBladeSample> a, List<GrassBladeSample> b, string label)
+            {
+                Assert.AreEqual(a.Count, b.Count, $"{label}: contagem total deve ser idêntica.");
+                for (int i = 0; i < a.Count; i++)
+                {
+                    Assert.AreEqual(a[i].SourceCellX, b[i].SourceCellX, $"{label}[{i}].SourceCellX");
+                    Assert.AreEqual(a[i].SourceCellZ, b[i].SourceCellZ, $"{label}[{i}].SourceCellZ");
+                    Assert.AreEqual(a[i].SourceAttemptIndex, b[i].SourceAttemptIndex, $"{label}[{i}].SourceAttemptIndex");
+                    Assert.AreEqual(a[i].BladeTypeIndex, b[i].BladeTypeIndex, $"{label}[{i}].BladeTypeIndex");
+                    Assert.AreEqual(a[i].RootWorldPosition, b[i].RootWorldPosition, $"{label}[{i}].RootWorldPosition");
+                    Assert.AreEqual(a[i].YawRadians, b[i].YawRadians, 0f, $"{label}[{i}].YawRadians");
+                    Assert.AreEqual(a[i].Scale, b[i].Scale, 0f, $"{label}[{i}].Scale");
+                }
+            }
+
+            AssertExactMatch(normal16, reverse16, "Ordem inversa (16m)");
+            AssertExactMatch(normal16, normal32, "Mudança de chunkSize (16m -> 32m)");
+            AssertExactMatch(normal16, normal8, "Mudança de chunkSize (16m -> 8m)");
+
+            // Invalidação parcial: zera apenas o quadrante superior direito da máscara [16..32)×[16..32)
+            for (int y = 16; y < 32; y++)
+                for (int x = 16; x < 32; x++)
+                    maskTex.SetPixel(x, y, Color.black);
+            maskTex.Apply(false, false);
+            sampler.RefreshDensityMapCache();
+
+            List<GrassBladeSample> afterPartialEdit = CollectChunks(16, reverseOrder: false);
+
+            // Nenhuma planta no interior estrito da região zerada (células >= 36 em terreno 64×64)
+            int insideZeroed = 0;
+            for (int i = 0; i < afterPartialEdit.Count; i++)
+                if (afterPartialEdit[i].SourceCellX >= 36 && afterPartialEdit[i].SourceCellZ >= 36)
+                    insideZeroed++;
+            Assert.AreEqual(0, insideZeroed, "Região zerada na máscara não deve conter nenhuma vegetação.");
+
+            // Nenhuma mudança fora da região editada (quadrante inferior esquerdo [0..28)×[0..28))
+            List<GrassBladeSample> beforeOutside = normal16.FindAll(s => s.SourceCellX < 28 && s.SourceCellZ < 28);
+            List<GrassBladeSample> afterOutside = afterPartialEdit.FindAll(s => s.SourceCellX < 28 && s.SourceCellZ < 28);
+            Assert.Greater(beforeOutside.Count, 20);
+            AssertExactMatch(beforeOutside, afterOutside, "Fora da região editada");
+        }
+        finally
+        {
+            Object.DestroyImmediate(maskTex);
+            CleanupTestTerrain(terrainGo, td, l0, l1);
+        }
+    }
+
+    [Test]
+    public void Sprint03_DensityMask_ZeroFullGradientAndCoverageMapParity()
+    {
+        CreateTestTerrain(Vector3.zero, new Vector3(64f, 8f, 64f), out var terrainGo, out var terrain, out var td, out var l0, out var l1);
+        Texture2D zeroMask = new Texture2D(32, 32, TextureFormat.RGBA32, false, true);
+        Texture2D fullMask = new Texture2D(32, 32, TextureFormat.RGBA32, false, true);
+        Texture2D gradMask = new Texture2D(32, 32, TextureFormat.RGBA32, false, true);
+
+        for (int y = 0; y < 32; y++)
+        {
+            for (int x = 0; x < 32; x++)
+            {
+                float g = x / 31f;
+                zeroMask.SetPixel(x, y, Color.black);
+                fullMask.SetPixel(x, y, Color.white);
+                gradMask.SetPixel(x, y, new Color(g, g, g, 1f));
+            }
+        }
+        zeroMask.Apply(false, false);
+        fullMask.Apply(false, false);
+        gradMask.Apply(false, false);
+
+        GrassCoverageMapGenerator.CoverageGenerationResult zeroCov = default;
+        GrassCoverageMapGenerator.CoverageGenerationResult gradCov = default;
+
+        try
+        {
+            TerrainDataProcessor proc = new TerrainDataProcessor();
+            Assert.IsTrue(proc.TryInitialize(terrain));
+            List<GrassLayerConfig> layers = new List<GrassLayerConfig> { new GrassLayerConfig(0, true), new GrassLayerConfig(1, true) };
+            List<BladeSegment> segs = new List<BladeSegment> { new BladeSegment(0.03f, 0.5f) };
+            List<BladeType> species = new List<BladeType> { new BladeType("MaskSp", new Vector2(0.06f, 0.7f), 5f, segs) };
+
+            GrassDistributionSettings BuildSettings(Texture2D mask) => new GrassDistributionSettings
+            {
+                ChunkSize = 32,
+                GrassDensity = 2,
+                TargetBladesPerSquareMeter = 10f,
+                DistributionMode = GrassDistributionMode.Clumps,
+                DistributionVersion = GrassDistributionVersion.ProgressiveV2,
+                LeafDispersion = 0.25f,
+                MinTextureWeight = 0.1f,
+                NoiseSpaceMode = GrassNoiseSpaceMode.WorldMeters,
+                PerlinWorldScaleMeters = 24f,
+                ClumpingWorldScaleMeters = 12f,
+                DensityMap = mask,
+                MinimumAcceptableNoise = 0f,
+                TerrainNormalBlend = 0.7f,
+                MinScaleMultiplier = 1f,
+                MaxScaleMultiplier = 1f,
+                HasTerrainColorMap = true,
+                Seed = 1337
+            };
+
+            List<GrassBladeSample> batchNull = new List<GrassBladeSample>();
+            List<GrassBladeSample> batchFull = new List<GrassBladeSample>();
+            List<GrassBladeSample> batchZero = new List<GrassBladeSample>();
+            List<GrassBladeSample> batchGrad = new List<GrassBladeSample>();
+
+            new GrassDistributionSampler(proc, layers, species, BuildSettings(null)).SampleCellRangeProgressive(0, 64, 0, 64, 0f, 1f, batchNull, out _, out _);
+            new GrassDistributionSampler(proc, layers, species, BuildSettings(fullMask)).SampleCellRangeProgressive(0, 64, 0, 64, 0f, 1f, batchFull, out _, out _);
+            new GrassDistributionSampler(proc, layers, species, BuildSettings(zeroMask)).SampleCellRangeProgressive(0, 64, 0, 64, 0f, 1f, batchZero, out _, out _);
+            new GrassDistributionSampler(proc, layers, species, BuildSettings(gradMask)).SampleCellRangeProgressive(0, 64, 0, 64, 0f, 1f, batchGrad, out _, out _);
+
+            // 1. Máscara nula (neutro=1) == Máscara cheia (1.0)
+            Assert.Greater(batchNull.Count, 500);
+            Assert.AreEqual(batchNull.Count, batchFull.Count, "Máscara cheia (1,0) deve ser idêntica ao neutro (null).");
+            for (int i = 0; i < batchNull.Count; i++)
+                Assert.AreEqual(batchNull[i].RootWorldPosition, batchFull[i].RootWorldPosition);
+
+            // 2. Máscara zero == 0 plantas + Coverage Map zerado
+            Assert.AreEqual(0, batchZero.Count, "Máscara zero deve gerar exatamente 0 plantas.");
+            zeroCov = GrassCoverageMapGenerator.GenerateFullMaps(proc, layers, species, BuildSettings(zeroMask), resolution: 64, generateMeanColorMap: false);
+            Assert.AreEqual(0f, zeroCov.AverageCoveredFraction, 1e-5f, "Mapa de cobertura com máscara zero deve ter 0% de cobertura.");
+
+            // 3. Máscara em gradiente (0 -> 1 ao longo de X): crescimento estritamente monotônico por quartil
+            int[] quartiles = new int[4];
+            for (int i = 0; i < batchGrad.Count; i++)
+            {
+                int q = Mathf.Clamp(batchGrad[i].SourceCellX / 16, 0, 3);
+                quartiles[q]++;
+            }
+            Assert.Less(quartiles[0], quartiles[1], $"Gradiente deve crescer do Q0 ({quartiles[0]}) para Q1 ({quartiles[1]}).");
+            Assert.Less(quartiles[1], quartiles[2], $"Gradiente deve crescer do Q1 ({quartiles[1]}) para Q2 ({quartiles[2]}).");
+            Assert.Less(quartiles[2], quartiles[3], $"Gradiente deve crescer do Q2 ({quartiles[2]}) para Q3 ({quartiles[3]}).");
+
+            gradCov = GrassCoverageMapGenerator.GenerateFullMaps(proc, layers, species, BuildSettings(gradMask), resolution: 64, generateMeanColorMap: false);
+            float covLeft = gradCov.CoverageMap.GetPixel(4, 32).r;
+            float covMid = gradCov.CoverageMap.GetPixel(32, 32).r;
+            float covRight = gradCov.CoverageMap.GetPixel(60, 32).r;
+            Assert.Less(covLeft, covMid, "Coverage Map deve acompanhar o gradiente da máscara (esq < centro).");
+            Assert.Less(covMid, covRight, "Coverage Map deve acompanhar o gradiente da máscara (centro < dir).");
+        }
+        finally
+        {
+            if (zeroCov.CoverageMap != null) Object.DestroyImmediate(zeroCov.CoverageMap);
+            if (gradCov.CoverageMap != null) Object.DestroyImmediate(gradCov.CoverageMap);
+            Object.DestroyImmediate(zeroMask);
+            Object.DestroyImmediate(fullMask);
+            Object.DestroyImmediate(gradMask);
+            CleanupTestTerrain(terrainGo, td, l0, l1);
+        }
+    }
+
+    [Test]
+    public void Sprint03_SharedPersistentMaterial_NotMutatedBySyncShaderProperties()
+    {
+        Material sharedAsset = UnityEditor.AssetDatabase.LoadAssetAtPath<Material>("Assets/Shaders/M_Grass.mat");
+        Assert.IsNotNull(sharedAsset);
+        float originalFadeStart = sharedAsset.GetFloat("_DistanceFadeStart");
+
+        CreateTestTerrain(Vector3.zero, new Vector3(64f, 8f, 64f), out var terrainGo, out _, out var td, out var l0, out var l1);
+        try
+        {
+            GrassGenerationController ctrl = terrainGo.AddComponent<GrassGenerationController>();
+            ctrl.InjectDefaultTestData();
+
+            var matField = typeof(GrassGenerationController).GetField("_grassMaterial", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+            var fadeStartField = typeof(GrassGenerationController).GetField("_distanceFadeStart", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+            var fadeEndField = typeof(GrassGenerationController).GetField("_distanceFadeEnd", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+            var maxDistField = typeof(GrassGenerationController).GetField("_maxRenderDistance", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+
+            matField.SetValue(ctrl, sharedAsset);
+            maxDistField.SetValue(ctrl, 250f);
+            fadeEndField.SetValue(ctrl, 220f);
+            fadeStartField.SetValue(ctrl, 123.5f);
+
+            ctrl.SyncShaderProperties();
+
+            Assert.AreEqual(originalFadeStart, sharedAsset.GetFloat("_DistanceFadeStart"), 1e-4f,
+                "SyncShaderProperties não pode mutar o asset compartilhado M_Grass.mat em disco.");
+            Assert.AreEqual(123.5f, ctrl.ActiveTerrainPropertyBlock.GetFloat("_DistanceFadeStart"), 1e-4f,
+                "O valor específico do terreno deve ser aplicado isoladamente no MaterialPropertyBlock.");
+        }
+        finally
+        {
+            CleanupTestTerrain(terrainGo, td, l0, l1);
+        }
+    }
+
     private static int CountLitPixels(Texture2D tex, int xMin, int xMax, int yMin, int yMax, out int minX, out int maxX, out int minY, out int maxY)
     {
         int count = 0;

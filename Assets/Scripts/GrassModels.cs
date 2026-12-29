@@ -164,6 +164,17 @@ public enum GrassRenderingMode
 }
 
 /// <summary>
+/// Espaço de coordenadas usado para avaliar os ruídos Perlin e Voronoi da distribuição.
+/// NormalizedLegacy preserva exatamente cenas antigas (UV normalizado 0..1);
+/// WorldMeters usa escala mundial em metros, independente do tamanho do terreno e contínua entre terrenos adjacentes.
+/// </summary>
+public enum GrassNoiseSpaceMode
+{
+    NormalizedLegacy = 0,
+    WorldMeters = 1
+}
+
+/// <summary>
 /// Estatísticas instantâneas do sistema de culling e streaming (sem alocação por frame).
 /// </summary>
 public struct GrassCullingStats

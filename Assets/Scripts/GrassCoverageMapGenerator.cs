@@ -468,9 +468,16 @@ public static class GrassCoverageMapGenerator
                     continue;
                 }
 
-                // Aplica o mesmo filtro de ruído Perlin+Voronoi do sampler para refletir clareiras naturais
-                float noiseFactor = EvaluateContinuousNoiseFactor(u, v, settings);
-                float localAreaDensity = baseProjectedAreaPerM2 * noiseFactor;
+                // Aplica o mesmo filtro de ruído Perlin+Voronoi e mapa de densidade do sampler
+                float densityMask = sampler != null ? sampler.SampleDensityMaskNormalized(u, v) : 1f;
+                if (densityMask <= 0.0001f)
+                {
+                    outPixels[rowBase + x] = new Color32(0, 0, (byte)Mathf.RoundToInt(regVar * 255f), 0);
+                    continue;
+                }
+
+                float noiseFactor = EvaluateContinuousNoiseFactor(u, v, worldX, worldZ, settings);
+                float localAreaDensity = baseProjectedAreaPerM2 * noiseFactor * densityMask;
                 float covR = localAreaDensity > 0.0001f ? (1f - Mathf.Exp(-localAreaDensity)) : 0f;
                 covR = Mathf.Clamp01(covR);
 
@@ -669,8 +676,15 @@ public static class GrassCoverageMapGenerator
                     continue;
                 }
 
-                float noiseFactor = EvaluateContinuousNoiseFactor(u, v, settings);
-                float localAreaDensity = baseProjectedAreaPerM2 * noiseFactor;
+                float densityMask = SampleDensityMapDirect(settings.DensityMap, u, v);
+                if (densityMask <= 0.0001f)
+                {
+                    patchOut[localRow + (x - rawX0)] = new Color32(0, 0, (byte)Mathf.RoundToInt(regVar * 255f), 0);
+                    continue;
+                }
+
+                float noiseFactor = EvaluateContinuousNoiseFactor(u, v, worldX, worldZ, settings);
+                float localAreaDensity = baseProjectedAreaPerM2 * noiseFactor * densityMask;
                 float covR = localAreaDensity > 0.0001f ? Mathf.Clamp01(1f - Mathf.Exp(-localAreaDensity)) : 0f;
 
                 byte rByte = (byte)Mathf.RoundToInt(covR * 255f);
@@ -936,11 +950,16 @@ public static class GrassCoverageMapGenerator
         return Mathf.Max(1, settings.GrassDensity) / Mathf.Max(0.0001f, cellAreaM2);
     }
 
-    private static float EvaluateContinuousNoiseFactor(float u, float v, GrassDistributionSettings settings)
+    private static float SampleDensityMapDirect(Texture2D densityMap, float u, float v)
     {
-        float baseNoise = Mathf.PerlinNoise(u * settings.PerlinNoiseScale, v * settings.PerlinNoiseScale);
-        float clumpingNoise = VoronoiNoiseGenerator.CalculateGrassClumps(u, v, settings.ClumpingScale);
-        float score = baseNoise * Mathf.Lerp(1f, clumpingNoise, 0.5f);
+        if (densityMap == null || !densityMap.isReadable)
+            return 1f;
+        return densityMap.GetPixelBilinear(Mathf.Clamp01(u), Mathf.Clamp01(v)).r;
+    }
+
+    private static float EvaluateContinuousNoiseFactor(float u, float v, float worldX, float worldZ, GrassDistributionSettings settings)
+    {
+        float score = GrassDistributionSampler.EvaluateNoiseScore(u, v, worldX, worldZ, settings);
         float threshold = settings.MinimumAcceptableNoise;
         if (threshold <= 0.0001f)
             return 1f;

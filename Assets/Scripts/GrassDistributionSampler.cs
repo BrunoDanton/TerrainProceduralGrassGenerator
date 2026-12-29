@@ -16,6 +16,10 @@ public struct GrassDistributionSettings
     public float MinTextureWeight;
     public float PerlinNoiseScale;
     public float ClumpingScale;
+    public GrassNoiseSpaceMode NoiseSpaceMode;
+    public float PerlinWorldScaleMeters;
+    public float ClumpingWorldScaleMeters;
+    public Texture2D DensityMap;
     public float MinimumAcceptableNoise;
     public float TerrainNormalBlend;
     public float MinScaleMultiplier;
@@ -43,6 +47,7 @@ public struct GrassBladeSample
     public float EffectiveClumpRadius;
     public int SourceCellX;
     public int SourceCellZ;
+    public int SourceAttemptIndex;
 }
 
 /// <summary>
@@ -84,6 +89,7 @@ public class GrassDistributionSampler
 
     private static readonly Comparison<GrassBladeSample> _lodPriorityComparison = CompareByLodPriority;
     private static readonly Comparison<GrassBladeSample> _speciesAndLodComparison = CompareBySpeciesAndLodPriority;
+    private static readonly Comparison<GrassBladeSample> _cellAndAttemptComparison = CompareByCellAndAttempt;
 
     private readonly TerrainDataProcessor _terrainProcessor;
     private readonly List<BladeType> _bladeTypes;
@@ -91,6 +97,9 @@ public class GrassDistributionSampler
     private readonly uint _seedUInt;
     private readonly float _totalSpeciesWeight;
     private readonly float _weightedAverageBladesPerClump;
+    private Color32[] _densityMapPixels;
+    private int _densityMapWidth;
+    private int _densityMapHeight;
 
     public TerrainDataProcessor TerrainProcessor => _terrainProcessor;
     public GrassDistributionSettings Settings => _settings;
@@ -139,6 +148,64 @@ public class GrassDistributionSampler
 
         _totalSpeciesWeight = Mathf.Max(0.05f, weightSum);
         _weightedAverageBladesPerClump = Mathf.Max(1f, weightedBlades / _totalSpeciesWeight);
+        RefreshDensityMapCache();
+    }
+
+    /// <summary>
+    /// Atualiza o cache CPU da textura opcional de mapa de densidade (valor neutro 1 quando ausente).
+    /// Deve ser chamado após edição em runtime da textura antes de regenerar a região afetada.
+    /// </summary>
+    public void RefreshDensityMapCache()
+    {
+        Texture2D tex = _settings.DensityMap;
+        if (tex == null)
+        {
+            _densityMapPixels = null;
+            _densityMapWidth = 0;
+            _densityMapHeight = 0;
+            return;
+        }
+
+        if (!tex.isReadable)
+        {
+            UnityEngine.Debug.LogWarning($"GrassDistributionSampler: Mapa de densidade '{tex.name}' não está marcado como Read/Write Enabled. Usando valor neutro 1,0.");
+            _densityMapPixels = null;
+            _densityMapWidth = 0;
+            _densityMapHeight = 0;
+            return;
+        }
+
+        _densityMapPixels = tex.GetPixels32();
+        _densityMapWidth = tex.width;
+        _densityMapHeight = tex.height;
+    }
+
+    /// <summary>
+    /// Amostra o mapa de densidade opcional em UV normalizado [0..1] com interpolação bilinear no canal R.
+    /// Retorna valor neutro 1,0 quando nenhum mapa de densidade está configurado.
+    /// </summary>
+    public float SampleDensityMaskNormalized(float normalizedX, float normalizedZ)
+    {
+        if (_densityMapPixels == null || _densityMapWidth <= 0 || _densityMapHeight <= 0)
+            return 1f;
+
+        float fx = Mathf.Clamp01(normalizedX) * (_densityMapWidth - 1);
+        float fz = Mathf.Clamp01(normalizedZ) * (_densityMapHeight - 1);
+
+        int x0 = Mathf.FloorToInt(fx);
+        int z0 = Mathf.FloorToInt(fz);
+        int x1 = Mathf.Min(x0 + 1, _densityMapWidth - 1);
+        int z1 = Mathf.Min(z0 + 1, _densityMapHeight - 1);
+
+        float tx = fx - x0;
+        float tz = fz - z0;
+
+        float c00 = _densityMapPixels[z0 * _densityMapWidth + x0].r * (1f / 255f);
+        float c10 = _densityMapPixels[z0 * _densityMapWidth + x1].r * (1f / 255f);
+        float c01 = _densityMapPixels[z1 * _densityMapWidth + x0].r * (1f / 255f);
+        float c11 = _densityMapPixels[z1 * _densityMapWidth + x1].r * (1f / 255f);
+
+        return Mathf.Lerp(Mathf.Lerp(c00, c10, tx), Mathf.Lerp(c01, c11, tx), tz);
     }
 
     public void GetChunkGridDimensions(int chunkSize, out int chunkCountX, out int chunkCountZ)
@@ -385,21 +452,26 @@ public class GrassDistributionSampler
             for (int z = zStart; z < zEnd; z++)
             {
                 float normalizedZ = z * invHeight;
+                float baseWorldZ = terrainPos.z + normalizedZ * terrainSize.z;
 
-                if (!PassesNoiseFilter(normalizedX, normalizedZ))
+                if (!PassesNoiseFilter(normalizedX, normalizedZ, baseWorldX, baseWorldZ))
                     continue;
 
                 if (!_terrainProcessor.CanGenerateGrassNormalized(normalizedX, normalizedZ, _settings.MinTextureWeight))
                     continue;
 
-                // Um único u determinístico em [0, 1) por célula garante conjuntos estritamente aninhados entre multiplicadores
-                float u = DeterministicHash01(_seedUInt, x, z, 0, AttrClumpFraction);
-                int startIdx = clampedMin <= 0f ? 0 : Mathf.Max(0, Mathf.FloorToInt(baseClumpsPerCell * clampedMin + u));
-                int endIdx = Mathf.Max(startIdx, Mathf.FloorToInt(baseClumpsPerCell * clampedMax + u));
-                if (endIdx <= startIdx)
+                float densityMask = SampleDensityMaskNormalized(normalizedX, normalizedZ);
+                if (densityMask <= 0.0001f)
                     continue;
 
-                float baseWorldZ = terrainPos.z + normalizedZ * terrainSize.z;
+                float effectiveBaseRate = baseClumpsPerCell * densityMask;
+
+                // Um único u determinístico em [0, 1) por célula garante conjuntos estritamente aninhados entre multiplicadores
+                float u = DeterministicHash01(_seedUInt, x, z, 0, AttrClumpFraction);
+                int startIdx = clampedMin <= 0f ? 0 : Mathf.Max(0, Mathf.FloorToInt(effectiveBaseRate * clampedMin + u));
+                int endIdx = Mathf.Max(startIdx, Mathf.FloorToInt(effectiveBaseRate * clampedMax + u));
+                if (endIdx <= startIdx)
+                    continue;
 
                 for (int candidateIdx = startIdx; candidateIdx < endIdx; candidateIdx++)
                 {
@@ -491,7 +563,8 @@ public class GrassDistributionSampler
                         ClumpBladeCount = clumpBlades,
                         EffectiveClumpRadius = effectiveRadius,
                         SourceCellX = x,
-                        SourceCellZ = z
+                        SourceCellZ = z,
+                        SourceAttemptIndex = candidateIdx
                     });
 
                     if (!hasAnySample)
@@ -565,26 +638,39 @@ public class GrassDistributionSampler
             for (int z = zStart; z < zEnd; z++)
             {
                 float normalizedZ = z * invHeight;
+                float baseWorldZ = terrainPos.z + normalizedZ * terrainSize.z;
 
-                if (!PassesNoiseFilter(normalizedX, normalizedZ))
+                if (!PassesNoiseFilter(normalizedX, normalizedZ, baseWorldX, baseWorldZ))
                     continue;
 
                 if (!_terrainProcessor.CanGenerateGrassNormalized(normalizedX, normalizedZ, _settings.MinTextureWeight))
                     continue;
 
-                float baseWorldZ = terrainPos.z + normalizedZ * terrainSize.z;
+                float densityMask = SampleDensityMaskNormalized(normalizedX, normalizedZ);
+                if (densityMask <= 0.0001f)
+                    continue;
 
                 int attemptsInCell;
                 if (isClumpMode)
                 {
-                    int wholeClumps = Mathf.FloorToInt(expectedClumpsPerCell);
-                    float fracClump = expectedClumpsPerCell - wholeClumps;
+                    float maskedClumps = expectedClumpsPerCell * densityMask;
+                    int wholeClumps = Mathf.FloorToInt(maskedClumps);
+                    float fracClump = maskedClumps - wholeClumps;
                     float fracRoll = DeterministicHash01(_seedUInt, x, z, 0, AttrClumpFraction);
                     attemptsInCell = wholeClumps + (fracRoll < fracClump ? 1 : 0);
                 }
                 else
                 {
-                    attemptsInCell = legacyDensity;
+                    if (densityMask >= 0.9999f)
+                    {
+                        attemptsInCell = legacyDensity;
+                    }
+                    else
+                    {
+                        float maskedLegacy = legacyDensity * densityMask;
+                        float fracRoll = DeterministicHash01(_seedUInt, x, z, 0, AttrClumpFraction);
+                        attemptsInCell = Mathf.FloorToInt(maskedLegacy + fracRoll);
+                    }
                 }
 
                 for (int attempt = 0; attempt < attemptsInCell; attempt++)
@@ -665,7 +751,8 @@ public class GrassDistributionSampler
                         ClumpBladeCount = clumpBlades,
                         EffectiveClumpRadius = effectiveRadius,
                         SourceCellX = x,
-                        SourceCellZ = z
+                        SourceCellZ = z,
+                        SourceAttemptIndex = attempt
                     });
 
                     if (!hasAnySample)
@@ -709,6 +796,18 @@ public class GrassDistributionSampler
             return;
 
         batch.Sort(_speciesAndLodComparison);
+    }
+
+    /// <summary>
+    /// Ordena registros canonicamente por (SourceCellX, SourceCellZ, SourceAttemptIndex)
+    /// para comparação exata entre geração normal, inversa, mudança de tamanho de chunk e invalidação parcial.
+    /// </summary>
+    public static void SortSamplesByCellAndAttempt(List<GrassBladeSample> batch)
+    {
+        if (batch == null || batch.Count <= 1)
+            return;
+
+        batch.Sort(_cellAndAttemptComparison);
     }
 
     /// <summary>
@@ -958,15 +1057,61 @@ public class GrassDistributionSampler
         return _bladeTypes.Count - 1;
     }
 
+    /// <summary>
+    /// Avalia o score combinado de ruído Perlin + Voronoi no espaço configurado:
+    /// - NormalizedLegacy: coordenadas normalizadas [0..1] (preserva cenas antigas);
+    /// - WorldMeters: coordenadas mundiais em metros (independente do tamanho do terreno e contínuo entre terrenos adjacentes).
+    /// </summary>
+    public static float EvaluateNoiseScore(
+        float normalizedX,
+        float normalizedZ,
+        float worldX,
+        float worldZ,
+        GrassDistributionSettings settings)
+    {
+        float baseNoise;
+        float clumpingNoise;
+
+        if (settings.NoiseSpaceMode == GrassNoiseSpaceMode.WorldMeters)
+        {
+            float perlinPeriod = settings.PerlinWorldScaleMeters > 0.001f ? Mathf.Max(0.5f, settings.PerlinWorldScaleMeters) : 24f;
+            float clumpPeriod = settings.ClumpingWorldScaleMeters > 0.001f ? Mathf.Max(0.5f, settings.ClumpingWorldScaleMeters) : 12f;
+            // Offset positivo constante evita simetria de Mathf.PerlinNoise em torno de 0 em terrenos negativos
+            const float worldPerlinBias = 4096f;
+            baseNoise = Mathf.PerlinNoise((worldX + worldPerlinBias) / perlinPeriod, (worldZ + worldPerlinBias) / perlinPeriod);
+            clumpingNoise = VoronoiNoiseGenerator.CalculateGrassClumps(worldX, worldZ, 1f / clumpPeriod);
+        }
+        else
+        {
+            baseNoise = Mathf.PerlinNoise(normalizedX * settings.PerlinNoiseScale, normalizedZ * settings.PerlinNoiseScale);
+            clumpingNoise = VoronoiNoiseGenerator.CalculateGrassClumps(normalizedX, normalizedZ, settings.ClumpingScale);
+        }
+
+        return baseNoise * Mathf.Lerp(1.0f, clumpingNoise, 0.5f);
+    }
+
+    public bool PassesNoiseFilter(float normalizedX, float normalizedZ, float worldX, float worldZ)
+    {
+        return EvaluateNoiseScore(normalizedX, normalizedZ, worldX, worldZ, _settings) > _settings.MinimumAcceptableNoise;
+    }
+
     public bool PassesNoiseFilter(float normalizedX, float normalizedZ)
     {
-        float baseNoise = Mathf.PerlinNoise(normalizedX * _settings.PerlinNoiseScale, normalizedZ * _settings.PerlinNoiseScale);
-        float clumpingNoise = VoronoiNoiseGenerator.CalculateGrassClumps(normalizedX, normalizedZ, _settings.ClumpingScale);
-        float finalNoiseScore = baseNoise * Mathf.Lerp(1.0f, clumpingNoise, 0.5f);
-        return finalNoiseScore > _settings.MinimumAcceptableNoise;
+        float worldX = _terrainProcessor != null ? _terrainProcessor.TerrainPosition.x + normalizedX * _terrainProcessor.TerrainSize.x : normalizedX;
+        float worldZ = _terrainProcessor != null ? _terrainProcessor.TerrainPosition.z + normalizedZ * _terrainProcessor.TerrainSize.z : normalizedZ;
+        return PassesNoiseFilter(normalizedX, normalizedZ, worldX, worldZ);
     }
 
     public int SelectSpeciesIndexForCell(int x, int z, int attempt = 0) => SelectSpeciesIndexWeighted(x, z, attempt);
+
+    private static int CompareByCellAndAttempt(GrassBladeSample a, GrassBladeSample b)
+    {
+        int cmp = a.SourceCellX.CompareTo(b.SourceCellX);
+        if (cmp != 0) return cmp;
+        cmp = a.SourceCellZ.CompareTo(b.SourceCellZ);
+        if (cmp != 0) return cmp;
+        return a.SourceAttemptIndex.CompareTo(b.SourceAttemptIndex);
+    }
 
     private static int CompareByLodPriority(GrassBladeSample a, GrassBladeSample b)
     {

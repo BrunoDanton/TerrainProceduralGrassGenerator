@@ -132,8 +132,12 @@ public class GrassGenerationController : MonoBehaviour
     [SerializeField] private float _interactionStrength = 1f;
 
     [Header("Distribuição e Ruído")]
+    [SerializeField] private GrassNoiseSpaceMode _noiseSpaceMode = GrassNoiseSpaceMode.NormalizedLegacy;
     [SerializeField] private float _perlinNoiseScale = 0.1f;
     [SerializeField] private float _clumpingScale = 10f;
+    [SerializeField] private float _perlinWorldScaleMeters = 24f;
+    [SerializeField] private float _clumpingWorldScaleMeters = 12f;
+    [SerializeField] private Texture2D _densityMap;
     [Range(0f, 1f)] [SerializeField] private float _minimumAcceptableNoise = 0.4f;
 
     [Header("Configurações Avançadas")]
@@ -317,6 +321,10 @@ public class GrassGenerationController : MonoBehaviour
     public float StreamingUnloadRadius => _streamingUnloadRadius;
     public float MemoryBudgetMiB => _memoryBudgetMiB;
     public float TargetBladesPerSquareMeter => _targetBladesPerSquareMeter;
+    public GrassNoiseSpaceMode NoiseSpaceMode => _noiseSpaceMode;
+    public float PerlinWorldScaleMeters => _perlinWorldScaleMeters;
+    public float ClumpingWorldScaleMeters => _clumpingWorldScaleMeters;
+    public Texture2D DensityMap => _densityMap;
     public int RandomSeed => _randomSeed;
     public bool UseFixedSeed => _useFixedSeed;
     public IReadOnlyList<GrassChunk> ActiveChunks => _activeChunksList;
@@ -507,6 +515,8 @@ public class GrassGenerationController : MonoBehaviour
 
         _minScaleMultiplier = Mathf.Max(0.05f, _minScaleMultiplier);
         _maxScaleMultiplier = Mathf.Max(_minScaleMultiplier, _maxScaleMultiplier);
+        _perlinWorldScaleMeters = Mathf.Max(0.5f, _perlinWorldScaleMeters);
+        _clumpingWorldScaleMeters = Mathf.Max(0.5f, _clumpingWorldScaleMeters);
 
         LodSettings.Validate(_maxRenderDistance);
     }
@@ -988,8 +998,12 @@ public class GrassGenerationController : MonoBehaviour
             h = h * 31 + Mathf.RoundToInt(_leafDispersion * 100f);
             h = h * 31 + _maxVerticesPerChunk;
             h = h * 31 + (_useFixedSeed ? _randomSeed : 0);
+            h = h * 31 + (int)_noiseSpaceMode;
             h = h * 31 + Mathf.RoundToInt(_perlinNoiseScale * 1000f);
             h = h * 31 + Mathf.RoundToInt(_clumpingScale * 100f);
+            h = h * 31 + Mathf.RoundToInt(_perlinWorldScaleMeters * 100f);
+            h = h * 31 + Mathf.RoundToInt(_clumpingWorldScaleMeters * 100f);
+            h = h * 31 + (_densityMap != null ? _densityMap.GetInstanceID() : 0);
             h = h * 31 + Mathf.RoundToInt(_minimumAcceptableNoise * 1000f);
             h = h * 31 + Mathf.RoundToInt(_terrainNormalBlend * 100f);
             h = h * 31 + Mathf.RoundToInt(_minScaleMultiplier * 100f);
@@ -1189,6 +1203,10 @@ public class GrassGenerationController : MonoBehaviour
             MinTextureWeight = 0.5f,
             PerlinNoiseScale = _perlinNoiseScale,
             ClumpingScale = _clumpingScale,
+            NoiseSpaceMode = _noiseSpaceMode,
+            PerlinWorldScaleMeters = _perlinWorldScaleMeters,
+            ClumpingWorldScaleMeters = _clumpingWorldScaleMeters,
+            DensityMap = _densityMap,
             MinimumAcceptableNoise = _minimumAcceptableNoise,
             TerrainNormalBlend = _terrainNormalBlend,
             MinScaleMultiplier = _minScaleMultiplier,
@@ -1388,7 +1406,11 @@ public class GrassGenerationController : MonoBehaviour
                 markNoLongerReadableInRuntime: _markRuntimeMeshesNoLongerReadable,
                 maxMemoryBudgetBytes: budgetBytes,
                 distributionMode: _distributionMode,
-                targetBladesPerSquareMeter: _targetBladesPerSquareMeter
+                targetBladesPerSquareMeter: _targetBladesPerSquareMeter,
+                noiseSpaceMode: _noiseSpaceMode,
+                perlinWorldScaleMeters: _perlinWorldScaleMeters,
+                clumpingWorldScaleMeters: _clumpingWorldScaleMeters,
+                densityMap: _densityMap
             );
 
             _lastGenerationMetrics.FallbackReason = fallbackReason;
@@ -1998,12 +2020,21 @@ public class GrassGenerationController : MonoBehaviour
             _localPreviewChunk.ChunkRenderer.SetPropertyBlock(_terrainPropertyBlock);
         }
 
-        // Mantém fallback padrão no material base (sobrescrito pelo MaterialPropertyBlock isolado de cada terreno)
+        // Evita mutar assets compartilhados persistentes (ex.: M_Grass.mat em disco) ao alternar entre cenas;
+        // renderers de chunks e prévia local sempre recebem _terrainPropertyBlock isolado por terreno.
         if (_grassMaterial != null)
         {
-            ApplyCommonPropertiesToMaterial(
-                _grassMaterial, terrainWorldPos, terrainWorldSize, effectiveDistanceFadeEnabled, fallbackVec,
-                paletteCount, primaryAppearance.TerrainColorInfluence, varStr, maxHsv, globalTintVec);
+#if UNITY_EDITOR
+            bool allowMaterialMutation = !UnityEditor.EditorUtility.IsPersistent(_grassMaterial);
+#else
+            bool allowMaterialMutation = true;
+#endif
+            if (allowMaterialMutation)
+            {
+                ApplyCommonPropertiesToMaterial(
+                    _grassMaterial, terrainWorldPos, terrainWorldSize, effectiveDistanceFadeEnabled, fallbackVec,
+                    paletteCount, primaryAppearance.TerrainColorInfluence, varStr, maxHsv, globalTintVec);
+            }
         }
 
         // 3. Sincroniza propriedades isoladas POR TERRENO no material contínuo do Terrain (sem poluição de Shader.SetGlobal*)

@@ -21,8 +21,9 @@ public class TerrainGrassGeneratorEditor : Editor
     {
         // Campo
         "_grassLayersList", "_bladeTypesList", "_distributionMode", "_distributionVersion", "_targetBladesPerSquareMeter",
-        "_grassDensity", "_useFixedSeed", "_randomSeed", "_leafDispersion", "_perlinNoiseScale",
-        "_clumpingScale", "_minimumAcceptableNoise", "_terrainNormalBlend", "_minScaleMultiplier", "_maxScaleMultiplier",
+        "_grassDensity", "_useFixedSeed", "_randomSeed", "_leafDispersion", "_noiseSpaceMode", "_perlinNoiseScale",
+        "_clumpingScale", "_perlinWorldScaleMeters", "_clumpingWorldScaleMeters", "_densityMap",
+        "_minimumAcceptableNoise", "_terrainNormalBlend", "_minScaleMultiplier", "_maxScaleMultiplier",
         // Aparência e cores
         "_colorSourceMode", "_regionalVariationScale", "_globalGrassTint", "_globalGrassIntensity",
         "_globalGrassSaturation", "_rootBlendStrength", "_rootBlendHeight", "_fallbackGrassColor",
@@ -570,8 +571,19 @@ public class TerrainGrassGeneratorEditor : Editor
             EditorGUILayout.PropertyField(serializedObject.FindProperty("_enableNearSubcells"), new GUIContent("Subcélulas próximas (4 m / 8 m)", "Armazena a base de 100% uma só vez nos chunks de 32 m e concentra >100% apenas perto da câmera"));
             EditorGUILayout.Slider(serializedObject.FindProperty("_nearSubcell8mRadius"), 8f, 100f, new GUIContent("Raio de detalhe 8 m (m)"));
             EditorGUILayout.PropertyField(serializedObject.FindProperty("_leafDispersion"), new GUIContent("Dispersão (m)"));
-            EditorGUILayout.PropertyField(serializedObject.FindProperty("_perlinNoiseScale"), new GUIContent("Escala Perlin"));
-            EditorGUILayout.PropertyField(serializedObject.FindProperty("_clumpingScale"), new GUIContent("Escala de agrupamento (Voronoi)"));
+            SerializedProperty noiseSpaceProp = serializedObject.FindProperty("_noiseSpaceMode");
+            EditorGUILayout.PropertyField(noiseSpaceProp, new GUIContent("Espaço do ruído"));
+            if ((GrassNoiseSpaceMode)noiseSpaceProp.enumValueIndex == GrassNoiseSpaceMode.WorldMeters)
+            {
+                EditorGUILayout.PropertyField(serializedObject.FindProperty("_perlinWorldScaleMeters"), new GUIContent("Período Perlin (m)"));
+                EditorGUILayout.PropertyField(serializedObject.FindProperty("_clumpingWorldScaleMeters"), new GUIContent("Período Voronoi (m)"));
+            }
+            else
+            {
+                EditorGUILayout.PropertyField(serializedObject.FindProperty("_perlinNoiseScale"), new GUIContent("Escala Perlin (legado 0..1)"));
+                EditorGUILayout.PropertyField(serializedObject.FindProperty("_clumpingScale"), new GUIContent("Escala Voronoi (legado 0..1)"));
+            }
+            EditorGUILayout.PropertyField(serializedObject.FindProperty("_densityMap"), new GUIContent("Mapa de densidade (opcional, neutro = 1)"));
             EditorGUILayout.PropertyField(serializedObject.FindProperty("_minimumAcceptableNoise"), new GUIContent("Limiar de ruído"));
             EditorGUILayout.Slider(serializedObject.FindProperty("_terrainNormalBlend"), 0f, 1f, new GUIContent("Alinhamento à encosta"));
             EditorGUILayout.PropertyField(serializedObject.FindProperty("_minScaleMultiplier"), new GUIContent("Escala mínima"));
