@@ -1,0 +1,390 @@
+using System.Collections;
+using System.Collections.Generic;
+using NUnit.Framework;
+using UnityEngine;
+using UnityEngine.TestTools;
+
+/// <summary>
+/// Testes de Play Mode validando ciclo de vida Unity (OnEnable/Start/Update/OnDisable),
+/// recuperação de chunks pré-existentes (inclusive com MeshRenderer desabilitado),
+/// alternância de culling com câmera ativa, terreno deslocado com relevo e camadas mistas,
+/// alinhamento de raízes UV1 e execução do percurso repetível de validação.
+/// </summary>
+public class GrassPlayModeTests
+{
+    private static void CreateSlopedDisplacedTerrain(
+        Vector3 origin,
+        Vector3 size,
+        out GameObject terrainGo,
+        out Terrain terrain,
+        out TerrainData terrainData,
+        out TerrainLayer[] layers,
+        out Texture2D[] textures)
+    {
+        terrainData = new TerrainData
+        {
+            heightmapResolution = 33,
+            alphamapResolution = 32,
+            size = size
+        };
+
+        // Relevo suave não-plano (rampa + ondulação) para testar ancoragem real das raízes em Y
+        float[,] heights = new float[33, 33];
+        for (int z = 0; z < 33; z++)
+        {
+            for (int x = 0; x < 33; x++)
+            {
+                float u = x / 32f;
+                float v = z / 32f;
+                heights[z, x] = Mathf.Clamp01(0.15f + 0.25f * u + 0.15f * Mathf.Sin(v * Mathf.PI));
+            }
+        }
+        terrainData.SetHeights(0, 0, heights);
+
+        textures = new Texture2D[2];
+        textures[0] = CreateSolidReadableTexture(new Color(0.20f, 0.65f, 0.15f, 1f));
+        textures[1] = CreateSolidReadableTexture(new Color(0.60f, 0.42f, 0.22f, 1f));
+
+        layers = new[]
+        {
+            new TerrainLayer
+            {
+                diffuseTexture = textures[0],
+                tileSize = new Vector2(5f, 7f),
+                tileOffset = new Vector2(1.5f, 2.25f),
+                diffuseRemapMin = Vector4.zero,
+                diffuseRemapMax = Vector4.one
+            },
+            new TerrainLayer
+            {
+                diffuseTexture = textures[1],
+                tileSize = new Vector2(9f, 4f),
+                tileOffset = new Vector2(3f, 0.5f),
+                diffuseRemapMin = Vector4.zero,
+                diffuseRemapMax = Vector4.one
+            }
+        };
+        terrainData.terrainLayers = layers;
+
+        // Pesos mistos com transição gradual entre camada 0 (grama) e camada 1 (terra)
+        float[,,] alphas = new float[32, 32, 2];
+        for (int z = 0; z < 32; z++)
+        {
+            for (int x = 0; x < 32; x++)
+            {
+                float t = Mathf.Clamp01((x - 12f) / 8f);
+                alphas[z, x, 0] = 1f - t;
+                alphas[z, x, 1] = t;
+            }
+        }
+        terrainData.SetAlphamaps(0, 0, alphas);
+
+        terrainGo = new GameObject("PlayModeDisplacedTerrain");
+        terrainGo.transform.position = origin;
+        terrain = terrainGo.AddComponent<Terrain>();
+        terrain.terrainData = terrainData;
+    }
+
+    private static Texture2D CreateSolidReadableTexture(Color color)
+    {
+        Texture2D tex = new Texture2D(4, 4, TextureFormat.RGBA32, mipChain: false, linear: false);
+        Color[] px = new Color[16];
+        for (int i = 0; i < px.Length; i++) px[i] = color;
+        tex.SetPixels(px);
+        tex.Apply(false, false);
+        return tex;
+    }
+
+    private static void DestroyTerrainBundle(GameObject go, TerrainData td, TerrainLayer[] layers, Texture2D[] textures)
+    {
+        if (go != null) Object.Destroy(go);
+        if (td != null) Object.Destroy(td);
+        if (layers != null)
+            for (int i = 0; i < layers.Length; i++)
+                if (layers[i] != null) Object.Destroy(layers[i]);
+        if (textures != null)
+            for (int i = 0; i < textures.Length; i++)
+                if (textures[i] != null) Object.Destroy(textures[i]);
+    }
+
+    [UnityTest]
+    public IEnumerator Sprint01_PlayMode_ChunkRecoveryWithDisabledRenderers_PreservesCornerVisibility()
+    {
+        Vector3 origin = Vector3.zero;
+        CreateSlopedDisplacedTerrain(origin, new Vector3(128f, 10f, 128f), out var terrainGo, out var terrain, out var td, out var layers, out var texs);
+        GameObject camGo = new GameObject("PlayModeCornerCam");
+        Camera cam = camGo.AddComponent<Camera>();
+        cam.tag = "MainCamera";
+        Material mat = new Material(Shader.Find("Universal Render Pipeline/Lit"));
+
+        try
+        {
+            // Cria controlador, gera chunks de 64×64 m, depois simula entrada em Play Mode com renderer previamente desabilitado
+            GrassGenerationController ctrl = terrainGo.AddComponent<GrassGenerationController>();
+            ctrl.InjectDefaultTestData();
+            ctrl.SetReferenceCamera(cam);
+
+            // Monta um GrassContainer manualmente com 1 chunk de 64×64 m centrado em (100, 0, 100) e MeshRenderer.enabled = false
+            GameObject container = new GameObject(GrassGenerationController.GrassContainerName);
+            container.transform.SetParent(terrainGo.transform, false);
+
+            GameObject chunkGo = new GameObject("GrassChunk_1_1");
+            chunkGo.transform.SetParent(container.transform, false);
+            chunkGo.transform.position = new Vector3(100f, 0f, 100f);
+
+            Mesh m = new Mesh();
+            m.SetVertices(new List<Vector3>
+            {
+                new Vector3(-32f, 0f, -32f),
+                new Vector3(32f, 0f, -32f),
+                new Vector3(32f, 2f, 32f),
+                new Vector3(-32f, 2f, 32f)
+            });
+            m.SetTriangles(new[] { 0, 1, 2, 0, 2, 3 }, 0);
+            m.SetUVs(1, new List<Vector4>
+            {
+                new Vector4(-32f, 0f, -32f, 0.2f),
+                new Vector4(32f, 0f, -32f, 0.4f),
+                new Vector4(32f, 0f, 32f, 0.6f),
+                new Vector4(-32f, 0f, 32f, 0.8f)
+            });
+            m.RecalculateBounds();
+
+            MeshFilter mf = chunkGo.AddComponent<MeshFilter>();
+            mf.sharedMesh = m;
+            MeshRenderer mr = chunkGo.AddComponent<MeshRenderer>();
+            mr.sharedMaterial = mat;
+            mr.enabled = false; // Simula chunk salvo/desabilitado antes da recuperação
+
+            // Posiciona câmera perto da quina (68, 0, 68) a 88 m (<= 95 m), enquanto o centro (100, 0, 100) está a ~124 m (> 95 m)
+            camGo.transform.position = new Vector3(68f, 1f, -20f);
+            camGo.transform.LookAt(new Vector3(100f, 0f, 100f));
+
+            int recovered = ctrl.RecoverExistingChunksIfNeeded();
+            Assert.AreEqual(1, recovered, "Chunk pré-existente deve ser recuperado ao entrar em Play Mode.");
+            Assert.Greater(ctrl.ActiveChunks[0].ChunkBounds.size.x, 60f, "Bounds recuperados de MeshRenderer desabilitado não podem zerar.");
+
+            // Aguarda um frame real de Update() do GrassGenerationController
+            yield return null;
+
+            Assert.IsTrue(mr.enabled, "Chunk com quina a 88 m deve ser reativado no Update() mesmo com centro a 124 m (> 95 m).");
+
+            // Afasta a câmera para além de 95 m da quina -> Update() deve descartar o chunk
+            camGo.transform.position = new Vector3(68f, 1f, -32f);
+            yield return null;
+
+            Assert.IsFalse(mr.enabled, "Chunk além de 95 m da quina deve ser descartado no Update().");
+        }
+        finally
+        {
+            Object.Destroy(camGo);
+            Object.Destroy(mat);
+            DestroyTerrainBundle(terrainGo, td, layers, texs);
+        }
+    }
+
+    [UnityTest]
+    public IEnumerator Sprint01_PlayMode_DisplacedSlopedTerrain_ColorMapAndUV1RootsMatchSurface()
+    {
+        Vector3 origin = new Vector3(-120f, 35f, 240f);
+        CreateSlopedDisplacedTerrain(origin, new Vector3(64f, 12f, 64f), out var terrainGo, out var terrain, out var td, out var layers, out var texs);
+        GameObject camGo = new GameObject("PlayModeDisplacedCam");
+        Camera cam = camGo.AddComponent<Camera>();
+        cam.tag = "MainCamera";
+        Material mat = new Material(Shader.Find("Universal Render Pipeline/Lit"));
+        Texture2D bakedColorMap = null;
+
+        try
+        {
+            TerrainDataProcessor proc = new TerrainDataProcessor();
+            Assert.IsTrue(proc.TryInitialize(terrain));
+
+            // 1. Bake na GPU em Play Mode e comparação com amostra CPU nas regiões pura e mista
+            bakedColorMap = TerrainColorMapGenerator.BakeColorMap(terrain, resolution: 128, generateMipmaps: false);
+            Assert.IsNotNull(bakedColorMap, "TerrainColorMapGenerator.BakeColorMap deve gerar textura válida em Play Mode.");
+
+            Vector3 pureGrassWorld = origin + new Vector3(8f, 0f, 32f);
+            Vector3 mixedWorld = origin + new Vector3(32f, 0f, 32f);
+            Vector3 pureDirtWorld = origin + new Vector3(56f, 0f, 32f);
+
+            Color cpuGrass = proc.SampleTerrainColor(pureGrassWorld);
+            Color gpuGrass = bakedColorMap.GetPixelBilinear(8f / 64f, 0.5f);
+            Assert.AreEqual(cpuGrass.r, gpuGrass.r, 0.06f, "ColorMap GPU deve casar com CPU na camada 0.");
+            Assert.AreEqual(cpuGrass.g, gpuGrass.g, 0.06f);
+            Assert.AreEqual(cpuGrass.b, gpuGrass.b, 0.06f);
+
+            Color cpuMixed = proc.SampleTerrainColor(mixedWorld);
+            Color gpuMixed = bakedColorMap.GetPixelBilinear(0.5f, 0.5f);
+            Assert.AreEqual(cpuMixed.r, gpuMixed.r, 0.08f, "ColorMap GPU deve casar com CPU na região de pesos mistos.");
+            Assert.AreEqual(cpuMixed.g, gpuMixed.g, 0.08f);
+
+            Color cpuDirt = proc.SampleTerrainColor(pureDirtWorld);
+            Color gpuDirt = bakedColorMap.GetPixelBilinear(56f / 64f, 0.5f);
+            Assert.AreEqual(cpuDirt.r, gpuDirt.r, 0.06f, "ColorMap GPU deve casar com CPU na camada 1.");
+
+            // 2. Constrói chunks em terreno deslocado com relevo e verifica raízes UV1 transformadas para espaço mundial
+            GameObject container = new GameObject(GrassGenerationController.GrassContainerName);
+            container.transform.SetParent(terrainGo.transform, false);
+
+            BladeType bt = new BladeType("PlayModeBlade", new Vector2(0.06f, 0.8f), 5f, new List<BladeSegment> { new BladeSegment(0.02f, 0.5f) });
+            GrassMeshBuilder builder = new GrassMeshBuilder(proc, container.transform, mat);
+            List<GrassChunk> chunks = builder.BuildGrassChunksList(
+                chunkSize: 32,
+                grassDensity: 1,
+                leafDispersion: 0.25f,
+                grassLayersList: new List<GrassLayerConfig> { new GrassLayerConfig(0, true), new GrassLayerConfig(1, false) },
+                bladeTypesList: new List<BladeType> { bt },
+                minTextureWeight: 0.5f,
+                perlinNoiseScale: 0.1f,
+                clumpingScale: 10f,
+                minimumAcceptableNoise: 0f,
+                maxVerticesPerChunk: 60000,
+                terrainNormalBlend: 0.7f,
+                minScaleMultiplier: 1f,
+                maxScaleMultiplier: 1f,
+                hasTerrainColorMap: true,
+                deformationBoundsPadding: 1f,
+                out _,
+                randomSeed: 1337,
+                markNoLongerReadableInRuntime: false
+            );
+
+            yield return null;
+
+            Assert.Greater(chunks.Count, 0, "Deve gerar chunks na metade autorizada do terreno deslocado.");
+
+            List<Vector4> uv1 = new List<Vector4>();
+            int checkedRoots = 0;
+            float maxYError = 0f;
+            for (int c = 0; c < chunks.Count; c++)
+            {
+                Mesh mesh = chunks[c].ChunkMeshFilter.sharedMesh;
+                Transform tr = chunks[c].ChunkGameObject.transform;
+                mesh.GetUVs(1, uv1);
+                Assert.AreEqual(mesh.vertexCount, uv1.Count);
+
+                for (int v = 0; v < uv1.Count; v += 7)
+                {
+                    Vector3 worldRoot = tr.TransformPoint(new Vector3(uv1[v].x, uv1[v].y, uv1[v].z));
+                    float expectedY = terrain.SampleHeight(worldRoot) + origin.y;
+                    float err = Mathf.Abs(worldRoot.y - expectedY);
+                    if (err > maxYError) maxYError = err;
+                    Assert.Less(err, 0.01f, $"Raiz UV1 transformada para mundo deve apoiar na superfície do terreno deslocado dentro de 1 cm (erro={err:F4} m).");
+                    Assert.GreaterOrEqual(worldRoot.x, origin.x - 0.5f);
+                    Assert.GreaterOrEqual(worldRoot.z, origin.z - 0.5f);
+                    checkedRoots++;
+                }
+            }
+
+            Assert.Greater(checkedRoots, 100);
+            Assert.Less(maxYError, 0.01f, $"Erro máximo vertical em Play Mode deve ser < 1 cm (obtido {maxYError:F4} m).");
+        }
+        finally
+        {
+            if (bakedColorMap != null) Object.Destroy(bakedColorMap);
+            Object.Destroy(camGo);
+            Object.Destroy(mat);
+            DestroyTerrainBundle(terrainGo, td, layers, texs);
+        }
+    }
+
+    [UnityTest]
+    public IEnumerator Sprint01_PlayMode_ValidationCourse_RunsAllFiveSegmentsCleanly()
+    {
+        CreateSlopedDisplacedTerrain(Vector3.zero, new Vector3(128f, 10f, 128f), out var terrainGo, out _, out var td, out var layers, out var texs);
+        GameObject camGo = new GameObject("CourseCam");
+        Camera cam = camGo.AddComponent<Camera>();
+        cam.tag = "MainCamera";
+
+        try
+        {
+            GrassGenerationController ctrl = terrainGo.AddComponent<GrassGenerationController>();
+            ctrl.InjectDefaultTestData();
+            ctrl.ApplyLushFieldPreset(205f, enableExtendedFill11: false, nearDensityMultiplier: 2.0f, budgetMiB: 256f);
+            ctrl.SetReferenceCamera(cam);
+            ctrl.GenerateGrass();
+
+            GrassValidationCourse course = camGo.AddComponent<GrassValidationCourse>();
+            course.Configure(ctrl, cam, warmupFrames: 2, framesPerSegment: 5, outputSubfolder: "playmode-course-smoke", maxInitialSettleFrames: 10);
+            course.BeginCourse(ctrl, cam);
+
+            int guard = 0;
+            while (course.IsRunning && guard < 150)
+            {
+                guard++;
+                yield return null;
+            }
+
+            Assert.IsTrue(course.IsCompleted, "Percurso repetível deve concluir todos os 5 trechos em Play Mode.");
+            Assert.AreEqual(25, course.Samples.Count, "5 trechos × 5 quadros devem produzir 25 amostras.");
+            Assert.AreEqual(GrassValidationCourse.CourseSegment.Approach, course.Samples[0].Segment);
+            Assert.AreEqual(GrassValidationCourse.CourseSegment.Teleport, course.Samples[24].Segment);
+        }
+        finally
+        {
+            Object.Destroy(camGo);
+            DestroyTerrainBundle(terrainGo, td, layers, texs);
+        }
+    }
+
+    [UnityTest]
+    public IEnumerator Sprint01_PlayMode_ValidationCourse_DiscardsUnavailableGpuSamplesFromPercentiles()
+    {
+        List<GrassValidationCourse.FrameSample> synthetic = new List<GrassValidationCourse.FrameSample>
+        {
+            // 5 amostras inválidas (GPU indisponível) que NÃO podem derrubar o p50/p95 para zero
+            new GrassValidationCourse.FrameSample { CpuFrameMs = -1f, HasValidCpuTiming = false, GpuFrameMs = -1f, HasValidGpuTiming = false, WallFrameMs = 10f },
+            new GrassValidationCourse.FrameSample { CpuFrameMs = 0f, HasValidCpuTiming = false, GpuFrameMs = 0f, HasValidGpuTiming = false, WallFrameMs = 11f },
+            new GrassValidationCourse.FrameSample { CpuFrameMs = -1f, HasValidCpuTiming = false, GpuFrameMs = 0f, HasValidGpuTiming = false, WallFrameMs = 12f },
+            new GrassValidationCourse.FrameSample { CpuFrameMs = 2.0f, HasValidCpuTiming = true, GpuFrameMs = 4.0f, HasValidGpuTiming = true, WallFrameMs = 6f },
+            new GrassValidationCourse.FrameSample { CpuFrameMs = 3.0f, HasValidCpuTiming = true, GpuFrameMs = 6.0f, HasValidGpuTiming = true, WallFrameMs = 7f },
+            new GrassValidationCourse.FrameSample { CpuFrameMs = 4.0f, HasValidCpuTiming = true, GpuFrameMs = 8.0f, HasValidGpuTiming = true, WallFrameMs = 8f }
+        };
+
+        GrassValidationCourse.PercentileSummary summary = GrassValidationCourse.ComputePercentiles(synthetic, warmupFrames: 10);
+        yield return null;
+
+        Assert.AreEqual(6, summary.TotalMeasuredSamples);
+        Assert.AreEqual(10, summary.WarmupFrames);
+        Assert.AreEqual(3, summary.ValidCpuSamples, "Amostras CPU inválidas devem ser descartadas.");
+        Assert.AreEqual(3, summary.ValidGpuSamples, "Amostras GPU inválidas/zeradas devem ser descartadas.");
+        Assert.AreEqual(6.0f, summary.GpuP50, 1e-4f, "GPU p50 deve considerar apenas as 3 amostras válidas (4, 6, 8 ms).");
+        Assert.AreEqual(8.0f, summary.GpuP95, 1e-4f, "GPU p95 deve considerar apenas as 3 amostras válidas (4, 6, 8 ms).");
+        Assert.AreEqual(3.0f, summary.CpuP50, 1e-4f);
+    }
+
+    [UnityTest]
+    public IEnumerator Sprint01_PlayMode_CleanedChunkMeshesScene_AutoGeneratesOnNormalStart()
+    {
+        CreateSlopedDisplacedTerrain(Vector3.zero, new Vector3(64f, 8f, 64f), out var terrainGo, out _, out var td, out var layers, out var texs);
+        GameObject camGo = new GameObject("PlayModeAutoStartCam");
+        Camera cam = camGo.AddComponent<Camera>();
+        cam.tag = "MainCamera";
+        camGo.transform.position = new Vector3(32f, 4f, -10f);
+        camGo.transform.LookAt(new Vector3(32f, 2f, 32f));
+
+        try
+        {
+            // Simula SampleScene limpa (modo ChunkMeshes, sem GrassContainer serializado) entrando em Play Mode normal
+            GrassGenerationController ctrl = terrainGo.AddComponent<GrassGenerationController>();
+            ctrl.InjectDefaultTestData();
+            ctrl.SetReferenceCamera(cam);
+            ctrl.ClearOldGrass();
+
+            Assert.AreEqual(0, ctrl.ActiveChunks.Count, "Antes do Start() não há chunks serializados.");
+
+            // Aguarda Start() e Update() normais (fora do GrassValidationCourse)
+            yield return null;
+            yield return null;
+
+            Assert.Greater(ctrl.ActiveChunks.Count, 0, "Cena ChunkMeshes limpa deve gerar chunks automaticamente no Start() em Play Mode normal.");
+            Assert.Greater(ctrl.LastGenerationMetrics.TotalBlades, 0, "Geração automática no Start() deve produzir folhas.");
+            Assert.Greater(ctrl.CullingStats.VisibleChunks, 0, "Pelo menos um chunk gerado deve ficar visível para a câmera ativa.");
+        }
+        finally
+        {
+            Object.Destroy(camGo);
+            DestroyTerrainBundle(terrainGo, td, layers, texs);
+        }
+    }
+}

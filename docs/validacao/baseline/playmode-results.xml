@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="utf-8"?>
+<test-run id="2" testcasecount="5" result="Passed" total="5" passed="5" failed="0" inconclusive="0" skipped="0" asserts="0" engine-version="3.5.0.0" clr-version="4.0.30319.42000" start-time="2026-12-29 19:01:12Z" end-time="2026-12-29 19:01:12Z" duration="0,2644468">
+  <test-suite type="TestSuite" id="1011" name="TerrainGrassProceduralGenerator" fullname="TerrainGrassProceduralGenerator" runstate="Runnable" testcasecount="5" result="Passed" start-time="2026-12-29 19:01:12Z" end-time="2026-12-29 19:01:12Z" duration="0.264447" total="5" passed="5" failed="0" inconclusive="0" skipped="0" asserts="0">
+    <properties>
+      <property name="platform" value="PlayMode" />
+    </properties>
+    <test-suite type="Assembly" id="1007" name="TerrainGrass.PlayModeTests.dll" fullname="C:/Users/bretu/OneDrive/Documentos/GitHub/TerrainProceduralGrassGenerator/Library/ScriptAssemblies/TerrainGrass.PlayModeTests.dll" runstate="Runnable" testcasecount="5" result="Passed" start-time="2026-12-29 19:01:12Z" end-time="2026-12-29 19:01:12Z" duration="0.256638" total="5" passed="5" failed="0" inconclusive="0" skipped="0" asserts="0">
+      <properties>
+        <property name="_PID" value="10372" />
+        <property name="_APPDOMAIN" value="Unity Child Domain" />
+        <property name="platform" value="PlayMode" />
+        <property name="EditorOnly" value="False" />
+      </properties>
+      <test-suite type="TestFixture" id="1001" name="GrassPlayModeTests" fullname="GrassPlayModeTests" classname="GrassPlayModeTests" runstate="Runnable" testcasecount="5" result="Passed" start-time="2026-12-29 19:01:12Z" end-time="2026-12-29 19:01:12Z" duration="0.255231" total="5" passed="5" failed="0" inconclusive="0" skipped="0" asserts="0">
+        <properties />
+        <test-case id="1002" name="Sprint01_PlayMode_ChunkRecoveryWithDisabledRenderers_PreservesCornerVisibility" fullname="GrassPlayModeTests.Sprint01_PlayMode_ChunkRecoveryWithDisabledRenderers_PreservesCornerVisibility" methodname="Sprint01_PlayMode_ChunkRecoveryWithDisabledRenderers_PreservesCornerVisibility" classname="GrassPlayModeTests" runstate="Runnable" seed="1046005650" result="Passed" start-time="2026-12-29 19:01:12Z" end-time="2026-12-29 19:01:12Z" duration="0.055556" asserts="0">
+          <properties>
+            <property name="_JOINTYPE" value="UnityCombinatorial" />
+            <property name="retryIteration" value="0" />
+            <property name="repeatIteration" value="0" />
+          </properties>
+          <output><![CDATA[Dados de teste padrão injetados com sucesso! Pode clicar em 'Gerar campo'.
+]]></output>
+        </test-case>
+        <test-case id="1006" name="Sprint01_PlayMode_CleanedChunkMeshesScene_AutoGeneratesOnNormalStart" fullname="GrassPlayModeTests.Sprint01_PlayMode_CleanedChunkMeshesScene_AutoGeneratesOnNormalStart" methodname="Sprint01_PlayMode_CleanedChunkMeshesScene_AutoGeneratesOnNormalStart" classname="GrassPlayModeTests" runstate="Runnable" seed="1822890250" result="Passed" start-time="2026-12-29 19:01:12Z" end-time="2026-12-29 19:01:12Z" duration="0.031080" asserts="0">
+          <properties>
+            <property name="_JOINTYPE" value="UnityCombinatorial" />
+            <property name="retryIteration" value="0" />
+            <property name="repeatIteration" value="0" />
+          </properties>
+          <output><![CDATA[Dados de teste padrão injetados com sucesso! Pode clicar em 'Gerar campo'.
+[ChunkMeshes / LegacyIndividual] Concluído em 21,2 ms | Chunks: 4 | Tufos/Folhas: 164 / 164 | Memória própria: 0,46 MiB
+]]></output>
+        </test-case>
+        <test-case id="1003" name="Sprint01_PlayMode_DisplacedSlopedTerrain_ColorMapAndUV1RootsMatchSurface" fullname="GrassPlayModeTests.Sprint01_PlayMode_DisplacedSlopedTerrain_ColorMapAndUV1RootsMatchSurface" methodname="Sprint01_PlayMode_DisplacedSlopedTerrain_ColorMapAndUV1RootsMatchSurface" classname="GrassPlayModeTests" runstate="Runnable" seed="294277745" result="Passed" start-time="2026-12-29 19:01:12Z" end-time="2026-12-29 19:01:12Z" duration="0.037520" asserts="0">
+          <properties>
+            <property name="_JOINTYPE" value="UnityCombinatorial" />
+            <property name="retryIteration" value="0" />
+            <property name="repeatIteration" value="0" />
+          </properties>
+        </test-case>
+        <test-case id="1005" name="Sprint01_PlayMode_ValidationCourse_DiscardsUnavailableGpuSamplesFromPercentiles" fullname="GrassPlayModeTests.Sprint01_PlayMode_ValidationCourse_DiscardsUnavailableGpuSamplesFromPercentiles" methodname="Sprint01_PlayMode_ValidationCourse_DiscardsUnavailableGpuSamplesFromPercentiles" classname="GrassPlayModeTests" runstate="Runnable" seed="443686450" result="Passed" start-time="2026-12-29 19:01:12Z" end-time="2026-12-29 19:01:12Z" duration="0.004793" asserts="0">
+          <properties>
+            <property name="_JOINTYPE" value="UnityCombinatorial" />
+            <property name="retryIteration" value="0" />
+            <property name="repeatIteration" value="0" />
+          </properties>
+        </test-case>
+        <test-case id="1004" name="Sprint01_PlayMode_ValidationCourse_RunsAllFiveSegmentsCleanly" fullname="GrassPlayModeTests.Sprint01_PlayMode_ValidationCourse_RunsAllFiveSegmentsCleanly" methodname="Sprint01_PlayMode_ValidationCourse_RunsAllFiveSegmentsCleanly" classname="GrassPlayModeTests" runstate="Runnable" seed="1040334845" result="Passed" start-time="2026-12-29 19:01:12Z" end-time="2026-12-29 19:01:12Z" duration="0.113629" asserts="0">
+          <properties>
+            <property name="_JOINTYPE" value="UnityCombinatorial" />
+            <property name="retryIteration" value="0" />
+            <property name="repeatIteration" value="0" />
+          </properties>
+          <output><![CDATA[Dados de teste padrão injetados com sucesso! Pode clicar em 'Gerar campo'.
+[IndirectInstanced / Compact16Bytes / Clumps + Streaming] Pronto em 15,3 ms | Blocos GPU: 0 | Tufos/Folhas: 0 / 0 | Memória própria: 0,57 MiB
+[IndirectInstanced / Compact16Bytes / Clumps + Streaming] Pronto em 10,9 ms | Blocos GPU: 1 | Tufos/Folhas: 993 / 4.965 | Memória própria: 4,58 MiB
+<b><color=#2EA3FF>MCP-FOR-UNITY</color></b>: [TestRunnerNoThrottle] Restored Interaction Mode after test run.
+Saving results to: C:/Users/bretu/AppData/LocalLow/DefaultCompany/TerrainGrassProceduralGenerator\TestResults.xml
+]]></output>
+        </test-case>
+      </test-suite>
+    </test-suite>
+  </test-suite>
+</test-run>

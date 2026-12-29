@@ -1,0 +1,363 @@
+<?xml version="1.0" encoding="utf-8"?>
+<test-run id="2" testcasecount="55" result="Passed" total="55" passed="55" failed="0" inconclusive="0" skipped="0" asserts="0" engine-version="3.5.0.0" clr-version="4.0.30319.42000" start-time="2026-12-29 19:00:48Z" end-time="2026-12-29 19:00:50Z" duration="2,229674">
+  <test-suite type="TestSuite" id="1000" name="TerrainGrassProceduralGenerator" fullname="TerrainGrassProceduralGenerator" runstate="Runnable" testcasecount="55" result="Passed" start-time="2026-12-29 19:00:48Z" end-time="2026-12-29 19:00:50Z" duration="2.229674" total="55" passed="55" failed="0" inconclusive="0" skipped="0" asserts="0">
+    <properties>
+      <property name="platform" value="EditMode" />
+    </properties>
+    <test-suite type="Assembly" id="1057" name="Assembly-CSharp-Editor.dll" fullname="C:/Users/bretu/OneDrive/Documentos/GitHub/TerrainProceduralGrassGenerator/Library/ScriptAssemblies/Assembly-CSharp-Editor.dll" runstate="Runnable" testcasecount="55" result="Passed" start-time="2026-12-29 19:00:48Z" end-time="2026-12-29 19:00:50Z" duration="2.222999" total="55" passed="55" failed="0" inconclusive="0" skipped="0" asserts="0">
+      <properties>
+        <property name="_PID" value="28840" />
+        <property name="_APPDOMAIN" value="Unity Child Domain" />
+        <property name="platform" value="EditMode" />
+        <property name="EditorOnly" value="True" />
+      </properties>
+      <test-suite type="TestFixture" id="1001" name="GrassSystemTests" fullname="GrassSystemTests" classname="GrassSystemTests" runstate="Runnable" testcasecount="55" result="Passed" start-time="2026-12-29 19:00:48Z" end-time="2026-12-29 19:00:50Z" duration="2.221013" total="55" passed="55" failed="0" inconclusive="0" skipped="0" asserts="0">
+        <properties />
+        <test-case id="1037" name="ContinuousStage1_RootFillBlades_PreservePrimaryPositionsAndInstanceCountWithoutExpandingGpuStruct" fullname="GrassSystemTests.ContinuousStage1_RootFillBlades_PreservePrimaryPositionsAndInstanceCountWithoutExpandingGpuStruct" methodname="ContinuousStage1_RootFillBlades_PreservePrimaryPositionsAndInstanceCountWithoutExpandingGpuStruct" classname="GrassSystemTests" runstate="Runnable" seed="1508589748" result="Passed" start-time="2026-12-29 19:00:48Z" end-time="2026-12-29 19:00:48Z" duration="0.047309" asserts="0">
+          <properties>
+            <property name="retryIteration" value="0" />
+            <property name="repeatIteration" value="0" />
+          </properties>
+        </test-case>
+        <test-case id="1038" name="ContinuousStage2_SevenBandLodPreset_PreservesBladeSubsetsAndDeduplicatesReferenceMeshes" fullname="GrassSystemTests.ContinuousStage2_SevenBandLodPreset_PreservesBladeSubsetsAndDeduplicatesReferenceMeshes" methodname="ContinuousStage2_SevenBandLodPreset_PreservesBladeSubsetsAndDeduplicatesReferenceMeshes" classname="GrassSystemTests" runstate="Runnable" seed="1122610051" result="Passed" start-time="2026-12-29 19:00:48Z" end-time="2026-12-29 19:00:48Z" duration="0.008097" asserts="0">
+          <properties>
+            <property name="retryIteration" value="0" />
+            <property name="repeatIteration" value="0" />
+          </properties>
+        </test-case>
+        <test-case id="1039" name="ContinuousStage3_CoverageMap_IsCameraIndependentExcludesNarrowRoadsAndUpdatesRegionally" fullname="GrassSystemTests.ContinuousStage3_CoverageMap_IsCameraIndependentExcludesNarrowRoadsAndUpdatesRegionally" methodname="ContinuousStage3_CoverageMap_IsCameraIndependentExcludesNarrowRoadsAndUpdatesRegionally" classname="GrassSystemTests" runstate="Runnable" seed="2008448944" result="Passed" start-time="2026-12-29 19:00:48Z" end-time="2026-12-29 19:00:48Z" duration="0.043800" asserts="0">
+          <properties>
+            <property name="retryIteration" value="0" />
+            <property name="repeatIteration" value="0" />
+          </properties>
+        </test-case>
+        <test-case id="1040" name="ContinuousStage4_TerrainAndGrassContinuousShaders_CompileWithoutErrors" fullname="GrassSystemTests.ContinuousStage4_TerrainAndGrassContinuousShaders_CompileWithoutErrors" methodname="ContinuousStage4_TerrainAndGrassContinuousShaders_CompileWithoutErrors" classname="GrassSystemTests" runstate="Runnable" seed="1170993473" result="Passed" start-time="2026-12-29 19:00:48Z" end-time="2026-12-29 19:00:48Z" duration="0.001905" asserts="0">
+          <properties>
+            <property name="retryIteration" value="0" />
+            <property name="repeatIteration" value="0" />
+          </properties>
+        </test-case>
+        <test-case id="1041" name="ContinuousStage5_ContinuousFieldPreset_IsReversibleScalesRangesAndValidatesOrdering" fullname="GrassSystemTests.ContinuousStage5_ContinuousFieldPreset_IsReversibleScalesRangesAndValidatesOrdering" methodname="ContinuousStage5_ContinuousFieldPreset_IsReversibleScalesRangesAndValidatesOrdering" classname="GrassSystemTests" runstate="Runnable" seed="1295371091" result="Passed" start-time="2026-12-29 19:00:48Z" end-time="2026-12-29 19:00:48Z" duration="0.011439" asserts="0">
+          <properties>
+            <property name="retryIteration" value="0" />
+            <property name="repeatIteration" value="0" />
+          </properties>
+        </test-case>
+        <test-case id="1045" name="ContinuousStage6_FieldAlbedoConvergence_GrassAndTerrainMatchAtHorizonAndRespectExclusionMask" fullname="GrassSystemTests.ContinuousStage6_FieldAlbedoConvergence_GrassAndTerrainMatchAtHorizonAndRespectExclusionMask" methodname="ContinuousStage6_FieldAlbedoConvergence_GrassAndTerrainMatchAtHorizonAndRespectExclusionMask" classname="GrassSystemTests" runstate="Runnable" seed="1957096220" result="Passed" start-time="2026-12-29 19:00:48Z" end-time="2026-12-29 19:00:48Z" duration="0.000580" asserts="0">
+          <properties>
+            <property name="retryIteration" value="0" />
+            <property name="repeatIteration" value="0" />
+          </properties>
+        </test-case>
+        <test-case id="1046" name="ContinuousStage6_MovingCameraLodTransitions_PreserveContinuityAcrossAll7Bands" fullname="GrassSystemTests.ContinuousStage6_MovingCameraLodTransitions_PreserveContinuityAcrossAll7Bands" methodname="ContinuousStage6_MovingCameraLodTransitions_PreserveContinuityAcrossAll7Bands" classname="GrassSystemTests" runstate="Runnable" seed="1030171680" result="Passed" start-time="2026-12-29 19:00:48Z" end-time="2026-12-29 19:00:48Z" duration="0.012770" asserts="0">
+          <properties>
+            <property name="retryIteration" value="0" />
+            <property name="repeatIteration" value="0" />
+          </properties>
+        </test-case>
+        <test-case id="1042" name="ContinuousStage6_RegionalCoverageUpdate_AvoidsFullTextureAllocations" fullname="GrassSystemTests.ContinuousStage6_RegionalCoverageUpdate_AvoidsFullTextureAllocations" methodname="ContinuousStage6_RegionalCoverageUpdate_AvoidsFullTextureAllocations" classname="GrassSystemTests" runstate="Runnable" seed="231428407" result="Passed" start-time="2026-12-29 19:00:48Z" end-time="2026-12-29 19:00:48Z" duration="0.392077" asserts="0">
+          <properties>
+            <property name="retryIteration" value="0" />
+            <property name="repeatIteration" value="0" />
+          </properties>
+        </test-case>
+        <test-case id="1044" name="ContinuousStage6_TwoTerrains_MaintainIsolatedPalettesCoverageAndMaterialSettings" fullname="GrassSystemTests.ContinuousStage6_TwoTerrains_MaintainIsolatedPalettesCoverageAndMaterialSettings" methodname="ContinuousStage6_TwoTerrains_MaintainIsolatedPalettesCoverageAndMaterialSettings" classname="GrassSystemTests" runstate="Runnable" seed="1443091094" result="Passed" start-time="2026-12-29 19:00:48Z" end-time="2026-12-29 19:00:48Z" duration="0.010571" asserts="0">
+          <properties>
+            <property name="retryIteration" value="0" />
+            <property name="repeatIteration" value="0" />
+          </properties>
+        </test-case>
+        <test-case id="1043" name="ContinuousStage6_UnifiedDistanceMetric_ConsistentAcrossCullingStreamingLodAndElevatedCamera" fullname="GrassSystemTests.ContinuousStage6_UnifiedDistanceMetric_ConsistentAcrossCullingStreamingLodAndElevatedCamera" methodname="ContinuousStage6_UnifiedDistanceMetric_ConsistentAcrossCullingStreamingLodAndElevatedCamera" classname="GrassSystemTests" runstate="Runnable" seed="1639879832" result="Passed" start-time="2026-12-29 19:00:48Z" end-time="2026-12-29 19:00:48Z" duration="0.002850" asserts="0">
+          <properties>
+            <property name="retryIteration" value="0" />
+            <property name="repeatIteration" value="0" />
+          </properties>
+        </test-case>
+        <test-case id="1047" name="LushStage1_ProgressiveSampling_NestedSubsetsAccurateDensityEarlyStopAndSpeciesWeights" fullname="GrassSystemTests.LushStage1_ProgressiveSampling_NestedSubsetsAccurateDensityEarlyStopAndSpeciesWeights" methodname="LushStage1_ProgressiveSampling_NestedSubsetsAccurateDensityEarlyStopAndSpeciesWeights" classname="GrassSystemTests" runstate="Runnable" seed="15711766" result="Passed" start-time="2026-12-29 19:00:48Z" end-time="2026-12-29 19:00:49Z" duration="0.122970" asserts="0">
+          <properties>
+            <property name="retryIteration" value="0" />
+            <property name="repeatIteration" value="0" />
+          </properties>
+        </test-case>
+        <test-case id="1048" name="LushStage2_EmptyPreloadIsRetriedAtHigherDensity" fullname="GrassSystemTests.LushStage2_EmptyPreloadIsRetriedAtHigherDensity" methodname="LushStage2_EmptyPreloadIsRetriedAtHigherDensity" classname="GrassSystemTests" runstate="Runnable" seed="673412868" result="Passed" start-time="2026-12-29 19:00:49Z" end-time="2026-12-29 19:00:49Z" duration="0.013008" asserts="0">
+          <properties>
+            <property name="retryIteration" value="0" />
+            <property name="repeatIteration" value="0" />
+          </properties>
+        </test-case>
+        <test-case id="1049" name="LushStage2_NearSubcells_NoDuplicatesNoGapsCornerOfFourChunksAndPoolStabilizes" fullname="GrassSystemTests.LushStage2_NearSubcells_NoDuplicatesNoGapsCornerOfFourChunksAndPoolStabilizes" methodname="LushStage2_NearSubcells_NoDuplicatesNoGapsCornerOfFourChunksAndPoolStabilizes" classname="GrassSystemTests" runstate="Runnable" seed="47008781" result="Passed" start-time="2026-12-29 19:00:49Z" end-time="2026-12-29 19:00:49Z" duration="0.716898" asserts="0">
+          <properties>
+            <property name="retryIteration" value="0" />
+            <property name="repeatIteration" value="0" />
+          </properties>
+        </test-case>
+        <test-case id="1050" name="LushStage3_WidthCurveBezierAndNineBands_PreserveRootAndSimpleOneTriSilhouette" fullname="GrassSystemTests.LushStage3_WidthCurveBezierAndNineBands_PreserveRootAndSimpleOneTriSilhouette" methodname="LushStage3_WidthCurveBezierAndNineBands_PreserveRootAndSimpleOneTriSilhouette" classname="GrassSystemTests" runstate="Runnable" seed="1839870099" result="Passed" start-time="2026-12-29 19:00:49Z" end-time="2026-12-29 19:00:49Z" duration="0.001755" asserts="0">
+          <properties>
+            <property name="retryIteration" value="0" />
+            <property name="repeatIteration" value="0" />
+          </properties>
+        </test-case>
+        <test-case id="1051" name="LushStage4_IndirectDrawBoundsSafety_PartialCancelAndMiddleEmptyBlockReclaim" fullname="GrassSystemTests.LushStage4_IndirectDrawBoundsSafety_PartialCancelAndMiddleEmptyBlockReclaim" methodname="LushStage4_IndirectDrawBoundsSafety_PartialCancelAndMiddleEmptyBlockReclaim" classname="GrassSystemTests" runstate="Runnable" seed="1758566062" result="Passed" start-time="2026-12-29 19:00:49Z" end-time="2026-12-29 19:00:49Z" duration="0.006434" asserts="0">
+          <properties>
+            <property name="retryIteration" value="0" />
+            <property name="repeatIteration" value="0" />
+          </properties>
+        </test-case>
+        <test-case id="1052" name="LushStage5_LushPresetReversible_LiveParamsDoNotResampleAndZeroSteadyStateAllocs" fullname="GrassSystemTests.LushStage5_LushPresetReversible_LiveParamsDoNotResampleAndZeroSteadyStateAllocs" methodname="LushStage5_LushPresetReversible_LiveParamsDoNotResampleAndZeroSteadyStateAllocs" classname="GrassSystemTests" runstate="Runnable" seed="1346824063" result="Passed" start-time="2026-12-29 19:00:49Z" end-time="2026-12-29 19:00:49Z" duration="0.006839" asserts="0">
+          <properties>
+            <property name="retryIteration" value="0" />
+            <property name="repeatIteration" value="0" />
+          </properties>
+        </test-case>
+        <test-case id="1014" name="MemoryStage2_ClearAndRegenerate_DestroysOwnedMeshesAndPreservesSharedMeshes" fullname="GrassSystemTests.MemoryStage2_ClearAndRegenerate_DestroysOwnedMeshesAndPreservesSharedMeshes" methodname="MemoryStage2_ClearAndRegenerate_DestroysOwnedMeshesAndPreservesSharedMeshes" classname="GrassSystemTests" runstate="Runnable" seed="1370768452" result="Passed" start-time="2026-12-29 19:00:49Z" end-time="2026-12-29 19:00:49Z" duration="0.019248" asserts="0">
+          <properties>
+            <property name="retryIteration" value="0" />
+            <property name="repeatIteration" value="0" />
+          </properties>
+          <output><![CDATA[Dados de teste padrão injetados com sucesso! Pode clicar em 'Gerar campo'.
+[ChunkMeshes / LegacyIndividual] Concluído em 4,3 ms | Chunks: 1 | Tufos/Folhas: 9 / 9 | Memória própria: 0,34 MiB
+[ChunkMeshes / LegacyIndividual] Concluído em 0,5 ms | Chunks: 1 | Tufos/Folhas: 9 / 9 | Memória própria: 0,34 MiB
+[ChunkMeshes / LegacyIndividual] Concluído em 0,5 ms | Chunks: 1 | Tufos/Folhas: 9 / 9 | Memória própria: 0,34 MiB
+[ChunkMeshes / LegacyIndividual] Concluído em 0,6 ms | Chunks: 1 | Tufos/Folhas: 9 / 9 | Memória própria: 0,34 MiB
+[ChunkMeshes / LegacyIndividual] Concluído em 0,5 ms | Chunks: 1 | Tufos/Folhas: 9 / 9 | Memória própria: 0,34 MiB
+]]></output>
+        </test-case>
+        <test-case id="1013" name="MemoryStage2_UV1AttributeDescriptor_DistinguishesMissingDim2Dim4AndNonReadableMesh" fullname="GrassSystemTests.MemoryStage2_UV1AttributeDescriptor_DistinguishesMissingDim2Dim4AndNonReadableMesh" methodname="MemoryStage2_UV1AttributeDescriptor_DistinguishesMissingDim2Dim4AndNonReadableMesh" classname="GrassSystemTests" runstate="Runnable" seed="724753518" result="Passed" start-time="2026-12-29 19:00:49Z" end-time="2026-12-29 19:00:49Z" duration="0.001885" asserts="0">
+          <properties>
+            <property name="retryIteration" value="0" />
+            <property name="repeatIteration" value="0" />
+          </properties>
+        </test-case>
+        <test-case id="1015" name="MemoryStage3_DeterministicSampler_IsIndependentOfOrderChunkSizeAndPartialReload" fullname="GrassSystemTests.MemoryStage3_DeterministicSampler_IsIndependentOfOrderChunkSizeAndPartialReload" methodname="MemoryStage3_DeterministicSampler_IsIndependentOfOrderChunkSizeAndPartialReload" classname="GrassSystemTests" runstate="Runnable" seed="1064762367" result="Passed" start-time="2026-12-29 19:00:49Z" end-time="2026-12-29 19:00:49Z" duration="0.014049" asserts="0">
+          <properties>
+            <property name="retryIteration" value="0" />
+            <property name="repeatIteration" value="0" />
+          </properties>
+        </test-case>
+        <test-case id="1019" name="MemoryStage4_BlockPoolCoalescing_ReusesFreedSlotsWithoutNewBlockOrFragmentation" fullname="GrassSystemTests.MemoryStage4_BlockPoolCoalescing_ReusesFreedSlotsWithoutNewBlockOrFragmentation" methodname="MemoryStage4_BlockPoolCoalescing_ReusesFreedSlotsWithoutNewBlockOrFragmentation" classname="GrassSystemTests" runstate="Runnable" seed="1689761913" result="Passed" start-time="2026-12-29 19:00:49Z" end-time="2026-12-29 19:00:49Z" duration="0.003658" asserts="0">
+          <properties>
+            <property name="retryIteration" value="0" />
+            <property name="repeatIteration" value="0" />
+          </properties>
+        </test-case>
+        <test-case id="1022" name="MemoryStage4_CommandBufferGrowth_RespectsGlobalMemoryCap" fullname="GrassSystemTests.MemoryStage4_CommandBufferGrowth_RespectsGlobalMemoryCap" methodname="MemoryStage4_CommandBufferGrowth_RespectsGlobalMemoryCap" classname="GrassSystemTests" runstate="Runnable" seed="555850966" result="Passed" start-time="2026-12-29 19:00:49Z" end-time="2026-12-29 19:00:49Z" duration="0.001611" asserts="0">
+          <properties>
+            <property name="retryIteration" value="0" />
+            <property name="repeatIteration" value="0" />
+          </properties>
+        </test-case>
+        <test-case id="1020" name="MemoryStage4_GlobalBudgetExhaustion_RespectsTotalMemoryCapIncludingOverhead" fullname="GrassSystemTests.MemoryStage4_GlobalBudgetExhaustion_RespectsTotalMemoryCapIncludingOverhead" methodname="MemoryStage4_GlobalBudgetExhaustion_RespectsTotalMemoryCapIncludingOverhead" classname="GrassSystemTests" runstate="Runnable" seed="575725535" result="Passed" start-time="2026-12-29 19:00:49Z" end-time="2026-12-29 19:00:49Z" duration="0.003794" asserts="0">
+          <properties>
+            <property name="retryIteration" value="0" />
+            <property name="repeatIteration" value="0" />
+          </properties>
+        </test-case>
+        <test-case id="1016" name="MemoryStage4_GrassInstanceData_IsExactly32BytesAndRoundTripsAllFields" fullname="GrassSystemTests.MemoryStage4_GrassInstanceData_IsExactly32BytesAndRoundTripsAllFields" methodname="MemoryStage4_GrassInstanceData_IsExactly32BytesAndRoundTripsAllFields" classname="GrassSystemTests" runstate="Runnable" seed="1438654347" result="Passed" start-time="2026-12-29 19:00:49Z" end-time="2026-12-29 19:00:49Z" duration="0.001225" asserts="0">
+          <properties>
+            <property name="retryIteration" value="0" />
+            <property name="repeatIteration" value="0" />
+          </properties>
+        </test-case>
+        <test-case id="1018" name="MemoryStage4_IndirectCommandResize_PreservesAllPreviousCommandsBeyond64" fullname="GrassSystemTests.MemoryStage4_IndirectCommandResize_PreservesAllPreviousCommandsBeyond64" methodname="MemoryStage4_IndirectCommandResize_PreservesAllPreviousCommandsBeyond64" classname="GrassSystemTests" runstate="Runnable" seed="1170851403" result="Passed" start-time="2026-12-29 19:00:49Z" end-time="2026-12-29 19:00:49Z" duration="0.002872" asserts="0">
+          <properties>
+            <property name="retryIteration" value="0" />
+            <property name="repeatIteration" value="0" />
+          </properties>
+        </test-case>
+        <test-case id="1023" name="MemoryStage5_InvalidateRegion_RefreshesAlphamapCacheAfterDynamicTerrainPaint" fullname="GrassSystemTests.MemoryStage5_InvalidateRegion_RefreshesAlphamapCacheAfterDynamicTerrainPaint" methodname="MemoryStage5_InvalidateRegion_RefreshesAlphamapCacheAfterDynamicTerrainPaint" classname="GrassSystemTests" runstate="Runnable" seed="253013305" result="Passed" start-time="2026-12-29 19:00:49Z" end-time="2026-12-29 19:00:49Z" duration="0.018779" asserts="0">
+          <properties>
+            <property name="retryIteration" value="0" />
+            <property name="repeatIteration" value="0" />
+          </properties>
+        </test-case>
+        <test-case id="1017" name="MemoryStage5_StreamingManager_HandlesHysteresisTeleportAndRegionInvalidation" fullname="GrassSystemTests.MemoryStage5_StreamingManager_HandlesHysteresisTeleportAndRegionInvalidation" methodname="MemoryStage5_StreamingManager_HandlesHysteresisTeleportAndRegionInvalidation" classname="GrassSystemTests" runstate="Runnable" seed="1811340940" result="Passed" start-time="2026-12-29 19:00:49Z" end-time="2026-12-29 19:00:49Z" duration="0.033068" asserts="0">
+          <properties>
+            <property name="retryIteration" value="0" />
+            <property name="repeatIteration" value="0" />
+          </properties>
+        </test-case>
+        <test-case id="1021" name="MemoryStage5_StrictPerFrameUploadBudget_SplitsLargeChunkAcrossFramesWithoutExceedingCap" fullname="GrassSystemTests.MemoryStage5_StrictPerFrameUploadBudget_SplitsLargeChunkAcrossFramesWithoutExceedingCap" methodname="MemoryStage5_StrictPerFrameUploadBudget_SplitsLargeChunkAcrossFramesWithoutExceedingCap" classname="GrassSystemTests" runstate="Runnable" seed="544271175" result="Passed" start-time="2026-12-29 19:00:49Z" end-time="2026-12-29 19:00:49Z" duration="0.009859" asserts="0">
+          <properties>
+            <property name="retryIteration" value="0" />
+            <property name="repeatIteration" value="0" />
+          </properties>
+        </test-case>
+        <test-case id="1002" name="NewEditorController_UsesStreamingOnSupportedPlatforms" fullname="GrassSystemTests.NewEditorController_UsesStreamingOnSupportedPlatforms" methodname="NewEditorController_UsesStreamingOnSupportedPlatforms" classname="GrassSystemTests" runstate="Runnable" seed="1405296320" result="Passed" start-time="2026-12-29 19:00:49Z" end-time="2026-12-29 19:00:49Z" duration="0.000780" asserts="0">
+          <properties>
+            <property name="retryIteration" value="0" />
+            <property name="repeatIteration" value="0" />
+          </properties>
+        </test-case>
+        <test-case id="1004" name="Phase1_CullingToggleOffAndOn_RestoresAndReappliesVisibility" fullname="GrassSystemTests.Phase1_CullingToggleOffAndOn_RestoresAndReappliesVisibility" methodname="Phase1_CullingToggleOffAndOn_RestoresAndReappliesVisibility" classname="GrassSystemTests" runstate="Runnable" seed="1772248015" result="Passed" start-time="2026-12-29 19:00:49Z" end-time="2026-12-29 19:00:49Z" duration="0.001401" asserts="0">
+          <properties>
+            <property name="retryIteration" value="0" />
+            <property name="repeatIteration" value="0" />
+          </properties>
+        </test-case>
+        <test-case id="1003" name="Phase1_DistanceCulling_KeepsChunkVisibleWhenCornerIsWithinMaxDistanceAndCenterIsOutside" fullname="GrassSystemTests.Phase1_DistanceCulling_KeepsChunkVisibleWhenCornerIsWithinMaxDistanceAndCenterIsOutside" methodname="Phase1_DistanceCulling_KeepsChunkVisibleWhenCornerIsWithinMaxDistanceAndCenterIsOutside" classname="GrassSystemTests" runstate="Runnable" seed="221597728" result="Passed" start-time="2026-12-29 19:00:49Z" end-time="2026-12-29 19:00:49Z" duration="0.000841" asserts="0">
+          <properties>
+            <property name="retryIteration" value="0" />
+            <property name="repeatIteration" value="0" />
+          </properties>
+        </test-case>
+        <test-case id="1005" name="Phase1_RecoverChunksFromContainer_DetectsLegacyMeshesWithoutUV1" fullname="GrassSystemTests.Phase1_RecoverChunksFromContainer_DetectsLegacyMeshesWithoutUV1" methodname="Phase1_RecoverChunksFromContainer_DetectsLegacyMeshesWithoutUV1" classname="GrassSystemTests" runstate="Runnable" seed="478755060" result="Passed" start-time="2026-12-29 19:00:49Z" end-time="2026-12-29 19:00:49Z" duration="0.002050" asserts="0">
+          <properties>
+            <property name="retryIteration" value="0" />
+            <property name="repeatIteration" value="0" />
+          </properties>
+        </test-case>
+        <test-case id="1007" name="Phase2_DisplacedTerrain_ConvertsWorldCoordinatesAndLayersAccurately" fullname="GrassSystemTests.Phase2_DisplacedTerrain_ConvertsWorldCoordinatesAndLayersAccurately" methodname="Phase2_DisplacedTerrain_ConvertsWorldCoordinatesAndLayersAccurately" classname="GrassSystemTests" runstate="Runnable" seed="574543714" result="Passed" start-time="2026-12-29 19:00:49Z" end-time="2026-12-29 19:00:49Z" duration="0.001207" asserts="0">
+          <properties>
+            <property name="retryIteration" value="0" />
+            <property name="repeatIteration" value="0" />
+          </properties>
+        </test-case>
+        <test-case id="1006" name="Phase2_TerrainLayerUV_AppliesTileSizeAndOffsetCorrectly" fullname="GrassSystemTests.Phase2_TerrainLayerUV_AppliesTileSizeAndOffsetCorrectly" methodname="Phase2_TerrainLayerUV_AppliesTileSizeAndOffsetCorrectly" classname="GrassSystemTests" runstate="Runnable" seed="271716444" result="Passed" start-time="2026-12-29 19:00:49Z" end-time="2026-12-29 19:00:49Z" duration="0.000730" asserts="0">
+          <properties>
+            <property name="retryIteration" value="0" />
+            <property name="repeatIteration" value="0" />
+          </properties>
+        </test-case>
+        <test-case id="1008" name="Phase3_ColorMapMemoryEstimate_MatchesPlanTable" fullname="GrassSystemTests.Phase3_ColorMapMemoryEstimate_MatchesPlanTable" methodname="Phase3_ColorMapMemoryEstimate_MatchesPlanTable" classname="GrassSystemTests" runstate="Runnable" seed="533973033" result="Passed" start-time="2026-12-29 19:00:49Z" end-time="2026-12-29 19:00:49Z" duration="0.000162" asserts="0">
+          <properties>
+            <property name="retryIteration" value="0" />
+            <property name="repeatIteration" value="0" />
+          </properties>
+        </test-case>
+        <test-case id="1009" name="Phase4_MeshBuilder_RootsInUV1TransformToWorldSurfaceOnDisplacedTerrain" fullname="GrassSystemTests.Phase4_MeshBuilder_RootsInUV1TransformToWorldSurfaceOnDisplacedTerrain" methodname="Phase4_MeshBuilder_RootsInUV1TransformToWorldSurfaceOnDisplacedTerrain" classname="GrassSystemTests" runstate="Runnable" seed="613757963" result="Passed" start-time="2026-12-29 19:00:49Z" end-time="2026-12-29 19:00:50Z" duration="0.113744" asserts="0">
+          <properties>
+            <property name="retryIteration" value="0" />
+            <property name="repeatIteration" value="0" />
+          </properties>
+        </test-case>
+        <test-case id="1010" name="Phase5And6_ShaderMath_MatchesReferenceTableVariationAndNormals" fullname="GrassSystemTests.Phase5And6_ShaderMath_MatchesReferenceTableVariationAndNormals" methodname="Phase5And6_ShaderMath_MatchesReferenceTableVariationAndNormals" classname="GrassSystemTests" runstate="Runnable" seed="170532534" result="Passed" start-time="2026-12-29 19:00:50Z" end-time="2026-12-29 19:00:50Z" duration="0.000652" asserts="0">
+          <properties>
+            <property name="retryIteration" value="0" />
+            <property name="repeatIteration" value="0" />
+          </properties>
+        </test-case>
+        <test-case id="1011" name="Phase6_ColorModeCompatibility_PreventsDoubleDarkeningAndGrayFallback" fullname="GrassSystemTests.Phase6_ColorModeCompatibility_PreventsDoubleDarkeningAndGrayFallback" methodname="Phase6_ColorModeCompatibility_PreventsDoubleDarkeningAndGrayFallback" classname="GrassSystemTests" runstate="Runnable" seed="1399560523" result="Passed" start-time="2026-12-29 19:00:50Z" end-time="2026-12-29 19:00:50Z" duration="0.000598" asserts="0">
+          <properties>
+            <property name="retryIteration" value="0" />
+            <property name="repeatIteration" value="0" />
+          </properties>
+        </test-case>
+        <test-case id="1012" name="Phase7_LegacyMeshWithoutUV1_AutomaticallyDisablesShaderDistanceFade" fullname="GrassSystemTests.Phase7_LegacyMeshWithoutUV1_AutomaticallyDisablesShaderDistanceFade" methodname="Phase7_LegacyMeshWithoutUV1_AutomaticallyDisablesShaderDistanceFade" classname="GrassSystemTests" runstate="Runnable" seed="848881016" result="Passed" start-time="2026-12-29 19:00:50Z" end-time="2026-12-29 19:00:50Z" duration="0.002889" asserts="0">
+          <properties>
+            <property name="retryIteration" value="0" />
+            <property name="repeatIteration" value="0" />
+          </properties>
+        </test-case>
+        <test-case id="1055" name="Sprint01_DisplacedSlopedTerrain_UV1RootsTransformToExactSurfaceHeight" fullname="GrassSystemTests.Sprint01_DisplacedSlopedTerrain_UV1RootsTransformToExactSurfaceHeight" methodname="Sprint01_DisplacedSlopedTerrain_UV1RootsTransformToExactSurfaceHeight" classname="GrassSystemTests" runstate="Runnable" seed="203680992" result="Passed" start-time="2026-12-29 19:00:50Z" end-time="2026-12-29 19:00:50Z" duration="0.014545" asserts="0">
+          <properties>
+            <property name="retryIteration" value="0" />
+            <property name="repeatIteration" value="0" />
+          </properties>
+        </test-case>
+        <test-case id="1054" name="Sprint01_GpuColorMapBake_MatchesCpuSamplerAcrossQuadrantsTileSizeOffsetAndMixedWeights" fullname="GrassSystemTests.Sprint01_GpuColorMapBake_MatchesCpuSamplerAcrossQuadrantsTileSizeOffsetAndMixedWeights" methodname="Sprint01_GpuColorMapBake_MatchesCpuSamplerAcrossQuadrantsTileSizeOffsetAndMixedWeights" classname="GrassSystemTests" runstate="Runnable" seed="600078233" result="Passed" start-time="2026-12-29 19:00:50Z" end-time="2026-12-29 19:00:50Z" duration="0.010960" asserts="0">
+          <properties>
+            <property name="retryIteration" value="0" />
+            <property name="repeatIteration" value="0" />
+          </properties>
+        </test-case>
+        <test-case id="1053" name="Sprint01_RecoverDisabledChunkRenderer_PreservesExactMeshWorldBoundsAndCornerVisibility" fullname="GrassSystemTests.Sprint01_RecoverDisabledChunkRenderer_PreservesExactMeshWorldBoundsAndCornerVisibility" methodname="Sprint01_RecoverDisabledChunkRenderer_PreservesExactMeshWorldBoundsAndCornerVisibility" classname="GrassSystemTests" runstate="Runnable" seed="431111367" result="Passed" start-time="2026-12-29 19:00:50Z" end-time="2026-12-29 19:00:50Z" duration="0.001200" asserts="0">
+          <properties>
+            <property name="retryIteration" value="0" />
+            <property name="repeatIteration" value="0" />
+          </properties>
+        </test-case>
+        <test-case id="1056" name="Sprint01_StreamingQueueDrain_CachedHeightmapParityAndZeroGapTeleport" fullname="GrassSystemTests.Sprint01_StreamingQueueDrain_CachedHeightmapParityAndZeroGapTeleport" methodname="Sprint01_StreamingQueueDrain_CachedHeightmapParityAndZeroGapTeleport" classname="GrassSystemTests" runstate="Runnable" seed="981886499" result="Passed" start-time="2026-12-29 19:00:50Z" end-time="2026-12-29 19:00:50Z" duration="0.053945" asserts="0">
+          <properties>
+            <property name="retryIteration" value="0" />
+            <property name="repeatIteration" value="0" />
+          </properties>
+        </test-case>
+        <test-case id="1024" name="VegetationStage0_InvalidateRegion_PaintingEmptyHalfOfPartiallyOccupiedChunkInvalidatesOnlyThatChunk" fullname="GrassSystemTests.VegetationStage0_InvalidateRegion_PaintingEmptyHalfOfPartiallyOccupiedChunkInvalidatesOnlyThatChunk" methodname="VegetationStage0_InvalidateRegion_PaintingEmptyHalfOfPartiallyOccupiedChunkInvalidatesOnlyThatChunk" classname="GrassSystemTests" runstate="Runnable" seed="1318242070" result="Passed" start-time="2026-12-29 19:00:50Z" end-time="2026-12-29 19:00:50Z" duration="0.013659" asserts="0">
+          <properties>
+            <property name="retryIteration" value="0" />
+            <property name="repeatIteration" value="0" />
+          </properties>
+        </test-case>
+        <test-case id="1025" name="VegetationStage1_InspectorCoversAllSerializedControllerFields" fullname="GrassSystemTests.VegetationStage1_InspectorCoversAllSerializedControllerFields" methodname="VegetationStage1_InspectorCoversAllSerializedControllerFields" classname="GrassSystemTests" runstate="Runnable" seed="232093672" result="Passed" start-time="2026-12-29 19:00:50Z" end-time="2026-12-29 19:00:50Z" duration="0.001403" asserts="0">
+          <properties>
+            <property name="retryIteration" value="0" />
+            <property name="repeatIteration" value="0" />
+          </properties>
+        </test-case>
+        <test-case id="1027" name="VegetationStage1_LiveColorChange_DoesNotInvalidateGenerationHash" fullname="GrassSystemTests.VegetationStage1_LiveColorChange_DoesNotInvalidateGenerationHash" methodname="VegetationStage1_LiveColorChange_DoesNotInvalidateGenerationHash" classname="GrassSystemTests" runstate="Runnable" seed="2052017331" result="Passed" start-time="2026-12-29 19:00:50Z" end-time="2026-12-29 19:00:50Z" duration="0.009957" asserts="0">
+          <properties>
+            <property name="retryIteration" value="0" />
+            <property name="repeatIteration" value="0" />
+          </properties>
+          <output><![CDATA[[IndirectInstanced / Full32Bytes / Clumps + Streaming] Pronto em 4,8 ms | Blocos GPU: 1 | Tufos/Folhas: 780 / 3.900 | Memória própria: 8,80 MiB
+]]></output>
+        </test-case>
+        <test-case id="1026" name="VegetationStage1_LocalPreview_UsesSameSeedHidesOverlappingChunksAndCleansUp" fullname="GrassSystemTests.VegetationStage1_LocalPreview_UsesSameSeedHidesOverlappingChunksAndCleansUp" methodname="VegetationStage1_LocalPreview_UsesSameSeedHidesOverlappingChunksAndCleansUp" classname="GrassSystemTests" runstate="Runnable" seed="1535163836" result="Passed" start-time="2026-12-29 19:00:50Z" end-time="2026-12-29 19:00:50Z" duration="0.013365" asserts="0">
+          <properties>
+            <property name="retryIteration" value="0" />
+            <property name="repeatIteration" value="0" />
+          </properties>
+          <output><![CDATA[[ChunkMeshes / LegacyIndividual] Concluído em 8,3 ms | Chunks: 4 | Tufos/Folhas: 659 / 659 | Memória própria: 0,66 MiB
+]]></output>
+        </test-case>
+        <test-case id="1028" name="VegetationStage2_PaletteLut_SamplesExactRowCentersWithoutCrossSpeciesBleeding" fullname="GrassSystemTests.VegetationStage2_PaletteLut_SamplesExactRowCentersWithoutCrossSpeciesBleeding" methodname="VegetationStage2_PaletteLut_SamplesExactRowCentersWithoutCrossSpeciesBleeding" classname="GrassSystemTests" runstate="Runnable" seed="1323817988" result="Passed" start-time="2026-12-29 19:00:50Z" end-time="2026-12-29 19:00:50Z" duration="0.001363" asserts="0">
+          <properties>
+            <property name="retryIteration" value="0" />
+            <property name="repeatIteration" value="0" />
+          </properties>
+        </test-case>
+        <test-case id="1032" name="VegetationStage2_Shaders_CompileWithoutErrors" fullname="GrassSystemTests.VegetationStage2_Shaders_CompileWithoutErrors" methodname="VegetationStage2_Shaders_CompileWithoutErrors" classname="GrassSystemTests" runstate="Runnable" seed="1999675462" result="Passed" start-time="2026-12-29 19:00:50Z" end-time="2026-12-29 19:00:50Z" duration="0.000607" asserts="0">
+          <properties>
+            <property name="retryIteration" value="0" />
+            <property name="repeatIteration" value="0" />
+          </properties>
+        </test-case>
+        <test-case id="1029" name="VegetationStage3_ClumpDistribution_MatchesTargetDensityWithin5PercentAndReducesRecords" fullname="GrassSystemTests.VegetationStage3_ClumpDistribution_MatchesTargetDensityWithin5PercentAndReducesRecords" methodname="VegetationStage3_ClumpDistribution_MatchesTargetDensityWithin5PercentAndReducesRecords" classname="GrassSystemTests" runstate="Runnable" seed="563156444" result="Passed" start-time="2026-12-29 19:00:50Z" end-time="2026-12-29 19:00:50Z" duration="0.077405" asserts="0">
+          <properties>
+            <property name="retryIteration" value="0" />
+            <property name="repeatIteration" value="0" />
+          </properties>
+        </test-case>
+        <test-case id="1033" name="VegetationStage3_MultiSpeciesIndirect_GeneratesIndependentMeshesExactBladesAndDistinctCommands" fullname="GrassSystemTests.VegetationStage3_MultiSpeciesIndirect_GeneratesIndependentMeshesExactBladesAndDistinctCommands" methodname="VegetationStage3_MultiSpeciesIndirect_GeneratesIndependentMeshesExactBladesAndDistinctCommands" classname="GrassSystemTests" runstate="Runnable" seed="441128024" result="Passed" start-time="2026-12-29 19:00:50Z" end-time="2026-12-29 19:00:50Z" duration="0.003639" asserts="0">
+          <properties>
+            <property name="retryIteration" value="0" />
+            <property name="repeatIteration" value="0" />
+          </properties>
+        </test-case>
+        <test-case id="1030" name="VegetationStage4_Compact16ByteInstance_SizeOffsetsAndHalfStepQuantizationAccuracy" fullname="GrassSystemTests.VegetationStage4_Compact16ByteInstance_SizeOffsetsAndHalfStepQuantizationAccuracy" methodname="VegetationStage4_Compact16ByteInstance_SizeOffsetsAndHalfStepQuantizationAccuracy" classname="GrassSystemTests" runstate="Runnable" seed="704844404" result="Passed" start-time="2026-12-29 19:00:50Z" end-time="2026-12-29 19:00:50Z" duration="0.001894" asserts="0">
+          <properties>
+            <property name="retryIteration" value="0" />
+            <property name="repeatIteration" value="0" />
+          </properties>
+        </test-case>
+        <test-case id="1034" name="VegetationStage4_Compact16ByteMultiCommand_TransformsMatchEveryCommandOffsetAndGpuRender" fullname="GrassSystemTests.VegetationStage4_Compact16ByteMultiCommand_TransformsMatchEveryCommandOffsetAndGpuRender" methodname="VegetationStage4_Compact16ByteMultiCommand_TransformsMatchEveryCommandOffsetAndGpuRender" classname="GrassSystemTests" runstate="Runnable" seed="675289507" result="Passed" start-time="2026-12-29 19:00:50Z" end-time="2026-12-29 19:00:50Z" duration="0.331320" asserts="0">
+          <properties>
+            <property name="retryIteration" value="0" />
+            <property name="repeatIteration" value="0" />
+          </properties>
+        </test-case>
+        <test-case id="1031" name="VegetationStage5_LodNestedSubsetsAndGeometryTiers_ReduceTrianglesAndPreserveStability" fullname="GrassSystemTests.VegetationStage5_LodNestedSubsetsAndGeometryTiers_ReduceTrianglesAndPreserveStability" methodname="VegetationStage5_LodNestedSubsetsAndGeometryTiers_ReduceTrianglesAndPreserveStability" classname="GrassSystemTests" runstate="Runnable" seed="1568655957" result="Passed" start-time="2026-12-29 19:00:50Z" end-time="2026-12-29 19:00:50Z" duration="0.003457" asserts="0">
+          <properties>
+            <property name="retryIteration" value="0" />
+            <property name="repeatIteration" value="0" />
+          </properties>
+        </test-case>
+        <test-case id="1036" name="VegetationStage5_LodTransitionUnderTightMemory_PreservesResidentChunkWithoutHole" fullname="GrassSystemTests.VegetationStage5_LodTransitionUnderTightMemory_PreservesResidentChunkWithoutHole" methodname="VegetationStage5_LodTransitionUnderTightMemory_PreservesResidentChunkWithoutHole" classname="GrassSystemTests" runstate="Runnable" seed="221810661" result="Passed" start-time="2026-12-29 19:00:50Z" end-time="2026-12-29 19:00:50Z" duration="0.026976" asserts="0">
+          <properties>
+            <property name="retryIteration" value="0" />
+            <property name="repeatIteration" value="0" />
+          </properties>
+        </test-case>
+        <test-case id="1035" name="VegetationStage5_RenderVisibleChunks_ZeroSteadyStateHeapAllocations" fullname="GrassSystemTests.VegetationStage5_RenderVisibleChunks_ZeroSteadyStateHeapAllocations" methodname="VegetationStage5_RenderVisibleChunks_ZeroSteadyStateHeapAllocations" classname="GrassSystemTests" runstate="Runnable" seed="1549920935" result="Passed" start-time="2026-12-29 19:00:50Z" end-time="2026-12-29 19:00:50Z" duration="0.001421" asserts="0">
+          <properties>
+            <property name="retryIteration" value="0" />
+            <property name="repeatIteration" value="0" />
+          </properties>
+          <output><![CDATA[<b><color=#2EA3FF>MCP-FOR-UNITY</color></b>: [TestRunnerNoThrottle] Restored Interaction Mode after test run.
+Saving results to: C:/Users/bretu/AppData/LocalLow/DefaultCompany/TerrainGrassProceduralGenerator\TestResults.xml
+]]></output>
+        </test-case>
+      </test-suite>
+    </test-suite>
+  </test-suite>
+</test-run>

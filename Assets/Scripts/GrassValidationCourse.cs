@@ -1,0 +1,509 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Text;
+using UnityEngine;
+
+/// <summary>
+/// Percurso repetível de validação e medição para Editor (Play Mode) e Development Build.
+/// Executa cinco trechos determinísticos (aproximação, afastamento, bordas/esquina de chunks, giro 360° e teletransporte),
+/// separa estritamente aquecimento e medição, descarta amostras indisponíveis de GPU/CPU dos percentis
+/// e registra a contagem exata de amostras válidas (sem ReadPixels nos quadros cronometrados).
+/// </summary>
+public class GrassValidationCourse : MonoBehaviour
+{
+    public enum CourseSegment
+    {
+        Approach = 0,
+        Retreat = 1,
+        ChunkBorderCrossing = 2,
+        Turn360 = 3,
+        Teleport = 4
+    }
+
+    public struct FrameSample
+    {
+        public int FrameIndex;
+        public CourseSegment Segment;
+        public Vector3 CameraPosition;
+        public Vector3 CameraEuler;
+        public float CpuFrameMs;
+        public bool HasValidCpuTiming;
+        public float GpuFrameMs;
+        public bool HasValidGpuTiming;
+        public float WallFrameMs;
+        public int ResidentChunks;
+        public int VisibleChunks;
+        public int DrawnBlades;
+        public long EstimatedTriangles;
+        public float OwnMemoryMiB;
+        public int PendingRequests;
+    }
+
+    public struct PercentileSummary
+    {
+        public int TotalMeasuredSamples;
+        public int WarmupFrames;
+        public int SettleFramesUsed;
+        public int QueueAtMeasurementStart;
+        public int MinPendingRequests;
+        public int MaxPendingRequests;
+        public int ZeroBladeFrames;
+        public int ValidCpuSamples;
+        public int ValidGpuSamples;
+        public float CpuP50;
+        public float CpuP95;
+        public float GpuP50;
+        public float GpuP95;
+        public float WallP50;
+        public float WallP95;
+        public float PeakOwnMiB;
+        public int DrawnBladesP50;
+        public long EstimatedTrianglesP50;
+    }
+
+    [Header("Referências")]
+    [SerializeField] private GrassGenerationController _controller;
+    [SerializeField] private Camera _targetCamera;
+
+    [Header("Parâmetros do Percurso Repetível")]
+    [SerializeField] private bool _runOnStart = false;
+    [SerializeField] private int _warmupFrames = 20;
+    [SerializeField] private int _framesPerSegment = 40;
+    [SerializeField] private int _maxInitialSettleFrames = 600;
+    [SerializeField] private float _eyeHeight = 1.6f;
+    [SerializeField] private float _pitchDegrees = 9f;
+    [SerializeField] private float _segmentTravelMeters = 24f;
+    [SerializeField] private float _teleportJumpMeters = 320f;
+    [SerializeField] private string _outputSubfolder = "validation-course";
+
+    private readonly List<FrameSample> _samples = new List<FrameSample>(256);
+    private readonly FrameTiming[] _frameTimings = new FrameTiming[1];
+    private readonly Stopwatch _wallTimer = new Stopwatch();
+
+    private bool _isRunning;
+    private bool _isSettlingInitialStreaming;
+    private int _settleFramesRemaining;
+    private int _settleFramesUsed;
+    private int _queueAtMeasurementStart;
+    private int _stepIndex;
+    private int _totalSteps;
+    private Vector3 _originCenter;
+    private Vector3 _cornerOrigin;
+    private Terrain _terrain;
+    private string _cliExportDirectory;
+    private bool _quitOnComplete;
+
+    public bool IsRunning => _isRunning;
+    public bool IsCompleted => !_isRunning && _samples.Count > 0;
+    public IReadOnlyList<FrameSample> Samples => _samples;
+    public int SettleFramesUsed => _settleFramesUsed;
+    public int QueueAtMeasurementStart => _queueAtMeasurementStart;
+    public string LastExportDirectory { get; private set; }
+
+    [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
+    private static void BootstrapFromCommandLineIfRequested()
+    {
+        string[] args = Environment.GetCommandLineArgs();
+        if (args == null)
+            return;
+
+        bool runCourse = false;
+        bool quitAfter = false;
+        string outputDir = null;
+        int warmup = 20;
+        int framesPerSeg = 40;
+        int settleCap = 600;
+
+        for (int i = 0; i < args.Length; i++)
+        {
+            if (string.Equals(args[i], "-grassValidationCourse", StringComparison.OrdinalIgnoreCase))
+                runCourse = true;
+            else if (string.Equals(args[i], "-courseQuit", StringComparison.OrdinalIgnoreCase))
+                quitAfter = true;
+            else if (string.Equals(args[i], "-courseOutput", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+                outputDir = args[++i];
+            else if (string.Equals(args[i], "-courseWarmup", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+                int.TryParse(args[++i], out warmup);
+            else if (string.Equals(args[i], "-courseFrames", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+                int.TryParse(args[++i], out framesPerSeg);
+            else if (string.Equals(args[i], "-courseSettle", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+                int.TryParse(args[++i], out settleCap);
+        }
+
+        if (!runCourse)
+            return;
+
+        GameObject runnerGo = new GameObject("__GrassValidationCourse_CLI");
+        DontDestroyOnLoad(runnerGo);
+        GrassValidationCourse course = runnerGo.AddComponent<GrassValidationCourse>();
+        course._cliExportDirectory = outputDir;
+        course._quitOnComplete = quitAfter;
+        course.Configure(null, null, warmupFrames: warmup, framesPerSegment: framesPerSeg, outputSubfolder: "devbuild-course", maxInitialSettleFrames: settleCap);
+        course.BeginCourse();
+    }
+
+    private void Start()
+    {
+        if (_runOnStart && !_isRunning)
+        {
+            BeginCourse(_controller, _targetCamera);
+        }
+    }
+
+    public void Configure(
+        GrassGenerationController controller,
+        Camera targetCamera,
+        int warmupFrames = 20,
+        int framesPerSegment = 40,
+        string outputSubfolder = "validation-course",
+        int maxInitialSettleFrames = 90)
+    {
+        _controller = controller;
+        _targetCamera = targetCamera;
+        _warmupFrames = Mathf.Max(0, warmupFrames);
+        _framesPerSegment = Mathf.Max(5, framesPerSegment);
+        _maxInitialSettleFrames = Mathf.Max(0, maxInitialSettleFrames);
+        _outputSubfolder = string.IsNullOrEmpty(outputSubfolder) ? "validation-course" : outputSubfolder;
+    }
+
+    public void BeginCourse(GrassGenerationController controller = null, Camera targetCamera = null)
+    {
+        if (controller != null) _controller = controller;
+        if (targetCamera != null) _targetCamera = targetCamera;
+        if (_controller == null) _controller = FindFirstObjectByType<GrassGenerationController>();
+        if (_targetCamera == null) _targetCamera = Camera.main;
+
+        _terrain = _controller != null ? _controller.TerrainInstance : FindFirstObjectByType<Terrain>();
+
+        Vector3 tPos = _terrain != null ? _terrain.GetPosition() : Vector3.zero;
+        Vector3 tSize = _terrain != null && _terrain.terrainData != null ? _terrain.terrainData.size : new Vector3(512f, 100f, 512f);
+
+        float startX = tSize.x >= 512f ? tPos.x + 256f : tPos.x + tSize.x * 0.5f;
+        float startZ = tSize.z >= 512f ? tPos.z + 64f : tPos.z + tSize.z * 0.25f;
+        _originCenter = new Vector3(startX, SampleGroundY(startX, startZ) + _eyeHeight, startZ);
+
+        // Esquina exata de 4 chunks contígua ao ponto inicial (sem teletransporte indesejado entre Retreat e ChunkBorderCrossing)
+        float cornerX = tPos.x + Mathf.Round((startX - tPos.x) / 32f) * 32f;
+        float cornerZ = tPos.z + Mathf.Round((startZ - tPos.z) / 32f) * 32f;
+        cornerX = Mathf.Clamp(cornerX, tPos.x + 12f, tPos.x + tSize.x - 12f);
+        cornerZ = Mathf.Clamp(cornerZ, tPos.z + 12f, tPos.z + tSize.z - 12f);
+        _cornerOrigin = new Vector3(cornerX, SampleGroundY(cornerX, cornerZ) + _eyeHeight, cornerZ);
+
+        if (_controller != null && _targetCamera != null)
+        {
+            _controller.SetReferenceCamera(_targetCamera);
+        }
+
+        // Em cenas limpas sem malhas serializadas em disco (modo ChunkMeshes), regenera em runtime antes do percurso
+        if (_controller != null && !_controller.IsIndirectActive && _controller.ActiveChunks.Count == 0)
+        {
+            _controller.GenerateGrass();
+        }
+
+        _samples.Clear();
+        _isSettlingInitialStreaming = _maxInitialSettleFrames > 0 && _controller != null && _controller.EnableProximityStreaming;
+        _settleFramesRemaining = _maxInitialSettleFrames;
+        _settleFramesUsed = 0;
+        _queueAtMeasurementStart = 0;
+        _stepIndex = -_warmupFrames;
+        _totalSteps = _framesPerSegment * 5;
+        _isRunning = true;
+        _wallTimer.Restart();
+
+        ApplyPoseForStep(0);
+    }
+
+    private void LateUpdate()
+    {
+        if (!_isRunning || _targetCamera == null)
+            return;
+
+        double wallMs = _wallTimer.Elapsed.TotalMilliseconds;
+        _wallTimer.Restart();
+
+        // Mantém FrameTimingManager alimentado inclusive durante carga inicial e aquecimento
+        FrameTimingManager.CaptureFrameTimings();
+
+        if (_isSettlingInitialStreaming)
+        {
+            _settleFramesUsed++;
+            _settleFramesRemaining--;
+            int pending = _controller != null ? _controller.CullingStats.PendingLoadChunks : 0;
+            if (pending == 0 || _settleFramesRemaining <= 0)
+            {
+                _isSettlingInitialStreaming = false;
+                _queueAtMeasurementStart = pending;
+            }
+            return;
+        }
+
+        if (_stepIndex == 0 && _samples.Count == 0 && _controller != null)
+        {
+            _queueAtMeasurementStart = _controller.CullingStats.PendingLoadChunks;
+        }
+
+        if (_stepIndex >= 0)
+        {
+            uint count = FrameTimingManager.GetLatestTimings(1, _frameTimings);
+            bool validCpu = count > 0 && _frameTimings[0].cpuFrameTime > 0.0001d;
+            bool validGpu = count > 0 && _frameTimings[0].gpuFrameTime > 0.0001d;
+
+            float cpuMs = validCpu ? (float)_frameTimings[0].cpuFrameTime : -1f;
+            float gpuMs = validGpu ? (float)_frameTimings[0].gpuFrameTime : -1f;
+
+            CourseSegment seg = (CourseSegment)Mathf.Clamp(_stepIndex / _framesPerSegment, 0, 4);
+            GrassGenerationMetrics m = _controller != null ? _controller.LastGenerationMetrics : default;
+            GrassCullingStats c = _controller != null ? _controller.CullingStats : default;
+
+            _samples.Add(new FrameSample
+            {
+                FrameIndex = _stepIndex,
+                Segment = seg,
+                CameraPosition = _targetCamera.transform.position,
+                CameraEuler = _targetCamera.transform.eulerAngles,
+                CpuFrameMs = cpuMs,
+                HasValidCpuTiming = validCpu,
+                GpuFrameMs = gpuMs,
+                HasValidGpuTiming = validGpu,
+                WallFrameMs = (float)wallMs,
+                ResidentChunks = c.ResidentChunks,
+                VisibleChunks = c.VisibleChunks,
+                DrawnBlades = m.DrawnBlades,
+                EstimatedTriangles = m.EstimatedDrawnTriangles,
+                OwnMemoryMiB = m.TotalOwnGeometryAndBuffersMiB,
+                PendingRequests = c.PendingLoadChunks
+            });
+        }
+
+        _stepIndex++;
+        if (_stepIndex >= _totalSteps)
+        {
+            _isRunning = false;
+            _wallTimer.Stop();
+
+            if (!string.IsNullOrEmpty(_cliExportDirectory) || _quitOnComplete)
+            {
+                ExportCsvAndSummary(_cliExportDirectory);
+                if (_quitOnComplete)
+                {
+                    Application.Quit(0);
+                }
+            }
+            return;
+        }
+
+        ApplyPoseForStep(Mathf.Max(0, _stepIndex));
+    }
+
+    public void ApplyPoseForStep(int step)
+    {
+        if (_targetCamera == null)
+            return;
+
+        int segIdx = Mathf.Clamp(step / _framesPerSegment, 0, 4);
+        int localIdx = step % _framesPerSegment;
+        float t = _framesPerSegment > 1 ? localIdx / (float)(_framesPerSegment - 1) : 0f;
+
+        Vector3 pos = _originCenter;
+        Quaternion rot = Quaternion.Euler(_pitchDegrees, 0f, 0f);
+
+        switch ((CourseSegment)segIdx)
+        {
+            case CourseSegment.Approach:
+                pos = new Vector3(_originCenter.x, 0f, _originCenter.z + t * _segmentTravelMeters);
+                rot = Quaternion.Euler(_pitchDegrees, 0f, 0f);
+                break;
+
+            case CourseSegment.Retreat:
+                pos = new Vector3(_originCenter.x, 0f, _originCenter.z + (1f - t) * _segmentTravelMeters);
+                rot = Quaternion.Euler(_pitchDegrees, 0f, 0f);
+                break;
+
+            case CourseSegment.ChunkBorderCrossing:
+                float diag = Mathf.Lerp(-8f, 8f, t);
+                pos = new Vector3(_cornerOrigin.x + diag, 0f, _cornerOrigin.z + diag);
+                rot = Quaternion.Euler(_pitchDegrees, 45f, 0f);
+                break;
+
+            case CourseSegment.Turn360:
+                pos = new Vector3(_cornerOrigin.x, 0f, _cornerOrigin.z);
+                rot = Quaternion.Euler(_pitchDegrees, t * 360f, 0f);
+                break;
+
+            case CourseSegment.Teleport:
+                Vector3 tPos = _terrain != null ? _terrain.GetPosition() : Vector3.zero;
+                Vector3 tSize = _terrain != null && _terrain.terrainData != null ? _terrain.terrainData.size : new Vector3(512f, 100f, 512f);
+                float jumpX = Mathf.Clamp(_originCenter.x + _teleportJumpMeters * 0.7f, tPos.x + 8f, tPos.x + tSize.x - 8f);
+                float jumpZ = Mathf.Clamp(_originCenter.z + _teleportJumpMeters * 0.7f, tPos.z + 8f, tPos.z + tSize.z - 8f);
+                pos = new Vector3(jumpX, 0f, jumpZ);
+                rot = Quaternion.Euler(_pitchDegrees, 180f, 0f);
+                break;
+        }
+
+        pos.y = SampleGroundY(pos.x, pos.z) + _eyeHeight;
+        _targetCamera.transform.SetPositionAndRotation(pos, rot);
+    }
+
+    public string ExportCsvAndSummary(string absoluteOutputDir = null)
+    {
+        string dir = !string.IsNullOrEmpty(absoluteOutputDir)
+            ? absoluteOutputDir
+            : Path.Combine(Application.persistentDataPath, _outputSubfolder);
+        Directory.CreateDirectory(dir);
+        LastExportDirectory = dir;
+
+        CultureInfo inv = CultureInfo.InvariantCulture;
+        StringBuilder csv = new StringBuilder(16384);
+        csv.AppendLine("frame,segment,cam_x,cam_y,cam_z,cpu_ms,cpu_valid,gpu_ms,gpu_valid,wall_ms,resident_chunks,visible_chunks,drawn_blades,est_triangles,own_mib,pending_requests");
+        for (int i = 0; i < _samples.Count; i++)
+        {
+            FrameSample s = _samples[i];
+            string cpuStr = s.HasValidCpuTiming ? s.CpuFrameMs.ToString("F3", inv) : "";
+            string gpuStr = s.HasValidGpuTiming ? s.GpuFrameMs.ToString("F3", inv) : "";
+            csv.AppendFormat(
+                inv,
+                "{0},{1},{2:F3},{3:F3},{4:F3},{5},{6},{7},{8},{9:F3},{10},{11},{12},{13},{14:F3},{15}\n",
+                s.FrameIndex, s.Segment,
+                s.CameraPosition.x, s.CameraPosition.y, s.CameraPosition.z,
+                cpuStr, s.HasValidCpuTiming ? 1 : 0,
+                gpuStr, s.HasValidGpuTiming ? 1 : 0,
+                s.WallFrameMs,
+                s.ResidentChunks, s.VisibleChunks, s.DrawnBlades, s.EstimatedTriangles, s.OwnMemoryMiB, s.PendingRequests
+            );
+        }
+        File.WriteAllText(Path.Combine(dir, "course-frames.csv"), csv.ToString(), Encoding.UTF8);
+
+        PercentileSummary stats = ComputePercentiles(_samples, _warmupFrames, _settleFramesUsed, _queueAtMeasurementStart);
+        StringBuilder summary = new StringBuilder(2048);
+        summary.AppendLine("# Resumo do Percurso de Validação");
+        summary.AppendLine($"- Cena: `{UnityEngine.SceneManagement.SceneManager.GetActiveScene().name}`");
+        summary.AppendLine($"- Unity: `{Application.unityVersion}` | Build: `{(UnityEngine.Debug.isDebugBuild ? "Development" : "Editor/Release")}` | API: `{SystemInfo.graphicsDeviceType}`");
+        summary.AppendLine($"- GPU: `{SystemInfo.graphicsDeviceName}` | Resolução: `{Screen.width}x{Screen.height}` | Estabilização inicial: `{stats.SettleFramesUsed}` quadros (fila ao iniciar: `{stats.QueueAtMeasurementStart}`) | Aquecimento: `{stats.WarmupFrames}` quadros | Medidos: `{stats.TotalMeasuredSamples}` quadros");
+        summary.AppendLine(stats.ValidCpuSamples > 0
+            ? $"- CPU FrameTiming p50 / p95: `{stats.CpuP50:F2} / {stats.CpuP95:F2} ms` (`{stats.ValidCpuSamples}/{stats.TotalMeasuredSamples}` amostras válidas)"
+            : $"- CPU FrameTiming: `Indisponível (0/{stats.TotalMeasuredSamples} amostras válidas)`");
+        summary.AppendLine(stats.ValidGpuSamples > 0
+            ? $"- GPU FrameTiming p50 / p95 (sem ReadPixels): `{stats.GpuP50:F2} / {stats.GpuP95:F2} ms` (`{stats.ValidGpuSamples}/{stats.TotalMeasuredSamples}` amostras válidas)"
+            : $"- GPU FrameTiming: `Indisponível (0/{stats.TotalMeasuredSamples} amostras válidas)`");
+        summary.AppendLine($"- Frame Wall p50 / p95: `{stats.WallP50:F2} / {stats.WallP95:F2} ms`");
+        summary.AppendLine($"- Folhas desenhadas p50: `{stats.DrawnBladesP50:N0}` | Quadros com 0 folhas: `{stats.ZeroBladeFrames}` | Triângulos estimados p50: `{stats.EstimatedTrianglesP50:N0}` | Pico próprio: `{stats.PeakOwnMiB:F2} MiB` | Fila mín./máx.: `{stats.MinPendingRequests} / {stats.MaxPendingRequests}`");
+
+        summary.AppendLine();
+        summary.AppendLine("## Quebra por trecho");
+        summary.AppendLine("| Trecho | Quadros | CPU válidas | CPU p50 / p95 (ms) | GPU válidas | GPU p50 / p95 (ms) | Wall p50 / p95 (ms) | Folhas p50 | Quadros 0 folhas | Fila mín./máx. |");
+        summary.AppendLine("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|");
+        List<FrameSample> segBuf = new List<FrameSample>(_framesPerSegment);
+        for (int sIdx = 0; sIdx < 5; sIdx++)
+        {
+            CourseSegment seg = (CourseSegment)sIdx;
+            segBuf.Clear();
+            for (int i = 0; i < _samples.Count; i++)
+            {
+                if (_samples[i].Segment == seg)
+                    segBuf.Add(_samples[i]);
+            }
+            PercentileSummary segStats = ComputePercentiles(segBuf, 0);
+            string cpuCell = segStats.ValidCpuSamples > 0 ? $"{segStats.CpuP50:F2} / {segStats.CpuP95:F2}" : "Indisp.";
+            string gpuCell = segStats.ValidGpuSamples > 0 ? $"{segStats.GpuP50:F2} / {segStats.GpuP95:F2}" : "Indisp.";
+            summary.AppendLine($"| {seg} | {segStats.TotalMeasuredSamples} | {segStats.ValidCpuSamples} | {cpuCell} | {segStats.ValidGpuSamples} | {gpuCell} | {segStats.WallP50:F2} / {segStats.WallP95:F2} | {segStats.DrawnBladesP50:N0} | {segStats.ZeroBladeFrames} | {segStats.MinPendingRequests} / {segStats.MaxPendingRequests} |");
+        }
+
+        File.WriteAllText(Path.Combine(dir, "course-summary.md"), summary.ToString(), Encoding.UTF8);
+        return dir;
+    }
+
+    /// <summary>
+    /// Calcula percentis p50 e p95 descartando rigorosamente amostras indisponíveis de CPU/GPU
+    /// (nunca inclui zeros sintéticos no cálculo dos percentis).
+    /// </summary>
+    public static PercentileSummary ComputePercentiles(
+        IReadOnlyList<FrameSample> samples,
+        int warmupFrames = 0,
+        int settleFramesUsed = 0,
+        int queueAtMeasurementStart = 0)
+    {
+        PercentileSummary res = new PercentileSummary
+        {
+            WarmupFrames = warmupFrames,
+            SettleFramesUsed = settleFramesUsed,
+            QueueAtMeasurementStart = queueAtMeasurementStart
+        };
+        if (samples == null || samples.Count == 0)
+            return res;
+
+        int n = samples.Count;
+        res.TotalMeasuredSamples = n;
+        res.MinPendingRequests = int.MaxValue;
+
+        List<float> validCpu = new List<float>(n);
+        List<float> validGpu = new List<float>(n);
+        float[] wall = new float[n];
+        int[] blades = new int[n];
+        long[] tris = new long[n];
+
+        for (int i = 0; i < n; i++)
+        {
+            FrameSample s = samples[i];
+            if (s.HasValidCpuTiming && s.CpuFrameMs > 0f)
+                validCpu.Add(s.CpuFrameMs);
+            if (s.HasValidGpuTiming && s.GpuFrameMs > 0f)
+                validGpu.Add(s.GpuFrameMs);
+
+            wall[i] = s.WallFrameMs;
+            blades[i] = s.DrawnBlades;
+            tris[i] = s.EstimatedTriangles;
+            if (s.DrawnBlades == 0) res.ZeroBladeFrames++;
+            if (s.OwnMemoryMiB > res.PeakOwnMiB) res.PeakOwnMiB = s.OwnMemoryMiB;
+            if (s.PendingRequests < res.MinPendingRequests) res.MinPendingRequests = s.PendingRequests;
+            if (s.PendingRequests > res.MaxPendingRequests) res.MaxPendingRequests = s.PendingRequests;
+        }
+        if (res.MinPendingRequests == int.MaxValue) res.MinPendingRequests = 0;
+
+        res.ValidCpuSamples = validCpu.Count;
+        res.ValidGpuSamples = validGpu.Count;
+
+        if (validCpu.Count > 0)
+        {
+            validCpu.Sort();
+            res.CpuP50 = PickPercentile(validCpu, 0.50f);
+            res.CpuP95 = PickPercentile(validCpu, 0.95f);
+        }
+
+        if (validGpu.Count > 0)
+        {
+            validGpu.Sort();
+            res.GpuP50 = PickPercentile(validGpu, 0.50f);
+            res.GpuP95 = PickPercentile(validGpu, 0.95f);
+        }
+
+        Array.Sort(wall);
+        Array.Sort(blades);
+        Array.Sort(tris);
+
+        int i50 = Mathf.Clamp(Mathf.CeilToInt(n * 0.50f) - 1, 0, n - 1);
+        int i95 = Mathf.Clamp(Mathf.CeilToInt(n * 0.95f) - 1, 0, n - 1);
+        res.WallP50 = wall[i50];
+        res.WallP95 = wall[i95];
+        res.DrawnBladesP50 = blades[i50];
+        res.EstimatedTrianglesP50 = tris[i50];
+        return res;
+    }
+
+    private static float PickPercentile(List<float> sorted, float q)
+    {
+        int idx = Mathf.Clamp(Mathf.CeilToInt(sorted.Count * q) - 1, 0, sorted.Count - 1);
+        return sorted[idx];
+    }
+
+    private float SampleGroundY(float worldX, float worldZ)
+    {
+        if (_terrain != null && _terrain.terrainData != null)
+        {
+            return _terrain.SampleHeight(new Vector3(worldX, 0f, worldZ)) + _terrain.GetPosition().y;
+        }
+        return 0f;
+    }
+}

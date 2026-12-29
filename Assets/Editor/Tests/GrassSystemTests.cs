@@ -3375,6 +3375,347 @@ public class GrassSystemTests
         }
     }
 
+    [Test]
+    public void Sprint01_RecoverDisabledChunkRenderer_PreservesExactMeshWorldBoundsAndCornerVisibility()
+    {
+        GameObject container = new GameObject(GrassGenerationController.GrassContainerName);
+        GameObject chunkGo = new GameObject("GrassChunk_Disabled_64");
+        chunkGo.transform.SetParent(container.transform, false);
+        chunkGo.transform.position = new Vector3(100f, 0f, 100f);
+
+        Mesh m = new Mesh();
+        m.SetVertices(new List<Vector3>
+        {
+            new Vector3(-32f, 0f, -32f),
+            new Vector3(32f, 0f, -32f),
+            new Vector3(32f, 2f, 32f),
+            new Vector3(-32f, 2f, 32f)
+        });
+        m.SetTriangles(new[] { 0, 1, 2, 0, 2, 3 }, 0);
+        m.SetUVs(1, new List<Vector4>
+        {
+            new Vector4(-32f, 0f, -32f, 0.25f),
+            new Vector4(32f, 0f, -32f, 0.50f),
+            new Vector4(32f, 0f, 32f, 0.75f),
+            new Vector4(-32f, 0f, 32f, 0.90f)
+        });
+        m.RecalculateBounds();
+
+        MeshFilter mf = chunkGo.AddComponent<MeshFilter>();
+        mf.sharedMesh = m;
+        MeshRenderer mr = chunkGo.AddComponent<MeshRenderer>();
+        mr.enabled = false; // Unity retorna renderer.bounds com size=(0,0,0) quando enabled==false!
+
+        GameObject camGo = new GameObject("DisabledRecoverCam");
+        Camera cam = camGo.AddComponent<Camera>();
+        // Quina em (68, 0, 68) fica a 88 m (<= 95 m), enquanto o centro (100, 0, 100) está a ~124 m (> 95 m)
+        camGo.transform.position = new Vector3(68f, 0f, -20f);
+        camGo.transform.LookAt(new Vector3(100f, 0f, 100f));
+
+        try
+        {
+            GrassCullingSystem culling = new GrassCullingSystem();
+            List<GrassChunk> recovered = new List<GrassChunk>();
+            int count = culling.RecoverChunksFromContainer(container.transform, recovered, out bool hasLegacy);
+
+            Assert.AreEqual(1, count);
+            Assert.IsFalse(hasLegacy);
+            Assert.AreEqual(64f, recovered[0].ChunkBounds.size.x, 0.01f, "Bounds recuperados devem vir da mesh mesmo com MeshRenderer desabilitado.");
+            Assert.AreEqual(64f, recovered[0].ChunkBounds.size.z, 0.01f);
+
+            culling.UpdateCulling(recovered, cam, useDistanceCulling: true, maxRenderDistance: 95f, useFrustumCulling: false, frustumPadding: 2f);
+            Assert.IsTrue(mr.enabled, "Chunk recuperado com renderer desabilitado não pode desaparecer prematuramente na quina.");
+        }
+        finally
+        {
+            Object.DestroyImmediate(m);
+            Object.DestroyImmediate(container);
+            Object.DestroyImmediate(camGo);
+        }
+    }
+
+    [Test]
+    public void Sprint01_GpuColorMapBake_MatchesCpuSamplerAcrossQuadrantsTileSizeOffsetAndMixedWeights()
+    {
+        TerrainData td = new TerrainData
+        {
+            heightmapResolution = 33,
+            alphamapResolution = 32,
+            size = new Vector3(64f, 10f, 64f)
+        };
+
+        Texture2D MakeTex(Color c)
+        {
+            Texture2D t = new Texture2D(4, 4, TextureFormat.RGBA32, false, false);
+            Color[] px = new Color[16];
+            for (int i = 0; i < px.Length; i++) px[i] = c;
+            t.SetPixels(px);
+            t.Apply(false, false);
+            return t;
+        }
+
+        Texture2D t0 = MakeTex(new Color(0.85f, 0.15f, 0.15f, 1f)); // Vermelho
+        Texture2D t1 = MakeTex(new Color(0.15f, 0.80f, 0.20f, 1f)); // Verde
+        Texture2D t2 = MakeTex(new Color(0.15f, 0.25f, 0.85f, 1f)); // Azul
+        Texture2D t3 = MakeTex(new Color(0.90f, 0.82f, 0.15f, 1f)); // Amarelo
+
+        TerrainLayer l0 = new TerrainLayer { diffuseTexture = t0, tileSize = new Vector2(4f, 6f), tileOffset = new Vector2(1f, 2f), diffuseRemapMin = Vector4.zero, diffuseRemapMax = Vector4.one };
+        TerrainLayer l1 = new TerrainLayer { diffuseTexture = t1, tileSize = new Vector2(8f, 3f), tileOffset = new Vector2(2f, 0.5f), diffuseRemapMin = Vector4.zero, diffuseRemapMax = Vector4.one };
+        TerrainLayer l2 = new TerrainLayer { diffuseTexture = t2, tileSize = new Vector2(5f, 5f), tileOffset = new Vector2(0.5f, 1.5f), diffuseRemapMin = Vector4.zero, diffuseRemapMax = Vector4.one };
+        TerrainLayer l3 = new TerrainLayer { diffuseTexture = t3, tileSize = new Vector2(12f, 7f), tileOffset = new Vector2(3f, 2.5f), diffuseRemapMin = Vector4.zero, diffuseRemapMax = Vector4.one };
+        td.terrainLayers = new[] { l0, l1, l2, l3 };
+
+        float[,,] alphas = new float[32, 32, 4];
+        for (int z = 0; z < 32; z++)
+        {
+            for (int x = 0; x < 32; x++)
+            {
+                if (x >= 14 && x <= 17 && z >= 14 && z <= 17)
+                {
+                    // Zona central com pesos mistos (25% cada camada)
+                    alphas[z, x, 0] = 0.25f;
+                    alphas[z, x, 1] = 0.25f;
+                    alphas[z, x, 2] = 0.25f;
+                    alphas[z, x, 3] = 0.25f;
+                }
+                else if (x < 16 && z < 16) alphas[z, x, 0] = 1f;
+                else if (x >= 16 && z < 16) alphas[z, x, 1] = 1f;
+                else if (x < 16 && z >= 16) alphas[z, x, 2] = 1f;
+                else alphas[z, x, 3] = 1f;
+            }
+        }
+        td.SetAlphamaps(0, 0, alphas);
+
+        Vector3 displacedOrigin = new Vector3(-200f, 45f, 180f);
+        GameObject terrainGo = new GameObject("Sprint01ColorBakeTerrain");
+        terrainGo.transform.position = displacedOrigin;
+        Terrain terrain = terrainGo.AddComponent<Terrain>();
+        terrain.terrainData = td;
+        Texture2D baked = null;
+
+        try
+        {
+            TerrainDataProcessor proc = new TerrainDataProcessor();
+            Assert.IsTrue(proc.TryInitialize(terrain));
+
+            baked = TerrainColorMapGenerator.BakeColorMap(terrain, 128, generateMipmaps: false);
+            Assert.IsNotNull(baked);
+
+            Vector2[] probeUVs =
+            {
+                new Vector2(0.2f, 0.2f), // Quadrante 0 (vermelho)
+                new Vector2(0.8f, 0.2f), // Quadrante 1 (verde)
+                new Vector2(0.2f, 0.8f), // Quadrante 2 (azul)
+                new Vector2(0.8f, 0.8f), // Quadrante 3 (amarelo)
+                new Vector2(0.5f, 0.5f)  // Centro com pesos mistos 25% cada
+            };
+
+            foreach (Vector2 uv in probeUVs)
+            {
+                Vector3 worldPos = displacedOrigin + new Vector3(uv.x * 64f, 0f, uv.y * 64f);
+                Color cpu = proc.SampleTerrainColor(worldPos);
+                Color gpu = baked.GetPixelBilinear(uv.x, uv.y);
+
+                Assert.AreEqual(cpu.r, gpu.r, 0.07f, $"Divergência R em UV={uv}: CPU={cpu} vs GPU={gpu}.");
+                Assert.AreEqual(cpu.g, gpu.g, 0.07f, $"Divergência G em UV={uv}: CPU={cpu} vs GPU={gpu}.");
+                Assert.AreEqual(cpu.b, gpu.b, 0.07f, $"Divergência B em UV={uv}: CPU={cpu} vs GPU={gpu}.");
+            }
+        }
+        finally
+        {
+            if (baked != null) Object.DestroyImmediate(baked);
+            Object.DestroyImmediate(terrainGo);
+            Object.DestroyImmediate(td);
+            Object.DestroyImmediate(l0);
+            Object.DestroyImmediate(l1);
+            Object.DestroyImmediate(l2);
+            Object.DestroyImmediate(l3);
+            Object.DestroyImmediate(t0);
+            Object.DestroyImmediate(t1);
+            Object.DestroyImmediate(t2);
+            Object.DestroyImmediate(t3);
+        }
+    }
+
+    [Test]
+    public void Sprint01_DisplacedSlopedTerrain_UV1RootsTransformToExactSurfaceHeight()
+    {
+        Vector3 origin = new Vector3(-150f, 42.5f, 310f);
+        CreateTestTerrain(origin, new Vector3(64f, 15f, 64f), out GameObject terrainGo, out Terrain terrain, out TerrainData td, out TerrainLayer l0, out TerrainLayer l1);
+
+        // Aplica rampa + ondulação para garantir alturas variáveis em Y
+        float[,] heights = new float[33, 33];
+        for (int z = 0; z < 33; z++)
+            for (int x = 0; x < 33; x++)
+                heights[z, x] = Mathf.Clamp01(0.15f + 0.35f * (x / 32f) + 0.15f * Mathf.Sin((z / 32f) * Mathf.PI));
+        td.SetHeights(0, 0, heights);
+
+        GameObject container = new GameObject(GrassGenerationController.GrassContainerName);
+        container.transform.SetParent(terrainGo.transform, false);
+        Material mat = new Material(Shader.Find("Universal Render Pipeline/Lit"));
+
+        try
+        {
+            TerrainDataProcessor proc = new TerrainDataProcessor();
+            Assert.IsTrue(proc.TryInitialize(terrain));
+
+            BladeType bt = new BladeType("SlopedRootBlade", new Vector2(0.06f, 0.8f), 5f, new List<BladeSegment> { new BladeSegment(0.02f, 0.5f) });
+            GrassMeshBuilder builder = new GrassMeshBuilder(proc, container.transform, mat);
+            List<GrassChunk> chunks = builder.BuildGrassChunksList(
+                chunkSize: 32,
+                grassDensity: 1,
+                leafDispersion: 0.3f,
+                grassLayersList: new List<GrassLayerConfig> { new GrassLayerConfig(0, true), new GrassLayerConfig(1, false) },
+                bladeTypesList: new List<BladeType> { bt },
+                minTextureWeight: 0.5f,
+                perlinNoiseScale: 0.1f,
+                clumpingScale: 10f,
+                minimumAcceptableNoise: 0f,
+                maxVerticesPerChunk: 60000,
+                terrainNormalBlend: 0.7f,
+                minScaleMultiplier: 1f,
+                maxScaleMultiplier: 1f,
+                hasTerrainColorMap: true,
+                deformationBoundsPadding: 1f,
+                out _,
+                randomSeed: 4040
+            );
+
+            Assert.Greater(chunks.Count, 0);
+
+            List<Vector4> uv1 = new List<Vector4>();
+            float maxYError = 0f;
+            int totalVerified = 0;
+
+            for (int c = 0; c < chunks.Count; c++)
+            {
+                Mesh mesh = chunks[c].ChunkMeshFilter.sharedMesh;
+                Transform tr = chunks[c].ChunkGameObject.transform;
+                mesh.GetUVs(1, uv1);
+
+                for (int i = 0; i < uv1.Count; i += 7)
+                {
+                    Vector3 worldRoot = tr.TransformPoint(new Vector3(uv1[i].x, uv1[i].y, uv1[i].z));
+                    float surfaceY = terrain.SampleHeight(worldRoot) + origin.y;
+                    float err = Mathf.Abs(worldRoot.y - surfaceY);
+                    if (err > maxYError) maxYError = err;
+                    totalVerified++;
+                }
+            }
+
+            Assert.Greater(totalVerified, 100);
+            Assert.Less(maxYError, 0.01f, $"Erro máximo vertical das raízes UV1 no terreno deslocado com relevo deve ser < 1 cm (obtido {maxYError:F4} m).");
+        }
+        finally
+        {
+            Object.DestroyImmediate(mat);
+            Object.DestroyImmediate(container);
+            CleanupTestTerrain(terrainGo, td, l0, l1);
+        }
+    }
+
+    [Test]
+    public void Sprint01_StreamingQueueDrain_CachedHeightmapParityAndZeroGapTeleport()
+    {
+        if (!GrassIndirectRenderer.IsPlatformSupported())
+        {
+            Assert.Ignore("Plataforma sem suporte a RenderMeshIndirect.");
+            return;
+        }
+
+        Vector3 origin = new Vector3(-40f, 12f, 20f);
+        CreateTestTerrain(origin, new Vector3(128f, 10f, 128f), out GameObject terrainGo, out Terrain terrain, out TerrainData td, out TerrainLayer l0, out TerrainLayer l1);
+
+        // Terreno totalmente apto + relevo ondulado para testar paridade do heightmap em cache
+        float[,] heights = new float[33, 33];
+        for (int z = 0; z < 33; z++)
+            for (int x = 0; x < 33; x++)
+                heights[z, x] = Mathf.Clamp01(0.2f + 0.25f * (x / 32f) + 0.15f * Mathf.Sin((z / 32f) * Mathf.PI));
+        td.SetHeights(0, 0, heights);
+
+        float[,,] alphas = new float[32, 32, 2];
+        for (int z = 0; z < 32; z++)
+            for (int x = 0; x < 32; x++)
+                alphas[z, x, 0] = 1f;
+        td.SetAlphamaps(0, 0, alphas);
+
+        GrassIndirectRenderer renderer = new GrassIndirectRenderer();
+        try
+        {
+            TerrainDataProcessor proc = new TerrainDataProcessor();
+            Assert.IsTrue(proc.TryInitialize(terrain));
+
+            // 1. Paridade entre cache de heightmap e Terrain.SampleHeight (< 1 mm)
+            for (int i = 0; i < 20; i++)
+            {
+                Vector3 wp = origin + new Vector3(i * 6.2f + 0.37f, 0f, (i * 11.3f) % 125f + 0.41f);
+                float cachedY = proc.GetSampledHeight(wp);
+                float nativeY = terrain.SampleHeight(wp) + origin.y;
+                Assert.AreEqual(nativeY, cachedY, 0.002f, $"Cache de heightmap divergiu de SampleHeight em {wp}.");
+            }
+
+            BladeType sp = new BladeType("DrainSp", new Vector2(0.06f, 0.8f), 1f, new List<BladeSegment> { new BladeSegment(0.02f, 0.5f) });
+            sp.ClumpSettings.BladesPerClump = 5;
+
+            GrassDistributionSettings settings = new GrassDistributionSettings
+            {
+                ChunkSize = 32,
+                GrassDensity = 1,
+                TargetBladesPerSquareMeter = 20f,
+                DistributionMode = GrassDistributionMode.Clumps,
+                DistributionVersion = GrassDistributionVersion.ProgressiveV2,
+                LeafDispersion = 0.25f,
+                MinTextureWeight = 0.5f,
+                PerlinNoiseScale = 0.1f,
+                ClumpingScale = 10f,
+                MinimumAcceptableNoise = 0f,
+                TerrainNormalBlend = 0.7f,
+                MinScaleMultiplier = 0.9f,
+                MaxScaleMultiplier = 1.1f,
+                HasTerrainColorMap = true,
+                Seed = 1337
+            };
+
+            GrassLodSettings lod9 = new GrassLodSettings();
+            lod9.ApplyPreset(GrassLodPreset.LushField9Bands, targetFadeEnd: 120f, nearMultiplier: 2.0f);
+
+            Assert.IsTrue(renderer.Initialize(
+                new[] { sp }, null, 64L * 1024L * 1024L, 16384,
+                GrassInstanceFormat.Compact16Bytes, distributionMode: GrassDistributionMode.Clumps, lodSettings: lod9));
+
+            GrassDistributionSampler sampler = new GrassDistributionSampler(
+                proc, new List<GrassLayerConfig> { new GrassLayerConfig(0, true) }, new List<BladeType> { sp }, settings);
+            GrassStreamingManager streaming = new GrassStreamingManager();
+            streaming.Initialize(sampler, renderer, chunkSize: 32, maxBladeHeight: 1f, deformationMargin: 0.5f);
+
+            // 2. Fila deve esvaziar completamente até 0
+            Vector3 startPos = origin + new Vector3(16f, 1.6f, 16f);
+            for (int f = 0; f < 120 && (f == 0 || streaming.PendingRequestCount > 0); f++)
+            {
+                streaming.UpdateStreaming(startPos, 64f, 80f, 96f, 4f, 4L * 1024L * 1024L, 0.7f, false, lod9,
+                    GrassDistanceMetric.Distance3D, enableNearSubcells: true, nearSubcell4mRadius: 12f, nearSubcell8mRadius: 28f);
+            }
+            Assert.AreEqual(0, streaming.PendingRequestCount, "Fila de streaming deve estabilizar e zerar completamente.");
+
+            // 3. Movimento curto dentro da faixa de 100% base NÃO deve reamostrar chunks base cujo multiplicador não mudou
+            streaming.UpdateStreaming(startPos + new Vector3(1f, 0f, 1f), 64f, 80f, 96f, 2f, 4L * 1024L * 1024L, 0.7f, false, lod9,
+                GrassDistanceMetric.Distance3D, enableNearSubcells: false);
+            Assert.AreEqual(0, streaming.LastFrameLoadedChunks, "Chunks base residentes em 100% não devem ser reconstruídos ao apenas trocar faixa geométrica.");
+
+            // 4. Teleporte (> 75% de drawDistance) deve entregar cobertura leve já no 1º frame (sem lacuna de 0 folhas)
+            Vector3 teleportPos = origin + new Vector3(110f, 1.6f, 110f);
+            streaming.UpdateStreaming(teleportPos, 64f, 80f, 96f, 2f, 4L * 1024L * 1024L, 0.7f, false, lod9,
+                GrassDistanceMetric.Distance3D, enableNearSubcells: true, nearSubcell4mRadius: 12f, nearSubcell8mRadius: 28f);
+            Assert.Greater(streaming.LastFrameLoadedChunks, 0, "Teleporte deve carregar imediatamente ao menos 1 chunk base leve no próprio frame.");
+            Assert.Greater(renderer.ResidentInstanceCount, 0);
+        }
+        finally
+        {
+            renderer.Dispose();
+            CleanupTestTerrain(terrainGo, td, l0, l1);
+        }
+    }
+
     private static int CountLitPixels(Texture2D tex, int xMin, int xMax, int yMin, int yMax, out int minX, out int maxX, out int minY, out int maxY)
     {
         int count = 0;

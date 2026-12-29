@@ -39,7 +39,7 @@ public class TerrainGrassGeneratorEditor : Editor
         "_widthCompensationEnabled", "_maxWidthMultiplier",
         // Memória e streaming
         "_renderingMode", "_instanceFormat", "_memoryBudgetMiB", "_chunkSize",
-        "_maxVerticesPerChunk", "_markRuntimeMeshesNoLongerReadable",
+        "_maxVerticesPerChunk", "_markRuntimeMeshesNoLongerReadable", "_autoGenerateChunkMeshesOnStart",
         "_enableProximityStreaming", "_streamingPreloadRadius", "_streamingUnloadRadius",
         "_streamingMaxBuildMsPerFrame", "_streamingMaxUploadMiBPerFrame",
         "_enableNearSubcells", "_nearSubcell4mRadius", "_nearSubcell8mRadius",
@@ -1031,6 +1031,7 @@ public class TerrainGrassGeneratorEditor : Editor
         {
             EditorGUILayout.PropertyField(serializedObject.FindProperty("_maxVerticesPerChunk"), new GUIContent("Limite de vértices/chunk"));
             EditorGUILayout.PropertyField(serializedObject.FindProperty("_markRuntimeMeshesNoLongerReadable"), new GUIContent("UploadMeshData(true) em runtime"));
+            EditorGUILayout.PropertyField(serializedObject.FindProperty("_autoGenerateChunkMeshesOnStart"), new GUIContent("Gerar em Play se vazio"));
             EditorGUILayout.LabelField("Streaming e formato de 16 B ficam disponíveis no modo Instâncias indiretas.", EditorStyles.miniLabel);
         }
     }

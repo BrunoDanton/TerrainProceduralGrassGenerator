@@ -43,6 +43,7 @@ Shader "Hidden/Grass/TerrainColorMapBake"
 
             TEXTURE2D(_Control);
             SAMPLER(sampler_Control);
+            float4 _Control_TexelSize;
 
             TEXTURE2D(_Splat0);
             SAMPLER(sampler_Splat0);
@@ -90,7 +91,9 @@ Shader "Hidden/Grass/TerrainColorMapBake"
 
             float4 FragAccumulate(Varyings IN) : SV_Target
             {
-                float4 weights = SAMPLE_TEXTURE2D(_Control, sampler_Control, IN.uv) * _LayerMask;
+                // Alinha centros de texel do alphamap exatamente como o shader URP TerrainLit e TerrainDataProcessor
+                float2 splatUV = (IN.uv * (_Control_TexelSize.zw - 1.0) + 0.5) * _Control_TexelSize.xy;
+                float4 weights = SAMPLE_TEXTURE2D(_Control, sampler_Control, splatUV) * _LayerMask;
 
                 float3 colorSum = float3(0.0, 0.0, 0.0);
                 float weightSum = 0.0;

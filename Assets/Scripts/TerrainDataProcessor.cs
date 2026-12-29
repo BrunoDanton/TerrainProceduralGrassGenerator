@@ -19,6 +19,8 @@ public class TerrainDataProcessor
     private int _alphamapHeight;
     private int _alphamapLayers;
     private float[,,] _alphamaps3DArray;
+    private int _heightmapResolution;
+    private float[,] _heights2DArray;
 
     // Índice pré-computado por camada para consulta O(1) sem alocações
     private bool[] _allowedLayerFlags;
@@ -57,9 +59,49 @@ public class TerrainDataProcessor
             ? _terrainData.GetAlphamaps(0, 0, _alphamapWidth, _alphamapHeight)
             : null;
 
+        _heightmapResolution = _terrainData.heightmapResolution;
+        _heights2DArray = _heightmapResolution > 1
+            ? _terrainData.GetHeights(0, 0, _heightmapResolution, _heightmapResolution)
+            : null;
+
         _allowedLayerFlags = new bool[_alphamapLayers];
         _weightScratchBuffer = new float[_alphamapLayers];
         _hasLoggedNonReadableWarning = false;
+
+        return true;
+    }
+
+    /// <summary>
+    /// Atualiza apenas a sub-região afetada do cache de alturas após escultura dinâmica do terreno.
+    /// </summary>
+    public bool RefreshHeightmapRegion(Bounds worldBounds)
+    {
+        if (_terrainData == null || _heights2DArray == null || _heightmapResolution <= 1)
+            return false;
+
+        Vector2 minUV = WorldToNormalized(worldBounds.min);
+        Vector2 maxUV = WorldToNormalized(worldBounds.max);
+
+        int maxIdx = _heightmapResolution - 1;
+        int x0 = Mathf.Clamp(Mathf.FloorToInt(minUV.x * maxIdx) - 2, 0, maxIdx);
+        int z0 = Mathf.Clamp(Mathf.FloorToInt(minUV.y * maxIdx) - 2, 0, maxIdx);
+        int x1 = Mathf.Clamp(Mathf.CeilToInt(maxUV.x * maxIdx) + 2, 0, maxIdx);
+        int z1 = Mathf.Clamp(Mathf.CeilToInt(maxUV.y * maxIdx) + 2, 0, maxIdx);
+
+        int width = (x1 - x0) + 1;
+        int height = (z1 - z0) + 1;
+        if (width <= 0 || height <= 0)
+            return false;
+
+        float[,] patch = _terrainData.GetHeights(x0, z0, width, height);
+        for (int dz = 0; dz < height; dz++)
+        {
+            int dstZ = z0 + dz;
+            for (int dx = 0; dx < width; dx++)
+            {
+                _heights2DArray[dstZ, x0 + dx] = patch[dz, dx];
+            }
+        }
 
         return true;
     }
@@ -172,19 +214,32 @@ public class TerrainDataProcessor
     }
 
     /// <summary>
-    /// Amostra a altura exata do terreno em espaço mundial (incluindo o deslocamento Y do Terrain).
+    /// Amostra a altura exata do terreno em espaço mundial (incluindo o deslocamento Y do Terrain),
+    /// usando o cache de heightmap em C# (bilinear/triangulado idêntico ao Terrain) sem P/Invoke por instância.
     /// </summary>
     public float GetSampledHeight(Vector3 worldPosition)
     {
-        return _targetTerrain.SampleHeight(worldPosition) + _terrainPosition.y;
+        if (_heights2DArray == null || _heightmapResolution <= 1)
+            return _targetTerrain.SampleHeight(worldPosition) + _terrainPosition.y;
+
+        float invX = _terrainSize.x > 0.0001f ? 1f / _terrainSize.x : 0f;
+        float invZ = _terrainSize.z > 0.0001f ? 1f / _terrainSize.z : 0f;
+        float normX = Mathf.Clamp01((worldPosition.x - _terrainPosition.x) * invX);
+        float normZ = Mathf.Clamp01((worldPosition.z - _terrainPosition.z) * invZ);
+
+        return SampleCachedHeightNormalized(normX, normZ) + _terrainPosition.y;
     }
 
     /// <summary>
-    /// Calcula e interpola o vetor normal do terreno com base nas coordenadas normalizadas (0 a 1).
+    /// Calcula e interpola o vetor normal do terreno com base nas coordenadas normalizadas (0 a 1)
+    /// diretamente do cache de heightmap (evitando P/Invoke nativo por folha).
     /// </summary>
     public Vector3 GetInterpolatedNormal(float normalizedX, float normalizedZ)
     {
-        return _terrainData.GetInterpolatedNormal(Mathf.Clamp01(normalizedX), Mathf.Clamp01(normalizedZ));
+        if (_heights2DArray == null || _heightmapResolution <= 1)
+            return _terrainData.GetInterpolatedNormal(Mathf.Clamp01(normalizedX), Mathf.Clamp01(normalizedZ));
+
+        return SampleCachedNormalNormalized(Mathf.Clamp01(normalizedX), Mathf.Clamp01(normalizedZ));
     }
 
     /// <summary>
@@ -193,7 +248,61 @@ public class TerrainDataProcessor
     public Vector3 GetInterpolatedNormalWorld(Vector3 worldPosition)
     {
         Vector2 uv = WorldToNormalized(worldPosition);
-        return _terrainData.GetInterpolatedNormal(uv.x, uv.y);
+        return GetInterpolatedNormal(uv.x, uv.y);
+    }
+
+    private float SampleCachedHeightNormalized(float normX, float normZ)
+    {
+        int maxIdx = _heightmapResolution - 1;
+        float fx = normX * maxIdx;
+        float fz = normZ * maxIdx;
+        int x0 = (int)fx;
+        int z0 = (int)fz;
+        if (x0 >= maxIdx) x0 = maxIdx - 1;
+        if (z0 >= maxIdx) z0 = maxIdx - 1;
+        int x1 = x0 + 1;
+        int z1 = z0 + 1;
+        float tx = fx - x0;
+        float tz = fz - z0;
+
+        // Triangulação diagonal idêntica ao Unity Terrain.SampleHeight (diagonal (0,0)-(1,1))
+        float h00 = _heights2DArray[z0, x0];
+        float h11 = _heights2DArray[z1, x1];
+        float h;
+        if (tx >= tz)
+        {
+            float h10 = _heights2DArray[z0, x1];
+            h = h00 + (h10 - h00) * tx + (h11 - h10) * tz;
+        }
+        else
+        {
+            float h01 = _heights2DArray[z1, x0];
+            h = h00 + (h01 - h00) * tz + (h11 - h01) * tx;
+        }
+
+        return h * _terrainSize.y;
+    }
+
+    private Vector3 SampleCachedNormalNormalized(float normX, float normZ)
+    {
+        int maxIdx = _heightmapResolution - 1;
+        float stepU = 1f / maxIdx;
+        float uL = Mathf.Max(0f, normX - stepU);
+        float uR = Mathf.Min(1f, normX + stepU);
+        float vD = Mathf.Max(0f, normZ - stepU);
+        float vU = Mathf.Min(1f, normZ + stepU);
+
+        float dxWorld = Mathf.Max(1e-4f, (uR - uL) * _terrainSize.x);
+        float dzWorld = Mathf.Max(1e-4f, (vU - vD) * _terrainSize.z);
+
+        float hL = SampleCachedHeightNormalized(uL, normZ);
+        float hR = SampleCachedHeightNormalized(uR, normZ);
+        float hD = SampleCachedHeightNormalized(normX, vD);
+        float hU = SampleCachedHeightNormalized(normX, vU);
+
+        float dhdx = (hR - hL) / dxWorld;
+        float dhdz = (hU - hD) / dzWorld;
+        return new Vector3(-dhdx, 1f, -dhdz).normalized;
     }
 
     /// <summary>
@@ -298,6 +407,7 @@ public class TerrainDataProcessor
 
         Color accumulatedColor = Color.black;
         float totalWeight = 0f;
+        bool blendInLinear = QualitySettings.activeColorSpace == ColorSpace.Linear;
 
         int layerCount = Mathf.Min(_alphamapLayers, _terrainLayers.Length);
         for (int i = 0; i < layerCount; i++)
@@ -326,6 +436,8 @@ public class TerrainDataProcessor
 
             Vector2 tiledUv = ComputeLayerDiffuseUV(localX, localZ, layer);
             Color sample = diffuseTex.GetPixelBilinear(tiledUv.x, tiledUv.y);
+            if (blendInLinear)
+                sample = sample.linear;
             sample = ApplyDiffuseRemap(sample, layer);
 
             accumulatedColor += sample * weight;
@@ -336,6 +448,8 @@ public class TerrainDataProcessor
             return fallbackColor;
 
         accumulatedColor /= totalWeight;
+        if (blendInLinear)
+            accumulatedColor = accumulatedColor.gamma;
         accumulatedColor.a = 1f;
         return accumulatedColor;
     }

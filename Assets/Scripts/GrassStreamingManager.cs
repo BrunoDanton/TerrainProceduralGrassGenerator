@@ -191,6 +191,7 @@ public class GrassStreamingManager
     private bool _hasLastCameraPosition;
     private bool _isRecoveringFastCoverage;
     private bool _firstCoverageRecorded;
+    private int _remainingPendingRequests;
 
     public bool IsInitialized => _isInitialized;
     public int TotalGridChunks => _gridSlots != null ? _gridSlots.Length : 0;
@@ -198,7 +199,7 @@ public class GrassStreamingManager
     public int ActiveNearSubcell4mCount { get; private set; }
     public int ActiveNearSubcell8mCount { get; private set; }
     public int ActiveNearSubcellCount => ActiveNearSubcell4mCount + ActiveNearSubcell8mCount;
-    public int PendingRequestCount => _pendingRequests.Count + (_inProgressBuild.IsActive ? 1 : 0);
+    public int PendingRequestCount => _remainingPendingRequests + (_inProgressBuild.IsActive ? 1 : 0);
     public bool HasInProgressUpload => _inProgressBuild.Phase == IncrementalBuildPhase.Uploading;
     public float EffectivePreloadRadius { get; private set; }
     public bool VisibleAreaExceedsBudget { get; private set; }
@@ -312,6 +313,7 @@ public class GrassStreamingManager
         _hasLastCameraPosition = false;
         _isRecoveringFastCoverage = false;
         _firstCoverageRecorded = false;
+        _remainingPendingRequests = 0;
         _recoveryTimer.Reset();
         _isInitialized = true;
     }
@@ -364,8 +366,10 @@ public class GrassStreamingManager
         float safePreload = Mathf.Max(safeDraw, preloadRadius);
         float safeUnload = Mathf.Max(safePreload + 4f, unloadRadius);
 
-        // Teleporte (> preloadRadius): cancela fila/upload pendente e ativa recuperação rápida (base leve -> detalhe próximo -> pré-carga)
-        if (_hasLastCameraPosition && (cameraPosition - _lastCameraPosition).sqrMagnitude > safePreload * safePreload)
+        // Teleporte (> min(preloadRadius, 75% do alcance)): cancela fila/upload pendente e ativa recuperação rápida (base leve -> detalhe próximo -> pré-carga)
+        float teleportThreshold = Mathf.Min(safePreload, safeDraw * 0.75f);
+        bool teleportedThisFrame = false;
+        if (_hasLastCameraPosition && (cameraPosition - _lastCameraPosition).sqrMagnitude > teleportThreshold * teleportThreshold)
         {
             _pendingRequests.Clear();
             CancelInProgressBuild();
@@ -375,6 +379,7 @@ public class GrassStreamingManager
             TimeToFirstCoverageMs = 0f;
             TimeToFullQualityMs = 0f;
             _recoveryTimer.Restart();
+            teleportedThisFrame = true;
         }
         _lastCameraPosition = cameraPosition;
         _hasLastCameraPosition = true;
@@ -567,11 +572,18 @@ public class GrassStreamingManager
                     (!isProgressiveV2 || baseMaxMult <= _gridSlots[slotIdx].ResidentMaxMultiplier))
                     continue;
 
+                bool sameMultiplier = Mathf.Abs(_gridSlots[slotIdx].ResidentMaxMultiplier - baseMaxMult) <= 0.005f;
                 bool alreadySatisfied = state == ChunkResidencyState.Resident &&
-                    (!useResidentLod || (_gridSlots[slotIdx].ResidentLodBand == targetLod &&
-                                         Mathf.Abs(_gridSlots[slotIdx].ResidentMaxMultiplier - baseMaxMult) <= 0.005f));
+                    (!useResidentLod || (isProgressiveV2 ? sameMultiplier : (_gridSlots[slotIdx].ResidentLodBand == targetLod && sameMultiplier)));
                 if (alreadySatisfied)
+                {
+                    // Em ProgressiveV2, o LOD geométrico é trocado dinamicamente pelo renderer sem reamostrar quando o multiplicador não mudou
+                    if (isProgressiveV2 && _gridSlots[slotIdx].ResidentLodBand != targetLod)
+                    {
+                        _gridSlots[slotIdx].ResidentLodBand = targetLod;
+                    }
                     continue;
+                }
 
                 if (!isPreloadZone && state == ChunkResidencyState.Unloaded)
                     anyVisibleBaseUnloaded = true;
@@ -669,11 +681,15 @@ public class GrassStreamingManager
         int rowsPerSlice = ComputeAdaptiveRowsPerSlice();
         int nextPendingIndex = 0;
 
+        // No frame de teleporte (ou recuperação imediata sem cobertura), garante ao menos o 1º chunk base leve (5%) para evitar quadros com 0 folhas
+        bool guaranteeImmediateFirstChunk = (teleportedThisFrame || _isRecoveringFastCoverage) && LastFrameLoadedChunks == 0;
+
         while (_inProgressBuild.IsActive || nextPendingIndex < _pendingRequests.Count)
         {
+            bool allowImmediateBurst = guaranteeImmediateFirstChunk && LastFrameLoadedChunks == 0;
             if (!_inProgressBuild.IsActive)
             {
-                if (_frameBudgetTimer.Elapsed.TotalMilliseconds >= maxMs || (maxBytes - LastFrameUploadedBytes) < activeStride)
+                if (!allowImmediateBurst && (_frameBudgetTimer.Elapsed.TotalMilliseconds >= maxMs || (maxBytes - LastFrameUploadedBytes) < activeStride))
                     break;
 
                 PendingRequest req = _pendingRequests[nextPendingIndex++];
@@ -686,8 +702,10 @@ public class GrassStreamingManager
                     if (curState == ChunkResidencyState.ConfirmedEmpty && req.MaxMultiplier <= _gridSlots[req.SlotIndex].ResidentMaxMultiplier)
                         continue;
                     if (curState == ChunkResidencyState.Resident &&
-                        (!useResidentLod || (_gridSlots[req.SlotIndex].ResidentLodBand == req.TargetLodBand &&
-                                             Mathf.Abs(_gridSlots[req.SlotIndex].ResidentMaxMultiplier - req.MaxMultiplier) <= 0.005f)))
+                        (!useResidentLod || (isProgressiveV2
+                            ? Mathf.Abs(_gridSlots[req.SlotIndex].ResidentMaxMultiplier - req.MaxMultiplier) <= 0.005f
+                            : (_gridSlots[req.SlotIndex].ResidentLodBand == req.TargetLodBand &&
+                               Mathf.Abs(_gridSlots[req.SlotIndex].ResidentMaxMultiplier - req.MaxMultiplier) <= 0.005f))))
                         continue;
 
                     BeginIncrementalBaseBuild(req, isProgressiveV2);
@@ -699,7 +717,6 @@ public class GrassStreamingManager
                     if (sub.State == ChunkResidencyState.ConfirmedEmpty && req.MinMultiplier >= sub.ResidentMinMultiplier && req.MaxMultiplier <= sub.ResidentMaxMultiplier)
                         continue;
                     if (sub.State == ChunkResidencyState.Resident &&
-                        sub.ResidentLodBand == req.TargetLodBand &&
                         Mathf.Abs(sub.ResidentMinMultiplier - req.MinMultiplier) <= 0.005f &&
                         Mathf.Abs(sub.ResidentMaxMultiplier - req.MaxMultiplier) <= 0.005f)
                         continue;
@@ -711,7 +728,8 @@ public class GrassStreamingManager
             if (_inProgressBuild.Phase == IncrementalBuildPhase.Sampling)
             {
                 double tSamp0 = _frameBudgetTimer.Elapsed.TotalMilliseconds;
-                bool finishedSampling = StepIncrementalSampling(maxMs, rowsPerSlice);
+                float effectiveSampMs = allowImmediateBurst ? Mathf.Max(maxMs, 8f) : maxMs;
+                bool finishedSampling = StepIncrementalSampling(effectiveSampMs, rowsPerSlice);
                 samplingMsAccum += _frameBudgetTimer.Elapsed.TotalMilliseconds - tSamp0;
 
                 if (!finishedSampling)
@@ -724,7 +742,7 @@ public class GrassStreamingManager
 
                 if (!reservedForUpload)
                 {
-                    if (_frameBudgetTimer.Elapsed.TotalMilliseconds >= maxMs)
+                    if (!allowImmediateBurst && _frameBudgetTimer.Elapsed.TotalMilliseconds >= maxMs)
                         break;
                     continue;
                 }
@@ -732,7 +750,8 @@ public class GrassStreamingManager
 
             if (_inProgressBuild.Phase == IncrementalBuildPhase.Uploading)
             {
-                bool finishedUpload = StepIncrementalUpload(maxMs, maxBytes, activeStride, terrainNormalBlend, hasBakedTerrainColor);
+                float effectiveUpMs = allowImmediateBurst ? Mathf.Max(maxMs, 8f) : maxMs;
+                bool finishedUpload = StepIncrementalUpload(effectiveUpMs, maxBytes, activeStride, terrainNormalBlend, hasBakedTerrainColor);
                 if (!finishedUpload)
                 {
                     break;
@@ -743,8 +762,10 @@ public class GrassStreamingManager
             }
         }
 
+        _remainingPendingRequests = Mathf.Max(0, _pendingRequests.Count - nextPendingIndex);
+
         // Marca tempo até qualidade máxima após teleporte quando a fila visível + próxima zera
-        if (_firstCoverageRecorded && TimeToFullQualityMs <= 0f && !_inProgressBuild.IsActive && _pendingRequests.Count == 0)
+        if (_firstCoverageRecorded && TimeToFullQualityMs <= 0f && !_inProgressBuild.IsActive && _remainingPendingRequests == 0)
         {
             TimeToFullQualityMs = (float)_recoveryTimer.Elapsed.TotalMilliseconds;
             _recoveryTimer.Stop();
@@ -781,6 +802,7 @@ public class GrassStreamingManager
         if (_sampler != null && _sampler.TerrainProcessor != null)
         {
             _sampler.TerrainProcessor.RefreshAlphamapRegion(worldBounds);
+            _sampler.TerrainProcessor.RefreshHeightmapRegion(worldBounds);
         }
 
         if (_inProgressBuild.IsActive)
@@ -904,6 +926,7 @@ public class GrassStreamingManager
         _lastFrameTimings = default;
         _isRecoveringFastCoverage = false;
         _firstCoverageRecorded = false;
+        _remainingPendingRequests = 0;
         _recoveryTimer.Reset();
         _isInitialized = false;
         _generationToken++;
@@ -1020,10 +1043,16 @@ public class GrassStreamingManager
                     continue;
 
                 if (slot.State == ChunkResidencyState.Resident &&
-                    slot.ResidentLodBand == targetBand &&
                     Mathf.Abs(slot.ResidentMinMultiplier - minMult) <= 0.005f &&
                     Mathf.Abs(slot.ResidentMaxMultiplier - targetMax) <= 0.005f)
+                {
+                    if (slot.ResidentLodBand != targetBand)
+                    {
+                        slot.ResidentLodBand = targetBand;
+                        _nearSubcells[key] = slot;
+                    }
                     continue;
+                }
 
                 bool inView = IsBoundsPrioritizedInView(in slot.PermanentBounds, cameraPosition, normForward, hasForward, frustumPlanes, hasFrustum, sqrDist, rearCovSqr);
                 float prioSqr = GrassDistanceMetricUtility.ComputeBoundsSqrDistance(in slot.PermanentBounds, predictedCamPos, distanceMetric);
@@ -1192,7 +1221,8 @@ public class GrassStreamingManager
                     ref _inProgressBuild.HasAnySample,
                     ref _inProgressBuild.MinPos,
                     ref _inProgressBuild.MaxPos,
-                    ref sliceCandidates
+                    ref sliceCandidates,
+                    computeFullRotation: false
                 );
                 LastFrameCandidatesEvaluated += sliceCandidates;
             }

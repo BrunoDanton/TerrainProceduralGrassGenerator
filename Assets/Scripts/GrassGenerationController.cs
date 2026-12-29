@@ -34,6 +34,7 @@ public class GrassGenerationController : MonoBehaviour
     [SerializeField] private bool _useFixedSeed = true;
     [SerializeField] private int _randomSeed = 1337;
     [SerializeField] private bool _markRuntimeMeshesNoLongerReadable = true;
+    [SerializeField] private bool _autoGenerateChunkMeshesOnStart = true;
 
     [Header("Streaming por Proximidade (Modo Indireto)")]
     [SerializeField] private bool _enableProximityStreaming = false;
@@ -372,7 +373,16 @@ public class GrassGenerationController : MonoBehaviour
         else
         {
             RecoverExistingChunksIfNeeded();
-            SyncShaderProperties();
+            if (_activeChunksList.Count == 0 && _autoGenerateChunkMeshesOnStart &&
+                _bladeTypesList != null && _bladeTypesList.Count > 0 &&
+                _grassLayersList != null && _grassLayersList.Count > 0)
+            {
+                GenerateGrass();
+            }
+            else
+            {
+                SyncShaderProperties();
+            }
         }
     }
 
@@ -1092,6 +1102,39 @@ public class GrassGenerationController : MonoBehaviour
         int recovered = _cullingSystem.RecoverChunksFromContainer(container, _activeChunksList, out _hasLegacyMeshesWithoutUV1);
         _lastGenerationMetrics.HasLegacyMeshesWithoutUV1 = _hasLegacyMeshesWithoutUV1;
         _lastGenerationMetrics.OwnedMeshCount = CountOwnedMeshesInActiveChunks();
+
+        if (recovered > 0)
+        {
+            int totalBlades = 0;
+            int totalVerts = 0;
+            bool anyTagWithColorMap = false;
+            bool hasAnyOwnershipTag = false;
+            for (int i = 0; i < _activeChunksList.Count; i++)
+            {
+                GrassChunk ch = _activeChunksList[i];
+                if (ch == null) continue;
+                totalBlades += ch.BladeCount;
+                totalVerts += ch.VertexCount;
+                if (ch.OwnershipTag != null)
+                {
+                    hasAnyOwnershipTag = true;
+                    if (ch.OwnershipTag.GeneratedWithColorMap)
+                        anyTagWithColorMap = true;
+                }
+            }
+
+            if (_lastGenerationMetrics.TotalChunks == 0)
+            {
+                _lastGenerationMetrics.TotalChunks = recovered;
+                _lastGenerationMetrics.ResidentChunks = recovered;
+                _lastGenerationMetrics.ResidentBlades = totalBlades;
+                _lastGenerationMetrics.TotalBlades = totalBlades;
+                _lastGenerationMetrics.TotalVertices = totalVerts;
+                if (hasAnyOwnershipTag)
+                    _lastGenerationMetrics.GeneratedWithColorMap = anyTagWithColorMap;
+            }
+        }
+
         return recovered;
     }
 
@@ -2181,6 +2224,11 @@ public class GrassGenerationController : MonoBehaviour
         mpb.SetFloat(_useHorizontalDistanceMetricId, _distanceMetric == GrassDistanceMetric.HorizontalXZ ? 1f : 0f);
     }
 
+    public void SetReferenceCamera(Camera targetCamera)
+    {
+        _mainCamera = targetCamera;
+    }
+
     private void ProcessChunkMeshCulling()
     {
         if (_activeChunksList.Count == 0)
@@ -2193,7 +2241,7 @@ public class GrassGenerationController : MonoBehaviour
             return;
         }
 
-        if (_mainCamera == null)
+        if (_mainCamera == null || !_mainCamera.isActiveAndEnabled)
             _mainCamera = Camera.main;
 
         _cullingSystem.UpdateCulling(
@@ -2212,17 +2260,24 @@ public class GrassGenerationController : MonoBehaviour
     private void UpdateChunkMeshDrawnMetrics()
     {
         int drawnBlades = 0;
+        long drawnTriangles = 0;
         for (int i = 0; i < _activeChunksList.Count; i++)
         {
             GrassChunk chunk = _activeChunksList[i];
             if (chunk != null && chunk.IsVisible)
             {
                 drawnBlades += chunk.BladeCount;
+                Mesh mesh = chunk.ChunkMeshFilter != null ? chunk.ChunkMeshFilter.sharedMesh : null;
+                if (mesh != null && mesh.subMeshCount > 0)
+                {
+                    drawnTriangles += mesh.GetIndexCount(0) / 3;
+                }
             }
         }
 
         _lastGenerationMetrics.VisibleChunks = _cullingSystem.LastStats.VisibleChunks;
         _lastGenerationMetrics.DrawnBlades = drawnBlades;
+        _lastGenerationMetrics.EstimatedDrawnTriangles = drawnTriangles;
     }
 
     public void RestoreAllChunksVisibility()

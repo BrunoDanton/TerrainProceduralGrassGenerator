@@ -1,4 +1,6 @@
 ﻿<Solution>
   <Project Path="Assembly-CSharp-Editor.csproj" />
+  <Project Path="TerrainGrass.Runtime.csproj" />
+  <Project Path="TerrainGrass.PlayModeTests.csproj" />
   <Project Path="Assembly-CSharp.csproj" />
 </Solution>

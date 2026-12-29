@@ -1,0 +1,99 @@
+# Plano de conclusão dos cinco módulos
+
+Referência inicial em 29/12/2026 · main em `05dc5e1` · Unity 6000.3.9f1. As datas abaixo seguem as [issues do GitHub](https://github.com/BrunoDanton/TerrainProceduralGrassGenerator/issues). As caixas representam trabalho a verificar ou executar. A presença de código ou testes por si só não comprova aceite.
+
+## Sequência e dependências
+
+| Épico | Entregas | Condição para avançar |
+|---|---|---|
+| #1 Integração com o terreno | #2 → #3 | Coordenadas, raízes e aparência validadas nas duas cenas |
+| #4 Distribuição procedural | #5 → #6 | A mesma célula mantém suas plantas após recarga |
+| #7 Geometria das folhas | #8 → #9 | Perfis por espécie preservam a raiz ao animar |
+| #10 Otimização da renderização | #11 → #12 | Comparação reproduzível dos caminhos de renderização |
+| #13 Geração em tempo de execução | #14 → #15 | Streaming estável com atualização regional e descarte seguro |
+
+A sequência de calendário permite comparar mudanças isoladas. A sprint 09 depende do amostrador das sprints 03 e 04 e pode começar mesmo se o experimento de GPU atrasar. A sprint 10 deve funcionar com o caminho de renderização compatível, independentemente da decisão da sprint 08.
+
+## Antes de alterar o gerador
+
+- [x] Registrar revisão, pacotes, hardware, API gráfica, resolução, preset, seed e parâmetros da câmera. Separar as alterações locais de SampleScene, CampoExuberante e M_Grass da referência publicada, preservando o trabalho local. *(Registrado em [docs/validacao/baseline/README.md](validacao/baseline/README.md))*
+- [x] Rodar os testes existentes de [GrassSystemTests](../Assets/Editor/Tests/GrassSystemTests.cs) em Edit Mode. Salvar XML, falhas e testes ignorados. Reproduzir em Play Mode os casos que dependem de câmera, material e ciclo de vida. *(XMLs em [editmode-results.xml](validacao/baseline/editmode-results.xml) — 51/51 — e [playmode-results.xml](validacao/baseline/playmode-results.xml) — 5/5)*
+- [x] Gravar um percurso repetível nas duas cenas com aproximação, afastamento, passagem por bordas de chunks, giro e teletransporte. Fixar horários das capturas e condições de vento. Reutilizar o [benchmark de densidade](benchmark/README.md) como referência curta e criar uma medição separada em Development Build. O tempo sincronizado publicado inclui leitura de pixel e não mede a GPU isoladamente. *(Executado e estabilizado em Development Build nas duas cenas: `CampoExuberante` — fila `= 0`, `0/300` quadros vazios, `598.165` folhas p50, GPU `3,02/3,69 ms`, `8,96 MiB` em [devbuild-campo-exuberante](validacao/baseline/devbuild-campo-exuberante/course-summary.md); `SampleScene` limpa para `21,5 KiB` — `0/300` quadros vazios, `295.090` folhas p50, GPU `1,62/2,37 ms`, `4.100,12 MiB` em [devbuild-sample-scene](validacao/baseline/devbuild-sample-scene/course-summary.md))*
+
+## Módulo 1 · Integração com o terreno
+
+### Sprint 01 · #2 · 04–17 jan 2027
+
+- [x] Em `GrassGenerationController` e `GrassCullingSystem`, testar recuperação de chunks ao entrar em Play Mode, alternância do culling e câmera próxima ao canto com centro fora do alcance.
+- [x] Em `TerrainDataProcessor`, `TerrainColorMapGenerator` e `GrassMeshBuilder`, conferir terreno deslocado, camadas com escala e offset distintos, pesos mistos e raízes UV1 transformadas para espaço mundial. Corrigir divergências encontradas nas fases 1–4.
+- **Aceite** — concluído em [docs/validacao/sprint-01/README.md](validacao/sprint-01/README.md): **55/55 Edit Mode** e **5/5 Play Mode** aprovados (tolerância `< 1 cm` unificada nos dois ambientes, regressão de drenagem de fila/teletransporte e inicialização normal em Play Mode de `SampleScene` limpa), sem desaparecimento prematuro nem quadros vazios (`0/600` em Development Build nas duas cenas), com mapa gerado ([displaced-terrain-colormap.png](validacao/sprint-01/displaced-terrain-colormap.png)) e captura com raízes sobre a superfície no terreno deslocado ([displaced-terrain-roots.png](validacao/sprint-01/displaced-terrain-roots.png)).
+
+### Sprint 02 · #3 · 18–31 jan
+
+- [ ] Rastrear o material usado em cada cena até o Shader Graph e os passes HLSL. Verificar redução a partir da raiz, mistura de cor e normais por distância, controles do Inspector e diagnóstico de malhas antigas sem UV1.
+- [ ] Cobrir fases 5–8 com fade ligado e desligado, vento e interação. Registrar a passagem pelas distâncias de início e fim do fade, inclusive com câmera elevada.
+- **Aceite** — sem saltos visíveis, raízes soltas ou escurecimento duplicado. Anexar capturas comparáveis e registros do Profiler. Documentar a fase 8 manualmente se faltar teste automatizado.
+
+## Módulo 2 · Distribuição procedural
+
+### Sprint 03 · #5 · 01–14 fev
+
+- [ ] Consolidar em `GrassDistributionSampler` a geração por seed e coordenadas inteiras da célula. Verificar a escala atual de Perlin e Voronoi em terrenos de tamanhos diferentes. Adicionar escala mundial e mapa de densidade opcional com valor neutro 1, preservando o modo existente para cenas antigas.
+- [ ] Comparar registros ordenados por célula e índice da planta após geração normal, inversa, mudança de tamanho do chunk e invalidação parcial. Testar máscara zero, cheia e em gradiente.
+- **Aceite** — mesmas posições e espécies com parâmetros idênticos, máscara zero sem vegetação e nenhuma mudança fora da região editada. Anexar resultado da comparação e visualização da máscara.
+
+### Sprint 04 · #6 · 15–28 fev
+
+- [ ] Acrescentar ao perfil de espécie pesos por camada e curvas de altitude e inclinação com valores iniciais neutros. Combinar com o peso existente, normalizar entre espécies elegíveis e deixar a célula vazia quando todos os pesos forem zero.
+- [ ] Aplicar orientação comum ao tufo com variação individual determinística. Testar uma encosta com duas camadas, transição gradual e encontro de quatro chunks.
+- **Aceite** — espécies ausentes nas zonas proibidas, proporções coerentes com os pesos e nenhuma costura nas bordas. Anexar contagens por faixa de habitat e capturas.
+
+## Módulo 3 · Geometria das folhas
+
+### Sprint 05 · #8 · 01–14 mar
+
+- [ ] Revisar `GrassModels`, `GrassColorPalette`, `GrassMeshBuilder` e `GrassIndirectRenderer`. Unificar a leitura de largura, altura, segmentos, variação cromática e inclinação individual nos dois caminhos de desenho.
+- [ ] Testar os menores e maiores perfis em células densas. Verificar limites de índices, dividir malhas quando necessário e comparar folhas solicitadas e emitidas antes do LOD.
+- **Aceite** — nenhuma célula truncada, índices válidos e perfis distinguíveis. Anexar contagens e comparativo das silhuetas.
+
+### Sprint 06 · #9 · 15–28 mar
+
+- [ ] Aproveitar a curva Bézier existente. Girar cada seção em torno da tangente local conforme a altura normalizada, com torção zero na raiz e valor padrão zero para preservar os perfis antigos. Atualizar normais e limites de desenho.
+- [ ] Conferir UV, gradiente e posição da raiz em todos os níveis de detalhe. Comparar folhas retas, curvas e torcidas sob vento, interação e fade.
+- **Aceite** — raiz fixa, normais válidas, sem inversão de faces nem cortes nas bordas. Anexar teste geométrico e sequência visual.
+
+## Módulo 4 · Otimização da renderização
+
+### Sprint 07 · #11 · 29 mar–11 abr
+
+- [ ] Medir no mesmo percurso quatro configurações com alcance e densidade inicial iguais — referência sem redução, apenas geometria, apenas densidade e ambas. Conferir subconjuntos determinísticos e transições dos presets de sete e nove faixas.
+- [ ] Registrar tempo de GPU, CPU p50/p95, triângulos, chamadas de desenho e overdraw. Usar ferramenta de GPU disponível na plataforma e identificar métricas estimadas ou indisponíveis.
+- **Aceite** — anexar tabela antes/depois, capturas das transições e justificativa do preset escolhido. Rejeitar configurações que abram lacunas visíveis.
+
+### Sprint 08 · #12 · 12–25 abr
+
+- [ ] Comparar `ChunkMeshes` e o caminho existente com `RenderMeshIndirect`. Prototipar compute shader opcional para filtrar bounds pelo frustum e compactar comandos visíveis por bloco, espécie e LOD. Evitar leitura de volta pela CPU a cada quadro.
+- [ ] Comparar com o culling em CPU usando câmera parada, rápida e elevada. Avaliar oclusão em campo aberto e atrás de relevo. Testar a seleção automática do caminho compatível sem suporte ao recurso.
+- **Aceite** — sem descarte de vegetação visível. Registrar custo, compatibilidade e decisão por plataforma testada. Manter o protótipo desativado se o ganho não for reproduzível.
+
+## Módulo 5 · Geração em tempo de execução
+
+### Sprint 09 · #14 · 26 abr–09 mai
+
+- [ ] Extrair de `TerrainDataProcessor` dados versionados de alturas, normais, pesos e máscaras. Definir quais regiões ficam desatualizadas após pintura, mudança de relevo ou alteração global do perfil.
+- [ ] Prototipar Jobs e Burst no amostrador com dados nativos e saída determinística por célula. Manter acesso a objetos Unity e envio à GPU na thread principal. Liberar buffers somente após conclusão dos jobs.
+- [ ] Comparar execução síncrona e paralela por seed, espécie, posição, tempo, alocações e latência até o chunk ficar visível.
+- **Aceite** — mesmas células e espécies, tolerância de posição documentada antes do teste, sem vazamentos. Anexar resultados e preservar execução síncrona se a alternativa falhar.
+
+### Sprint 10 · #15 · 10–23 mai
+
+- [ ] Integrar resultados ao `GrassStreamingManager` usando o token de geração existente. Descartar respostas antigas após teletransporte ou edição e manter o chunk anterior até o substituto estar pronto quando possível.
+- [ ] Verificar prioridade por proximidade, reutilização de malhas e blocos, limites de upload e memória. Testar edição no centro, na borda e no canto de quatro chunks durante carregamento.
+- [ ] Repetir o percurso com a mesma câmera e seed. Como protocolo inicial, usar uma volta de aquecimento e cinco medidas, esvaziando a fila no mesmo ponto ao fim de cada volta.
+- **Aceite** — sem duplicatas, resultados obsoletos ou regeneração fora da área afetada. Memória estabilizada após aquecimento e dentro do orçamento configurado. Anexar gráfico por volta, fila, chunks residentes e latência p95.
+
+## Fechamento no GitHub
+
+Para cada sprint, salvar em `docs/validacao/sprint-NN/` um relatório com revisão, configuração, passos, resultado esperado e observado, evidências e limitações. Anexar ou vincular esse material à issue correspondente. Marcar apenas critérios demonstrados e registrar falhas reproduzíveis antes de encerrar.
+
+Fechar cada épico após o aceite das duas entregas. Ao fim da sprint 10, repetir a suíte completa e o percurso nas duas cenas, atualizar [arquitetura](arquitetura.md) e [benchmark](benchmark/README.md) e publicar a matriz de plataformas efetivamente testadas.

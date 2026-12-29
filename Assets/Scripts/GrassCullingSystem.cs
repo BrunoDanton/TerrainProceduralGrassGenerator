@@ -162,8 +162,36 @@ public class GrassCullingSystem
     }
 
     /// <summary>
+    /// Calcula os limites mundiais (AABB) diretamente da mesh + matriz localToWorld do chunk.
+    /// Imune ao estado renderer.enabled (Unity retorna Bounds zerados quando MeshRenderer está desabilitado).
+    /// </summary>
+    public static Bounds ComputeWorldBoundsFromMesh(Transform chunkTransform, Mesh mesh)
+    {
+        if (chunkTransform == null || mesh == null)
+            return default;
+
+        Bounds local = mesh.bounds;
+        Matrix4x4 m = chunkTransform.localToWorldMatrix;
+        Vector3 worldCenter = m.MultiplyPoint3x4(local.center);
+        Vector3 ext = local.extents;
+
+        Vector3 axisX = m.GetColumn(0);
+        Vector3 axisY = m.GetColumn(1);
+        Vector3 axisZ = m.GetColumn(2);
+
+        Vector3 worldExtents = new Vector3(
+            Mathf.Abs(axisX.x) * ext.x + Mathf.Abs(axisY.x) * ext.y + Mathf.Abs(axisZ.x) * ext.z,
+            Mathf.Abs(axisX.y) * ext.x + Mathf.Abs(axisY.y) * ext.y + Mathf.Abs(axisZ.y) * ext.z,
+            Mathf.Abs(axisX.z) * ext.x + Mathf.Abs(axisY.z) * ext.y + Mathf.Abs(axisZ.z) * ext.z
+        );
+
+        return new Bounds(worldCenter, worldExtents * 2f);
+    }
+
+    /// <summary>
     /// Recupera chunks já gerados sob um container (ex.: GrassContainer salvo na cena do Editor)
     /// ao iniciar Play Mode ou recarregar scripts, sem ler buffers de vértices na CPU.
+    /// Calcula Bounds mundiais a partir da mesh para permanecer exato mesmo se MeshRenderer.enabled == false.
     /// </summary>
     public int RecoverChunksFromContainer(Transform container, List<GrassChunk> outputChunks, out bool hasLegacyMeshesWithoutUV1)
     {
@@ -199,7 +227,10 @@ public class GrassCullingSystem
                 hasLegacyMeshesWithoutUV1 = true;
             }
 
-            Bounds worldBounds = renderer.bounds;
+            Bounds worldBounds = (sharedMesh != null && vertexCount > 0)
+                ? ComputeWorldBoundsFromMesh(child, sharedMesh)
+                : renderer.bounds;
+
             GrassChunk recoveredChunk = new GrassChunk(
                 child.gameObject,
                 renderer,

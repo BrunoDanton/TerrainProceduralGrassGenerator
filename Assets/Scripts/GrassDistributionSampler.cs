@@ -335,7 +335,8 @@ public class GrassDistributionSampler
         ref bool hasAnySample,
         ref Vector3 minPos,
         ref Vector3 maxPos,
-        ref long candidatesEvaluated)
+        ref long candidatesEvaluated,
+        bool computeFullRotation = true)
     {
         if (_terrainProcessor == null || _bladeTypes == null || _bladeTypes.Count == 0)
             return 0;
@@ -429,12 +430,16 @@ public class GrassDistributionSampler
                     rootWorldPos.y = _terrainProcessor.GetSampledHeight(rootWorldPos);
 
                     Vector3 terrainNormal = _terrainProcessor.GetInterpolatedNormalWorld(rootWorldPos);
-                    Quaternion slopeRotation = Quaternion.FromToRotation(Vector3.up, terrainNormal);
-                    Quaternion blendedRotation = Quaternion.Slerp(Quaternion.identity, slopeRotation, normalBlend);
-
                     float yawRadians = DeterministicHash01(_seedUInt, x, z, candidateIdx, AttrYaw) * (Mathf.PI * 2f);
-                    Quaternion yawRotation = Quaternion.Euler(0f, yawRadians * Mathf.Rad2Deg, 0f);
-                    Quaternion finalRotation = blendedRotation * yawRotation;
+
+                    Quaternion finalRotation = Quaternion.identity;
+                    if (computeFullRotation)
+                    {
+                        Quaternion slopeRotation = Quaternion.FromToRotation(Vector3.up, terrainNormal);
+                        Quaternion blendedRotation = Quaternion.Slerp(Quaternion.identity, slopeRotation, normalBlend);
+                        Quaternion yawRotation = Quaternion.Euler(0f, yawRadians * Mathf.Rad2Deg, 0f);
+                        finalRotation = blendedRotation * yawRotation;
+                    }
 
                     float scaleRoll = DeterministicHash01(_seedUInt, x, z, candidateIdx, AttrScale);
                     float scale = Mathf.Lerp(minScale, maxScale, scaleRoll);
@@ -447,11 +452,18 @@ public class GrassDistributionSampler
                     {
                         GrassClumpSettings cs = species.ClumpSettings;
                         clumpBlades = cs.BladesPerClump;
-                        float slopeDeg = Vector3.Angle(Vector3.up, terrainNormal);
-                        float slopeFactor = slopeDeg <= cs.MaxSlopeForFullRadius
-                            ? 1f
-                            : Mathf.Clamp01(1f - (slopeDeg - cs.MaxSlopeForFullRadius) / 35f);
-                        effectiveRadius = cs.ClumpRadius * Mathf.Lerp(0.35f, 1f, slopeFactor);
+                        if (computeFullRotation)
+                        {
+                            float slopeDeg = Vector3.Angle(Vector3.up, terrainNormal);
+                            float slopeFactor = slopeDeg <= cs.MaxSlopeForFullRadius
+                                ? 1f
+                                : Mathf.Clamp01(1f - (slopeDeg - cs.MaxSlopeForFullRadius) / 35f);
+                            effectiveRadius = cs.ClumpRadius * Mathf.Lerp(0.35f, 1f, slopeFactor);
+                        }
+                        else
+                        {
+                            effectiveRadius = cs.ClumpRadius;
+                        }
                     }
 
                     Color baseColor;

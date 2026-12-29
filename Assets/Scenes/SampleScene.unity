@@ -476,19 +476,177 @@ MonoBehaviour:
     - _topVerticesDistance: 0.01
       _heightPercentage: 0.3
     _hasGradient: 1
-    _baseBrightness: 0.961
+    _baseBrightness: 0.3
     _tipBrightness: 1
     _densityMultiplier: 1
+    _appearance:
+      _profileId: 24e7a1778b024b26baeb791b14c28825
+      _heightGradient:
+        serializedVersion: 2
+        key0: {r: 0.0943722, g: 0.9528302, b: 0, a: 1}
+        key1: {r: 0.57254905, g: 0.68235296, b: 0.20784315, a: 1}
+        key2: {r: 0.6901961, g: 0.75294125, b: 0.227451, a: 0}
+        key3: {r: 0, g: 0, b: 0, a: 0}
+        key4: {r: 0, g: 0, b: 0, a: 0}
+        key5: {r: 0, g: 0, b: 0, a: 0}
+        key6: {r: 0, g: 0, b: 0, a: 0}
+        key7: {r: 0, g: 0, b: 0, a: 0}
+        ctime0: 0
+        ctime1: 36044
+        ctime2: 65535
+        ctime3: 0
+        ctime4: 0
+        ctime5: 0
+        ctime6: 0
+        ctime7: 0
+        atime0: 0
+        atime1: 65535
+        atime2: 0
+        atime3: 0
+        atime4: 0
+        atime5: 0
+        atime6: 0
+        atime7: 0
+        m_Mode: 0
+        m_ColorSpace: 0
+        m_NumColorKeys: 3
+        m_NumAlphaKeys: 2
+      _terrainColorInfluence: 0.35
+      _regionalVariationStrength: 0.16
+      _clumpVariationStrength: 0.12
+      _bladeVariationStrength: 0.08
+      _maxHueShift: 0.04
+      _maxSaturationShift: 0.12
+      _maxBrightnessShift: 0.16
+      _speciesWeight: 1
+      _clumpSettings:
+        _bladesPerClump: 5
+        _clumpRadius: 0.18
+        _openingAngleDegrees: 18
+        _dominantDirectionDegrees: 0
+        _angularDispersion: 0.85
+        _tiltDegrees: 8
+        _maxSlopeForFullRadius: 35
+        _rootFill:
+          _enabled: 0
+          _maxFillBlades: 7
+          _heightFraction: 0.35
+          _widthFraction: 1.3
+          _tiltDegrees: 55
+          _radiusMultiplier: 1.15
+          _windResponseScale: 0.25
+  _distributionMode: 1
+  _distributionVersion: 0
+  _targetBladesPerSquareMeter: 12
   _chunkSize: 64
   _grassDensity: 10
   _leafDispersion: 1
-  _maxVerticesPerChunk: 200000
-  _maxRenderDistance: 1
+  _maxVerticesPerChunk: 10000000
+  _renderingMode: 0
+  _instanceFormat: 0
+  _memoryBudgetMiB: 4096
+  _useFixedSeed: 1
+  _randomSeed: 1337
+  _markRuntimeMeshesNoLongerReadable: 1
+  _autoGenerateChunkMeshesOnStart: 1
+  _enableProximityStreaming: 0
+  _streamingPreloadRadius: 128
+  _streamingUnloadRadius: 160
+  _streamingMaxBuildMsPerFrame: 2
+  _streamingMaxUploadMiBPerFrame: 4
+  _enableNearSubcells: 1
+  _nearSubcell4mRadius: 15
+  _nearSubcell8mRadius: 40
+  _streamingLookAheadSeconds: 0.6
+  _streamingRearCoverageRadius: 16
+  _shouldUseDistanceCulling: 1
+  _maxRenderDistance: 95
   _shouldUseFrustumCulling: 1
+  _frustumPadding: 2
+  _distanceMetric: 0
+  _lodSettings:
+    _enabled: 1
+    _hysteresisMeters: 4
+    _activePreset: 0
+    _bands:
+    - _maxDistance: 20
+      _densityFraction: 1
+      _geometryTier: 0
+      _primaryBladeFraction: 1
+      _fillBladeFraction: 1
+      _residentDensityMultiplier: 1
+      _widthMultiplier: 1
+    - _maxDistance: 40
+      _densityFraction: 0.6
+      _geometryTier: 0
+      _primaryBladeFraction: 1
+      _fillBladeFraction: 0.43
+      _residentDensityMultiplier: 0.6
+      _widthMultiplier: 1
+    - _maxDistance: 60
+      _densityFraction: 0.3
+      _geometryTier: 1
+      _primaryBladeFraction: 1
+      _fillBladeFraction: 0
+      _residentDensityMultiplier: 0.3
+      _widthMultiplier: 1
+    - _maxDistance: 80
+      _densityFraction: 0.15
+      _geometryTier: 2
+      _primaryBladeFraction: 1
+      _fillBladeFraction: 0
+      _residentDensityMultiplier: 0.15
+      _widthMultiplier: 1
+    - _maxDistance: 90
+      _densityFraction: 0.05
+      _geometryTier: 2
+      _primaryBladeFraction: 1
+      _fillBladeFraction: 0
+      _residentDensityMultiplier: 0.05
+      _widthMultiplier: 1
+  _widthCompensationEnabled: 0
+  _maxWidthMultiplier: 2.5
+  _bladeCurvatureStrength: 0
+  _bladeCurvatureVariation: 0.35
+  _isDistanceFadeEnabled: 1
+  _distanceFadeStart: 50
+  _distanceFadeEnd: 90
+  _distanceFadeVariation: 0
+  _colorSourceMode: 2
+  _regionalVariationScale: 12
+  _globalGrassTint: {r: 1, g: 1, b: 1, a: 1}
+  _globalGrassIntensity: 1.082
+  _globalGrassSaturation: 0.993
+  _rootBlendStrength: 0.877
+  _rootBlendHeight: 1
+  _colorBlendStart: 10
+  _colorBlendEnd: 90
+  _distanceColorBlendStrength: 1
+  _rootNormalBlendStrength: 0.53
+  _distanceNormalBlendStrength: 0.507
+  _fallbackGrassColor: {r: 1, g: 1, b: 1, a: 1}
+  _terrainColorMapResolution: 2048
+  _terrainColorMap: {fileID: 2800000, guid: 6249d21746afab747854ed271977fd11, type: 3}
+  _generateTerrainNormalMap: 1
+  _terrainNormalMap: {fileID: 2800000, guid: ca390f4fddd81d34fa9e66c211e01c2e, type: 3}
+  _continuousFieldEnabled: 0
+  _groundCoverageStrength: 0.85
+  _groundPaletteInfluence: 0.85
+  _nearGroundCoverageWeight: 0.35
+  _coverageMapResolution: 1024
+  _grassCoverageMap: {fileID: 0}
+  _grassMeanColorMap: {fileID: 0}
+  _applyContinuousTerrainMaterial: 0
+  _originalTerrainMaterial: {fileID: 0}
+  _continuousTerrainMaterial: {fileID: 0}
+  _debugVisualizationMode: 0
+  _showChunkBoundsGizmos: 1
+  _showDistanceRangesGizmos: 1
   _isWindEnabled: 1
   _canInteract: 0
   _playerTransform: {fileID: 0}
   _grassMaterial: {fileID: 2100000, guid: 4340c53069647834c88eaa5b360d09ca, type: 2}
+  _indirectGrassMaterial: {fileID: 0}
   _interactionFadeMaterial: {fileID: 2100000, guid: fcb4df9af006c1b41863fef9f9b03229, type: 2}
   _windSpeed: 1
   _windStrength: 0.5
@@ -502,7 +660,61 @@ MonoBehaviour:
   _terrainNormalBlend: 0.7
   _minScaleMultiplier: 0.8
   _maxScaleMultiplier: 1.3
-  _frustumPadding: 2
+  _lastGenerationMetrics:
+    RequestedRenderingMode: 0
+    ActiveRenderingMode: 0
+    ActiveDistributionMode: 1
+    ActiveDistributionVersion: 0
+    ActiveInstanceFormat: 0
+    FallbackReason: 
+    IsStreamingEnabled: 0
+    RandomSeed: 1337
+    TotalChunks: 0
+    ResidentChunks: 0
+    VisibleChunks: 0
+    PotentialBlades: 0
+    TotalBlades: 0
+    ResidentBlades: 0
+    DrawnBlades: 0
+    ResidentClumps: 0
+    DrawnClumps: 0
+    TruncatedBladesByVertexLimit: 0
+    EstimatedDrawnTriangles: 0
+    TotalVertices: 0
+    TotalTriangles: 0
+    OwnedMeshCount: 0
+    EstimatedMeshMemoryBytes: 0
+    EstimatedUV1MemoryBytes: 0
+    InstanceBufferCapacityBytes: 0
+    InstanceBufferUsedBytes: 0
+    ChunkTransformTableBytes: 0
+    VisibilityBufferBytes: 0
+    IndirectArgsBufferBytes: 0
+    CpuStagingBufferBytes: 0
+    PaletteLutMemoryBytes: 0
+    TextureMapsMemoryBytes: 23767723
+    CoverageMapMemoryBytes: 0
+    MeanColorMapMemoryBytes: 0
+    UniqueReferenceMeshCount: 0
+    DeferredLodUpgrades: 0
+    ActiveNearSubcell4mCount: 0
+    ActiveNearSubcell8mCount: 0
+    LastFrameCandidatesEvaluated: 0
+    LastFrameCommandCount: 0
+    PoolFragmentationRatio: 0
+    MiddleEmptyBlockCount: 0
+    BatchOverrunCount: 0
+    TimeToFirstCoverageMs: 0
+    TimeToFullQualityMs: 0
+    DensityReducedByBudget: 0
+    PeakGenerationMemoryBytes: 0
+    LastGenerationTimeMs: 0
+    GeneratedWithColorMap: 0
+    HasLegacyMeshesWithoutUV1: 0
+    BudgetExceeded: 0
+    GenerationAbortedByBudget: 0
+    AbortReason: 
+  _lastGeneratedConfigHash: 0
 --- !u!154 &1047643571
 TerrainCollider:
   m_ObjectHideFlags: 0
