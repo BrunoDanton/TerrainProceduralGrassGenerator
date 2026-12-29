@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Reflection;
 using NUnit.Framework;
 using UnityEngine;
 
@@ -3713,6 +3714,304 @@ public class GrassSystemTests
         {
             renderer.Dispose();
             CleanupTestTerrain(terrainGo, td, l0, l1);
+        }
+    }
+
+    [Test]
+    public void Sprint02_LegacyMeshesWithoutUV1_DisablesFadeInPropertyBlockAndMaterial()
+    {
+        CreateTestTerrain(Vector3.zero, new Vector3(64f, 10f, 64f), out var terrainGo, out _, out var td, out var l0, out var l1);
+        Material mat = new Material(Shader.Find("Universal Render Pipeline/Lit"));
+        Mesh legacyMesh = new Mesh();
+
+        try
+        {
+            GrassGenerationController ctrl = terrainGo.AddComponent<GrassGenerationController>();
+            ctrl.InjectDefaultTestData();
+
+            var modeField = typeof(GrassGenerationController).GetField("_renderingMode", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+            var matField = typeof(GrassGenerationController).GetField("_grassMaterial", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+            var fadeField = typeof(GrassGenerationController).GetField("_isDistanceFadeEnabled", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+            modeField.SetValue(ctrl, GrassRenderingMode.ChunkMeshes);
+            matField.SetValue(ctrl, mat);
+            fadeField.SetValue(ctrl, true);
+
+            // Monta chunk legado SEM UV1 em GrassContainer
+            GameObject container = new GameObject(GrassGenerationController.GrassContainerName);
+            container.transform.SetParent(terrainGo.transform, false);
+            GameObject chunkGo = new GameObject("GrassChunk_0_0");
+            chunkGo.transform.SetParent(container.transform, false);
+
+            legacyMesh.SetVertices(new[] { Vector3.zero, Vector3.right, Vector3.up });
+            legacyMesh.SetTriangles(new[] { 0, 1, 2 }, 0);
+            legacyMesh.RecalculateBounds();
+            chunkGo.AddComponent<MeshFilter>().sharedMesh = legacyMesh;
+            chunkGo.AddComponent<MeshRenderer>().sharedMaterial = mat;
+
+            int recovered = ctrl.RecoverExistingChunksIfNeeded();
+            Assert.AreEqual(1, recovered);
+            Assert.IsTrue(ctrl.HasLegacyMeshesWithoutUV1, "Mesh sem UV1 deve ativar diagnóstico HasLegacyMeshesWithoutUV1.");
+
+            ctrl.SyncShaderProperties();
+
+            int fadeId = Shader.PropertyToID("_DistanceFadeEnabled");
+            Assert.AreEqual(0f, ctrl.ActiveTerrainPropertyBlock.GetFloat(fadeId), 1e-4f,
+                "Quando há meshes legadas sem UV1, o MaterialPropertyBlock deve forçar _DistanceFadeEnabled=0 para evitar colapso para a origem.");
+
+            // Após regenerar com UV1 válida, diagnóstico limpa e fade volta a 1
+            ctrl.GenerateGrass();
+            Assert.IsFalse(ctrl.HasLegacyMeshesWithoutUV1, "Após regeneração com UV1, alerta de malha legada deve limpar.");
+            Assert.AreEqual(1f, ctrl.ActiveTerrainPropertyBlock.GetFloat(fadeId), 1e-4f,
+                "Após regeneração válida, _DistanceFadeEnabled deve voltar a 1.");
+        }
+        finally
+        {
+            Object.DestroyImmediate(legacyMesh);
+            Object.DestroyImmediate(mat);
+            CleanupTestTerrain(terrainGo, td, l0, l1);
+        }
+    }
+
+    [Test]
+    public void Sprint02_ColorMapMismatch_DetectsSwitchAndPreventsDoubleDarkening()
+    {
+        CreateTestTerrain(Vector3.zero, new Vector3(64f, 10f, 64f), out var terrainGo, out _, out var td, out var l0, out var l1);
+        Texture2D colorMap = new Texture2D(4, 4, TextureFormat.RGBA32, false, false);
+        Material mat = new Material(Shader.Find("Universal Render Pipeline/Lit"));
+
+        try
+        {
+            GrassGenerationController ctrl = terrainGo.AddComponent<GrassGenerationController>();
+            ctrl.InjectDefaultTestData();
+
+            var modeField = typeof(GrassGenerationController).GetField("_renderingMode", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+            var matField = typeof(GrassGenerationController).GetField("_grassMaterial", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+            var cmField = typeof(GrassGenerationController).GetField("_terrainColorMap", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+            modeField.SetValue(ctrl, GrassRenderingMode.ChunkMeshes);
+            matField.SetValue(ctrl, mat);
+            cmField.SetValue(ctrl, null);
+
+            // 1. Gera SEM TerrainColorMap -> vértices recebem cor gravada (baked)
+            ctrl.GenerateGrass();
+            Assert.IsFalse(ctrl.HasColorMapMismatch);
+            Assert.IsTrue(ctrl.MeshHasBakedTerrainColor);
+
+            // 2. Atribui TerrainColorMap depois da geração -> detecta mismatch e mantém _MeshHasBakedTerrainColor=1 para evitar escurecimento duplicado
+            cmField.SetValue(ctrl, colorMap);
+            ctrl.SyncShaderProperties();
+
+            Assert.IsTrue(ctrl.HasColorMapMismatch, "Troca de TerrainColorMap após geração deve sinalizar HasColorMapMismatch.");
+            Assert.AreEqual(1f, ctrl.ActiveTerrainPropertyBlock.GetFloat(Shader.PropertyToID("_MeshHasBakedTerrainColor")), 1e-4f,
+                "Shader deve receber _MeshHasBakedTerrainColor=1 para não multiplicar cor do solo duas vezes.");
+
+            // 3. Regenera COM TerrainColorMap -> limpa mismatch e marca vértices neutros (_MeshHasBakedTerrainColor=0)
+            ctrl.GenerateGrass();
+            Assert.IsFalse(ctrl.HasColorMapMismatch);
+            Assert.IsFalse(ctrl.MeshHasBakedTerrainColor);
+            Assert.AreEqual(0f, ctrl.ActiveTerrainPropertyBlock.GetFloat(Shader.PropertyToID("_MeshHasBakedTerrainColor")), 1e-4f);
+        }
+        finally
+        {
+            Object.DestroyImmediate(colorMap);
+            Object.DestroyImmediate(mat);
+            CleanupTestTerrain(terrainGo, td, l0, l1);
+        }
+    }
+
+    [Test]
+    public void Sprint02_ShaderGraphGpu_FadeRootAnchor_ElevatedCamera3DvsXZ_AndNoDoubleDarkening()
+    {
+        Material baseMat = UnityEditor.AssetDatabase.LoadAssetAtPath<Material>("Assets/Shaders/M_Grass.mat");
+        Assert.IsNotNull(baseMat, "Assets/Shaders/M_Grass.mat deve existir.");
+
+        Material mat = new Material(baseMat);
+        Texture2D solidGreenMap = new Texture2D(4, 4, TextureFormat.RGBA32, false, false);
+        Texture2D solidSlopedNormal = new Texture2D(4, 4, TextureFormat.RGBA32, false, true);
+        Color mapColor = new Color(0.25f, 0.72f, 0.20f, 1f);
+        Vector3 slopedN = new Vector3(0.5f, 0.8660254f, 0f).normalized;
+        Color encodedN = new Color(slopedN.x * 0.5f + 0.5f, slopedN.y * 0.5f + 0.5f, slopedN.z * 0.5f + 0.5f, 1f);
+        for (int y = 0; y < 4; y++)
+            for (int x = 0; x < 4; x++)
+            {
+                solidGreenMap.SetPixel(x, y, mapColor);
+                solidSlopedNormal.SetPixel(x, y, encodedN);
+            }
+        solidGreenMap.Apply(false, false);
+        solidSlopedNormal.Apply(false, false);
+
+        GameObject go = new GameObject("Sprint02_GpuQuad");
+        GameObject camGo = new GameObject("Sprint02_GpuCam");
+        Mesh quadMesh = new Mesh();
+        RenderTexture rt = null;
+        Texture2D readback = null;
+
+        try
+        {
+            // Constrói 1 "folha" larga (4×4 m) centrada na origem com raiz UV1 = (0, 0, 0, 0.5) e height01 em VertexColor.a
+            quadMesh.SetVertices(new[]
+            {
+                new Vector3(-2f, 0f, 0f),
+                new Vector3( 2f, 0f, 0f),
+                new Vector3( 2f, 4f, 0f),
+                new Vector3(-2f, 4f, 0f)
+            });
+            quadMesh.SetNormals(new[] { Vector3.back, Vector3.back, Vector3.back, Vector3.back });
+            quadMesh.SetColors(new[]
+            {
+                new Color(1f, 1f, 1f, 0f),
+                new Color(1f, 1f, 1f, 0f),
+                new Color(1f, 1f, 1f, 1f),
+                new Color(1f, 1f, 1f, 1f)
+            });
+            quadMesh.SetUVs(0, new[] { new Vector2(0, 0), new Vector2(1, 0), new Vector2(1, 1), new Vector2(0, 1) });
+            quadMesh.SetUVs(1, new[]
+            {
+                new Vector4(0f, 0f, 0f, 0.5f),
+                new Vector4(0f, 0f, 0f, 0.5f),
+                new Vector4(0f, 0f, 0f, 0.5f),
+                new Vector4(0f, 0f, 0f, 0.5f)
+            });
+            quadMesh.SetUVs(2, new[] { Vector2.zero, Vector2.zero, Vector2.zero, Vector2.zero });
+            quadMesh.SetTriangles(new[] { 0, 2, 1, 0, 3, 2 }, 0);
+            quadMesh.RecalculateBounds();
+
+            go.transform.position = Vector3.zero;
+            go.AddComponent<MeshFilter>().sharedMesh = quadMesh;
+            MeshRenderer mr = go.AddComponent<MeshRenderer>();
+            mr.sharedMaterial = mat;
+
+            // Configura M_Grass em modo unlit debug (DebugMode=8 -> cor final exata sem dependência de luz) e sem vento/interação
+            mat.SetFloat("_WindStrength", 0f);
+            mat.SetVector("_WindParams", Vector4.zero);
+            mat.SetVector("_InteractionPos", new Vector4(0f, -1e6f, 0f, 0f));
+            mat.SetFloat("_InteractionRadius", 3f);
+            mat.SetTexture("_TerrainColorMap", solidGreenMap);
+            mat.SetFloat("_HasTerrainColorMap", 1f);
+            mat.SetTexture("_TerrainNormalMap", solidSlopedNormal);
+            mat.SetFloat("_HasTerrainNormalMap", 1f);
+            mat.SetVector("_TerrainWorldPosition", new Vector4(-50f, 0f, -50f, 0f));
+            mat.SetVector("_TerrainWorldSize", new Vector4(100f, 50f, 100f, 0f));
+            mat.SetFloat("_ColorSourceMode", 0f); // Legado para testar anti-escurecimento duplicado
+            mat.SetFloat("_MeshHasBakedTerrainColor", 0f);
+            mat.SetFloat("_RootBlendStrength", 0f);
+            mat.SetFloat("_ColorBlendStart", 30f);
+            mat.SetFloat("_ColorBlendEnd", 90f);
+            mat.SetFloat("_DistanceColorBlendStrength", 1f);
+            mat.SetFloat("_RootNormalBlendStrength", 0.6f);
+            mat.SetFloat("_DistanceNormalBlendStrength", 1f);
+            mat.SetFloat("_DistanceFadeStart", 50f);
+            mat.SetFloat("_DistanceFadeEnd", 70f);
+            mat.SetFloat("_DistanceFadeVariation", 0f);
+            mat.SetFloat("_UseHorizontalDistanceMetric", 0f);
+            mat.SetFloat("_DebugVisualizationMode", 8f);
+
+            Camera cam = camGo.AddComponent<Camera>();
+            cam.clearFlags = CameraClearFlags.SolidColor;
+            cam.backgroundColor = Color.black;
+            cam.fieldOfView = 40f;
+            cam.farClipPlane = 300f;
+            rt = new RenderTexture(128, 128, 16, RenderTextureFormat.ARGB32);
+            readback = new Texture2D(128, 128, TextureFormat.RGBA32, false);
+            cam.targetTexture = rt;
+
+            int RenderAndCountLit(out Color avgColor)
+            {
+                cam.Render();
+                RenderTexture prev = RenderTexture.active;
+                RenderTexture.active = rt;
+                readback.ReadPixels(new Rect(0, 0, 128, 128), 0, 0);
+                readback.Apply(false, false);
+                RenderTexture.active = prev;
+
+                int lit = 0;
+                Vector3 sum = Vector3.zero;
+                for (int y = 0; y < 128; y++)
+                {
+                    for (int x = 0; x < 128; x++)
+                    {
+                        Color c = readback.GetPixel(x, y);
+                        if (c.r > 0.04f || c.g > 0.04f || c.b > 0.04f)
+                        {
+                            lit++;
+                            sum += new Vector3(c.r, c.g, c.b);
+                        }
+                    }
+                }
+                avgColor = lit > 0 ? new Color(sum.x / lit, sum.y / lit, sum.z / lit, 1f) : Color.black;
+                return lit;
+            }
+
+            // 1. Fase 5: A 75 m (> FadeEnd=70 m), Fade OFF desenha a folha; Fade ON colapsa totalmente na raiz
+            camGo.transform.position = new Vector3(0f, 2f, -75f);
+            camGo.transform.LookAt(new Vector3(0f, 2f, 0f));
+
+            mat.SetFloat("_DistanceFadeEnabled", 0f);
+            int litFadeOff = RenderAndCountLit(out _);
+            mat.SetFloat("_DistanceFadeEnabled", 1f);
+            int litFadeOn = RenderAndCountLit(out _);
+
+            Assert.Greater(litFadeOff, 12, "Com fade desligado a 75 m, o Shader Graph deve renderizar a folha.");
+            Assert.AreEqual(0, litFadeOn, "Com fade ligado além de DistanceFadeEnd (75 m > 70 m), a folha deve colapsar completamente na raiz.");
+
+            // 2. Fase 5 (câmera elevada): Y=+80 m, Z=-10 m (dist3D=80,6 m > 70 m; distXZ=10 m < 50 m)
+            camGo.transform.position = new Vector3(0f, 80f, -10f);
+            camGo.transform.LookAt(new Vector3(0f, 1f, 0f));
+
+            mat.SetFloat("_DistanceFadeEnabled", 1f);
+            mat.SetFloat("_UseHorizontalDistanceMetric", 0f);
+            int litElevated3D = RenderAndCountLit(out _);
+
+            mat.SetFloat("_UseHorizontalDistanceMetric", 1f);
+            int litElevatedXZ = RenderAndCountLit(out _);
+
+            Assert.AreEqual(0, litElevated3D, "Com câmera elevada a 80 m em métrica 3D, a folha além de FadeEnd deve colapsar.");
+            Assert.Greater(litElevatedXZ, 8, "Com câmera elevada em métrica HorizontalXZ (distXZ=10 m), a folha deve permanecer visível.");
+
+            // 3. Fase 6 (sem escurecimento duplicado na GPU): malha neutra vs malha com cor gravada + TerrainColorMap
+            camGo.transform.position = new Vector3(0f, 2f, -12f);
+            camGo.transform.LookAt(new Vector3(0f, 2f, 0f));
+            mat.SetFloat("_UseHorizontalDistanceMetric", 0f);
+            mat.SetFloat("_DistanceFadeEnabled", 0f);
+
+            mat.SetFloat("_MeshHasBakedTerrainColor", 0f);
+            int litNeutral = RenderAndCountLit(out Color avgNeutral);
+            Assert.Greater(litNeutral, 100);
+
+            // Grava mapColor nos vértices da malha (em espaço Linear compatível com Color32 sRGB -> GPU em projetos Linear) e ativa _MeshHasBakedTerrainColor=1
+            Color bakedVertColor = QualitySettings.activeColorSpace == ColorSpace.Linear ? mapColor.linear : mapColor;
+            quadMesh.SetColors(new[]
+            {
+                new Color(bakedVertColor.r, bakedVertColor.g, bakedVertColor.b, 0f),
+                new Color(bakedVertColor.r, bakedVertColor.g, bakedVertColor.b, 0f),
+                new Color(bakedVertColor.r, bakedVertColor.g, bakedVertColor.b, 1f),
+                new Color(bakedVertColor.r, bakedVertColor.g, bakedVertColor.b, 1f)
+            });
+            mat.SetFloat("_MeshHasBakedTerrainColor", 1f);
+            int litBakedSafe = RenderAndCountLit(out Color avgBakedSafe);
+            Assert.Greater(litBakedSafe, 100);
+            Assert.AreEqual(avgNeutral.g, avgBakedSafe.g, 0.08f,
+                $"Não pode haver escurecimento duplicado na GPU (neutro.g={avgNeutral.g:F3} vs bakedSafe.g={avgBakedSafe.g:F3}).");
+
+            // 4. Fase 6 (Normal Blending distante na GPU via DebugMode=3): a 95 m com DistanceNormalBlendStrength=1, normal converge para slopedN
+            camGo.transform.position = new Vector3(0f, 2f, -95f);
+            camGo.transform.LookAt(new Vector3(0f, 2f, 0f));
+            mat.SetFloat("_DebugVisualizationMode", 3f);
+            int litFarNormal = RenderAndCountLit(out Color avgFarNormal);
+            Assert.Greater(litFarNormal, 4, "A 95 m com fade desligado, normal em DebugMode=3 deve ser renderizada.");
+            Color expectedSrgb = QualitySettings.activeColorSpace == ColorSpace.Linear ? encodedN.gamma : encodedN;
+            Assert.AreEqual(expectedSrgb.r, avgFarNormal.r, 0.08f, $"Normal distante na GPU deve convergir para normal do terreno (esperado sRGB R={expectedSrgb.r:F2}, obtido {avgFarNormal.r:F2}).");
+            Assert.AreEqual(expectedSrgb.g, avgFarNormal.g, 0.08f, $"Normal distante na GPU deve convergir para normal do terreno (esperado sRGB G={expectedSrgb.g:F2}, obtido {avgFarNormal.g:F2}).");
+        }
+        finally
+        {
+            Object.DestroyImmediate(camGo);
+            Object.DestroyImmediate(go);
+            Object.DestroyImmediate(quadMesh);
+            if (rt != null) Object.DestroyImmediate(rt);
+            if (readback != null) Object.DestroyImmediate(readback);
+            Object.DestroyImmediate(solidGreenMap);
+            Object.DestroyImmediate(solidSlopedNormal);
+            Object.DestroyImmediate(mat);
         }
     }
 

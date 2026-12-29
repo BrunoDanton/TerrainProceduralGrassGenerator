@@ -28,7 +28,9 @@ void EvaluateGrassDistanceFade_float(float3 deformedOS, float4 rootOS,
     fade = 0.0;
     distanceToCamera = 0.0;
 #if !SHADERGRAPH_PREVIEW
-    float3 delta = TransformObjectToWorld(rootOS.xyz) - GetCameraPositionWS();
+    float3 rootAbsWS = GetAbsolutePositionWS(TransformObjectToWorld(rootOS.xyz));
+    float3 camAbsWS = GetAbsolutePositionWS(GetCameraPositionWS());
+    float3 delta = rootAbsWS - camAbsWS;
     if (_UseHorizontalDistanceMetric > 0.5) delta.y = 0.0;
     distanceToCamera = length(delta);
     float lo = max(0.0, startD);

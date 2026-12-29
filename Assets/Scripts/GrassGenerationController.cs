@@ -13,6 +13,7 @@ using UnityEngine;
 public class GrassGenerationController : MonoBehaviour
 {
     public const string GrassContainerName = "GrassContainer";
+    private static readonly Vector4 DisabledInteractionPos = new Vector4(0f, -1e6f, 0f, 0f);
     public const string GrassPreviewContainerName = "__GrassLocalPreview_Temp";
 
     [Header("Configurações Base")]
@@ -422,7 +423,8 @@ public class GrassGenerationController : MonoBehaviour
         }
         else
         {
-            SetVectorOnActiveMaterials(_interactionPosId, Vector4.zero);
+            SetVectorOnActiveMaterials(_interactionPosId, DisabledInteractionPos);
+            SetFloatOnActiveMaterials(_interactionRadiusId, Mathf.Max(0.01f, _interactionRadius));
         }
 
         if (!_isIndirectActive && _terrainPropertyBlock != null)
@@ -2159,6 +2161,12 @@ public class GrassGenerationController : MonoBehaviour
         mat.SetVector(_continuousTerrainWorldPosId, terrainWorldPos);
         mat.SetVector(_continuousTerrainWorldSizeId, terrainWorldSize);
         mat.SetFloat(_useHorizontalDistanceMetricId, _distanceMetric == GrassDistanceMetric.HorizontalXZ ? 1f : 0f);
+
+        if (!_canInteract || _playerTransform == null)
+        {
+            mat.SetVector(_interactionPosId, DisabledInteractionPos);
+            mat.SetFloat(_interactionRadiusId, Mathf.Max(0.01f, _interactionRadius));
+        }
     }
 
     private void ApplyCommonPropertiesToPropertyBlock(
@@ -2222,6 +2230,12 @@ public class GrassGenerationController : MonoBehaviour
         mpb.SetVector(_continuousTerrainWorldPosId, terrainWorldPos);
         mpb.SetVector(_continuousTerrainWorldSizeId, terrainWorldSize);
         mpb.SetFloat(_useHorizontalDistanceMetricId, _distanceMetric == GrassDistanceMetric.HorizontalXZ ? 1f : 0f);
+
+        if (!_canInteract || _playerTransform == null)
+        {
+            mpb.SetVector(_interactionPosId, DisabledInteractionPos);
+            mpb.SetFloat(_interactionRadiusId, Mathf.Max(0.01f, _interactionRadius));
+        }
     }
 
     public void SetReferenceCamera(Camera targetCamera)
@@ -2311,12 +2325,18 @@ public class GrassGenerationController : MonoBehaviour
             _indirectRenderer.IndirectMaterial?.SetTexture("_InteractionMap", destinationMap);
             _isFirstMapActive = !_isFirstMapActive;
         }
-        else if (_playerTransform != null)
+
+        if (_playerTransform != null)
         {
             Vector3 playerPosition = _playerTransform.position;
             Vector4 interactionVec = new Vector4(playerPosition.x, playerPosition.y, playerPosition.z, _interactionStrength);
             SetVectorOnActiveMaterials(_interactionPosId, interactionVec);
-            SetFloatOnActiveMaterials(_interactionRadiusId, _interactionRadius);
+            SetFloatOnActiveMaterials(_interactionRadiusId, Mathf.Max(0.01f, _interactionRadius));
+        }
+        else
+        {
+            SetVectorOnActiveMaterials(_interactionPosId, DisabledInteractionPos);
+            SetFloatOnActiveMaterials(_interactionRadiusId, Mathf.Max(0.01f, _interactionRadius));
         }
     }
 

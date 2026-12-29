@@ -387,4 +387,118 @@ public class GrassPlayModeTests
             DestroyTerrainBundle(terrainGo, td, layers, texs);
         }
     }
+
+    [UnityTest]
+    public IEnumerator Sprint02_PlayMode_InteractionWithFadeMaterialAssigned_UpdatesInteractionPosAndDisablesSafely()
+    {
+        CreateSlopedDisplacedTerrain(Vector3.zero, new Vector3(64f, 8f, 64f), out var terrainGo, out _, out var td, out var layers, out var texs);
+        GameObject camGo = new GameObject("Sprint02InteractCam");
+        Camera cam = camGo.AddComponent<Camera>();
+        cam.tag = "MainCamera";
+        GameObject playerGo = new GameObject("Sprint02Player");
+        playerGo.transform.position = new Vector3(15f, 2f, 20f);
+        Material fadeMat = new Material(Shader.Find("Universal Render Pipeline/Unlit"));
+
+        try
+        {
+            GrassGenerationController ctrl = terrainGo.AddComponent<GrassGenerationController>();
+            ctrl.InjectDefaultTestData();
+            ctrl.SetReferenceCamera(cam);
+
+            var interactField = typeof(GrassGenerationController).GetField("_canInteract", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+            var playerField = typeof(GrassGenerationController).GetField("_playerTransform", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+            var fadeMatField = typeof(GrassGenerationController).GetField("_interactionFadeMaterial", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+            var strengthField = typeof(GrassGenerationController).GetField("_interactionStrength", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+
+            fadeMatField.SetValue(ctrl, fadeMat);
+            playerField.SetValue(ctrl, playerGo.transform);
+            strengthField.SetValue(ctrl, 1.25f);
+            interactField.SetValue(ctrl, true);
+
+            yield return null;
+            yield return null;
+
+            int posId = Shader.PropertyToID("_InteractionPos");
+            int radId = Shader.PropertyToID("_InteractionRadius");
+            Vector4 activePos = ctrl.ActiveTerrainPropertyBlock.GetVector(posId);
+            Assert.AreEqual(15f, activePos.x, 1e-3f, "Mesmo com _interactionFadeMaterial atribuído, _InteractionPos.x deve refletir o jogador.");
+            Assert.AreEqual(20f, activePos.z, 1e-3f, "Mesmo com _interactionFadeMaterial atribuído, _InteractionPos.z deve refletir o jogador.");
+            Assert.AreEqual(1.25f, activePos.w, 1e-3f, "_InteractionPos.w deve receber _interactionStrength.");
+            Assert.Greater(ctrl.ActiveTerrainPropertyBlock.GetFloat(radId), 0f);
+
+            // Desliga interação -> _InteractionPos deve ir para longe (y <= -1e5) com w=0 para não anular o vento perto de (0,0,0)
+            interactField.SetValue(ctrl, false);
+            yield return null;
+
+            Vector4 disabledPos = ctrl.ActiveTerrainPropertyBlock.GetVector(posId);
+            Assert.LessOrEqual(disabledPos.y, -1e5f, "Com interação desabilitada, _InteractionPos deve ficar fora do alcance para não zerar o vento em (0,0,0).");
+            Assert.AreEqual(0f, disabledPos.w, 1e-4f);
+        }
+        finally
+        {
+            Object.Destroy(fadeMat);
+            Object.Destroy(playerGo);
+            Object.Destroy(camGo);
+            DestroyTerrainBundle(terrainGo, td, layers, texs);
+        }
+    }
+
+    [UnityTest]
+    public IEnumerator Sprint02_PlayMode_WindInteractionAndFadeTransition_ExecutesAcrossDistancesWithoutErrors()
+    {
+        CreateSlopedDisplacedTerrain(Vector3.zero, new Vector3(128f, 8f, 128f), out var terrainGo, out _, out var td, out var layers, out var texs);
+        GameObject camGo = new GameObject("Sprint02TransitionCam");
+        Camera cam = camGo.AddComponent<Camera>();
+        cam.tag = "MainCamera";
+        cam.farClipPlane = 400f;
+        GameObject playerGo = new GameObject("Sprint02TransitionPlayer");
+        playerGo.transform.position = new Vector3(32f, 2f, 32f);
+
+        try
+        {
+            GrassGenerationController ctrl = terrainGo.AddComponent<GrassGenerationController>();
+            ctrl.InjectDefaultTestData();
+            ctrl.ApplyLushFieldPreset(205f, enableExtendedFill11: false, nearDensityMultiplier: 1.5f, budgetMiB: 128f);
+            ctrl.SetReferenceCamera(cam);
+
+            var interactField = typeof(GrassGenerationController).GetField("_canInteract", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+            var playerField = typeof(GrassGenerationController).GetField("_playerTransform", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+            var windField = typeof(GrassGenerationController).GetField("_isWindEnabled", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+            var metricField = typeof(GrassGenerationController).GetField("_distanceMetric", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+
+            windField.SetValue(ctrl, true);
+            interactField.SetValue(ctrl, true);
+            playerField.SetValue(ctrl, playerGo.transform);
+
+            ctrl.GenerateGrass();
+
+            // Percorre perto (20 m), meio do fade (180 m), além do fim (210 m) e câmera elevada (Y=100 m) em 3D e HorizontalXZ
+            Vector3[] poses =
+            {
+                new Vector3(32f, 3f, 12f),
+                new Vector3(32f, 3f, -148f),
+                new Vector3(32f, 3f, -178f),
+                new Vector3(32f, 100f, 20f)
+            };
+
+            for (int i = 0; i < poses.Length; i++)
+            {
+                camGo.transform.position = poses[i];
+                camGo.transform.LookAt(new Vector3(32f, 2f, 32f));
+                metricField.SetValue(ctrl, i == poses.Length - 1 ? GrassDistanceMetric.HorizontalXZ : GrassDistanceMetric.Distance3D);
+                ctrl.SyncShaderProperties();
+                yield return null;
+                yield return null;
+            }
+
+            Assert.IsTrue(ctrl.IsIndirectActive, "Modo indireto deve permanecer estável durante vento, interação, fade e câmera elevada.");
+            Assert.Greater(ctrl.CullingStats.VisibleChunks, 0, "Com câmera elevada em HorizontalXZ (distXZ=12 m), chunks abaixo devem permanecer visíveis.");
+        }
+        finally
+        {
+            Object.Destroy(playerGo);
+            Object.Destroy(camGo);
+            DestroyTerrainBundle(terrainGo, td, layers, texs);
+        }
+    }
 }

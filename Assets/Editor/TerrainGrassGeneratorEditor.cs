@@ -357,6 +357,18 @@ public class TerrainGrassGeneratorEditor : Editor
             EditorGUILayout.EndHorizontal();
         }
 
+        if (_controller.HasColorMapMismatch)
+        {
+            EditorGUILayout.BeginHorizontal(EditorStyles.helpBox);
+            EditorGUILayout.LabelField("[Aviso] Modo de Terrain Color Map mudou após a última geração (evitando escurecimento duplicado; reconstrua para sincronizar vértices).", EditorStyles.wordWrappedMiniLabel);
+            if (GUILayout.Button("Reconstruir", GUILayout.Width(84)))
+            {
+                _controller.GenerateGrass();
+                SceneView.RepaintAll();
+            }
+            EditorGUILayout.EndHorizontal();
+        }
+
         if (_controller.LastGenerationMetrics.BudgetExceeded || _controller.LastGenerationMetrics.DensityReducedByBudget)
         {
             string reason = _controller.LastGenerationMetrics.DensityReducedByBudget
@@ -1229,7 +1241,7 @@ public class TerrainGrassGeneratorEditor : Editor
 
     private string BuildDiagnosticoSummary()
     {
-        if (_controller.LastGenerationMetrics.BudgetExceeded || _controller.HasLegacyMeshesWithoutUV1) return "Com alertas";
+        if (_controller.LastGenerationMetrics.BudgetExceeded || _controller.HasLegacyMeshesWithoutUV1 || _controller.HasColorMapMismatch) return "Com alertas";
         return "Sem alertas";
     }
 

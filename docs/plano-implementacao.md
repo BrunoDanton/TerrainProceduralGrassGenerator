@@ -30,9 +30,9 @@ A sequência de calendário permite comparar mudanças isoladas. A sprint 09 dep
 
 ### Sprint 02 · #3 · 18–31 jan
 
-- [ ] Rastrear o material usado em cada cena até o Shader Graph e os passes HLSL. Verificar redução a partir da raiz, mistura de cor e normais por distância, controles do Inspector e diagnóstico de malhas antigas sem UV1.
-- [ ] Cobrir fases 5–8 com fade ligado e desligado, vento e interação. Registrar a passagem pelas distâncias de início e fim do fade, inclusive com câmera elevada.
-- **Aceite** — sem saltos visíveis, raízes soltas ou escurecimento duplicado. Anexar capturas comparáveis e registros do Profiler. Documentar a fase 8 manualmente se faltar teste automatizado.
+- [x] Rastrear o material usado em cada cena até o Shader Graph e os passes HLSL. Verificar redução a partir da raiz, mistura de cor e normais por distância, controles do Inspector e diagnóstico de malhas antigas sem UV1.
+- [x] Cobrir fases 5–8 com fade ligado e desligado, vento e interação. Registrar a passagem pelas distâncias de início e fim do fade, inclusive com câmera elevada.
+- **Aceite** — concluído em [docs/validacao/sprint-02/README.md](validacao/sprint-02/README.md): **58/58 Edit Mode** e **7/7 Play Mode** aprovados (incluindo verificação real na GPU de fade pela raiz, câmera elevada `3D` vs `HorizontalXZ`, anti-escurecimento duplicado e convergência de normais com `0,25%` de erro), correções de interação/vento no `GrassGenerationController` e `GrassTerrainBlendBridge.hlsl`, alertas de diagnóstico no Inspector, capturas comparáveis ([phase5-fade-off-vs-on.png](validacao/sprint-02/phase5-fade-off-vs-on.png), [phase5-elevated-camera-3d-vs-xz.png](validacao/sprint-02/phase5-elevated-camera-3d-vs-xz.png), [phase6-color-and-normal-blend.png](validacao/sprint-02/phase6-color-and-normal-blend.png), [phase7-wind-and-interaction.png](validacao/sprint-02/phase7-wind-and-interaction.png)) e medições em [phase8-profiler-metrics.md](validacao/sprint-02/phase8-profiler-metrics.md).
 
 ## Módulo 2 · Distribuição procedural
 
