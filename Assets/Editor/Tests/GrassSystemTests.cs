@@ -4657,6 +4657,205 @@ public class GrassSystemTests
         }
     }
 
+    [Test]
+    public void Sprint04_DensityMapRegionalRefresh_SingleChannelReusedBufferZeroAlloc()
+    {
+        CreateTestTerrain(Vector3.zero, new Vector3(64f, 8f, 64f), out var terrainGo, out var terrain, out var td, out var l0, out var l1);
+        const int res = 512;
+        Texture2D maskTex = new Texture2D(res, res, TextureFormat.RGBA32, false, true);
+        Color32[] initPx = new Color32[res * res];
+        for (int i = 0; i < initPx.Length; i++) initPx[i] = new Color32(255, 255, 255, 255);
+        maskTex.SetPixels32(initPx);
+        maskTex.Apply(false, false);
+
+        try
+        {
+            TerrainDataProcessor proc = new TerrainDataProcessor();
+            Assert.IsTrue(proc.TryInitialize(terrain));
+            List<GrassLayerConfig> layers = new List<GrassLayerConfig> { new GrassLayerConfig(0, true), new GrassLayerConfig(1, true) };
+            List<BladeSegment> segs = new List<BladeSegment> { new BladeSegment(0.03f, 0.5f) };
+            List<BladeType> species = new List<BladeType> { new BladeType("SingleCh", new Vector2(0.06f, 0.7f), 5f, segs) };
+
+            GrassDistributionSettings settings = new GrassDistributionSettings
+            {
+                ChunkSize = 32,
+                GrassDensity = 1,
+                TargetBladesPerSquareMeter = 6f,
+                DistributionMode = GrassDistributionMode.Clumps,
+                DistributionVersion = GrassDistributionVersion.ProgressiveV2,
+                NoiseSpaceMode = GrassNoiseSpaceMode.WorldMeters,
+                DensityMap = maskTex,
+                MinTextureWeight = 0.1f,
+                MinimumAcceptableNoise = 0f,
+                Seed = 1337
+            };
+
+            GrassDistributionSampler sampler = new GrassDistributionSampler(proc, layers, species, settings);
+
+            // Cache deve usar canal único (1 byte/texel = 4x menor que RGBA32)
+            Assert.AreEqual(res * res, sampler.DensityMapCacheBytes, "Cache de densidade deve armazenar 1 byte por texel (canal único R).");
+
+            // Edita um patch localizado [128..160) × [128..160) para 0 (equivalente a ~16..20 m em terreno 64 m)
+            for (int y = 128; y < 160; y++)
+                for (int x = 128; x < 160; x++)
+                    maskTex.SetPixel(x, y, Color.black);
+            maskTex.Apply(false, false);
+
+            Bounds smallRegion = new Bounds(new Vector3(18f, 0f, 18f), new Vector3(4.5f, 4f, 4.5f));
+
+            // Aquecimento + medição de alocação em 20 atualizações regionais consecutivas
+            int updatedTexels = sampler.RefreshDensityMapRegion(smallRegion);
+            Assert.Greater(updatedTexels, 0);
+            Assert.Less(updatedTexels, (res * res) / 16, "Atualização regional deve tocar apenas a sub-região alterada, não a textura inteira.");
+
+            long memBefore = System.GC.GetTotalMemory(false);
+            for (int iter = 0; iter < 20; iter++)
+            {
+                sampler.RefreshDensityMapRegion(smallRegion);
+            }
+            long memAfter = System.GC.GetTotalMemory(false);
+            long allocDelta = memAfter - memBefore;
+
+            Assert.Less(allocDelta, 8192L, $"20 atualizações regionais em 512×512 devem reutilizar buffer sem alocar cópias da textura (delta={allocDelta} B).");
+            Assert.AreEqual(0f, sampler.SampleDensityMaskNormalized(18f / 64f, 18f / 64f), 1e-4f, "Centro do patch zerado deve ler 0,0.");
+            Assert.AreEqual(1f, sampler.SampleDensityMaskNormalized(48f / 64f, 48f / 64f), 1e-4f, "Fora do patch editado deve permanecer 1,0.");
+        }
+        finally
+        {
+            Object.DestroyImmediate(maskTex);
+            CleanupTestTerrain(terrainGo, td, l0, l1);
+        }
+    }
+
+    [Test]
+    public void Sprint04_AdjacentIndependentTerrainsAndNegativeCoords_NoPatternRepetitionAndExactContinuity()
+    {
+        // Cria 3 terrenos independentes (Negativo [-64..0], A [0..64], B [64..128]) + 1 terreno unificado [0..128]
+        CreateTestTerrain(new Vector3(-64f, 0f, -64f), new Vector3(64f, 8f, 64f), out var goNeg, out var tNeg, out var tdNeg, out var l0Neg, out var l1Neg);
+        CreateTestTerrain(new Vector3(0f, 0f, 0f), new Vector3(64f, 8f, 64f), out var goA, out var tA, out var tdA, out var l0A, out var l1A);
+        CreateTestTerrain(new Vector3(64f, 0f, 0f), new Vector3(64f, 8f, 64f), out var goB, out var tB, out var tdB, out var l0B, out var l1B);
+        CreateTestTerrain(new Vector3(0f, 0f, 0f), new Vector3(128f, 8f, 64f), out var goUni, out var tUni, out var tdUni, out var l0Uni, out var l1Uni);
+
+        // Permite ambas as camadas em todos os terrenos para isolar continuidade pura de distribuição/espécies/orientação
+        try
+        {
+            TerrainDataProcessor pNeg = new TerrainDataProcessor();
+            TerrainDataProcessor pA = new TerrainDataProcessor();
+            TerrainDataProcessor pB = new TerrainDataProcessor();
+            TerrainDataProcessor pUni = new TerrainDataProcessor();
+            Assert.IsTrue(pNeg.TryInitialize(tNeg));
+            Assert.IsTrue(pA.TryInitialize(tA));
+            Assert.IsTrue(pB.TryInitialize(tB));
+            Assert.IsTrue(pUni.TryInitialize(tUni));
+
+            List<GrassLayerConfig> layers = new List<GrassLayerConfig> { new GrassLayerConfig(0, true), new GrassLayerConfig(1, true) };
+            List<BladeSegment> segs = new List<BladeSegment> { new BladeSegment(0.03f, 0.5f) };
+
+            BladeType sp0 = new BladeType("SpAdj0", new Vector2(0.06f, 0.6f), 5f, segs);
+            sp0.ClumpSettings.DominantDirectionDegrees = 45f;
+            sp0.ClumpSettings.AngularDispersion = 0.30f;
+
+            BladeType sp1 = new BladeType("SpAdj1", new Vector2(0.05f, 0.85f), 5f, segs);
+            sp1.ClumpSettings.DominantDirectionDegrees = 135f;
+            sp1.ClumpSettings.AngularDispersion = 0.30f;
+            List<BladeType> species = new List<BladeType> { sp0, sp1 };
+
+            GrassDistributionSettings settings = new GrassDistributionSettings
+            {
+                ChunkSize = 32,
+                GrassDensity = 2,
+                TargetBladesPerSquareMeter = 8f,
+                DistributionMode = GrassDistributionMode.Clumps,
+                DistributionVersion = GrassDistributionVersion.ProgressiveV2,
+                LeafDispersion = 0.25f,
+                MinTextureWeight = 0.1f,
+                NoiseSpaceMode = GrassNoiseSpaceMode.WorldMeters,
+                PerlinWorldScaleMeters = 20f,
+                ClumpingWorldScaleMeters = 10f,
+                MinimumAcceptableNoise = 0.15f,
+                TerrainNormalBlend = 0.7f,
+                MinScaleMultiplier = 0.85f,
+                MaxScaleMultiplier = 1.15f,
+                HasTerrainColorMap = true,
+                Seed = 2027
+            };
+
+            List<GrassBladeSample> batchNeg = new List<GrassBladeSample>();
+            List<GrassBladeSample> batchA = new List<GrassBladeSample>();
+            List<GrassBladeSample> batchB = new List<GrassBladeSample>();
+            List<GrassBladeSample> batchUni = new List<GrassBladeSample>();
+
+            new GrassDistributionSampler(pNeg, layers, species, settings).SampleCellRangeProgressive(0, 64, 0, 64, 0f, 1f, batchNeg, out _, out _);
+            new GrassDistributionSampler(pA, layers, species, settings).SampleCellRangeProgressive(0, 64, 0, 64, 0f, 1f, batchA, out _, out _);
+            new GrassDistributionSampler(pB, layers, species, settings).SampleCellRangeProgressive(0, 64, 0, 64, 0f, 1f, batchB, out _, out _);
+            new GrassDistributionSampler(pUni, layers, species, settings).SampleCellRangeProgressive(0, 128, 0, 64, 0f, 1f, batchUni, out _, out _);
+
+            Assert.Greater(batchNeg.Count, 200, "Terreno em coordenadas negativas [-64..0] deve gerar vegetação normalmente.");
+            Assert.Greater(batchA.Count, 200);
+            Assert.Greater(batchB.Count, 200);
+
+            // 1. Sem repetição de padrões aleatórios entre Terrain A [0..64] e Terrain B [64..128]
+            int identicalRelative = 0;
+            int compareLen = Mathf.Min(batchA.Count, batchB.Count);
+            for (int i = 0; i < compareLen; i++)
+            {
+                Vector3 relA = batchA[i].RootWorldPosition;
+                Vector3 relB = batchB[i].RootWorldPosition - new Vector3(64f, 0f, 0f);
+                if (Vector3.SqrMagnitude(relA - relB) < 1e-4f && Mathf.Abs(batchA[i].YawRadians - batchB[i].YawRadians) < 1e-3f)
+                    identicalRelative++;
+            }
+            Assert.AreEqual(0, identicalRelative, "Terrenos adjacentes com a mesma seed em WorldMeters não podem repetir o padrão aleatório.");
+
+            // 2. Continuidade exata através da fronteira X=64 m: (Terrain A ∪ Terrain B) == Terreno Unificado [0..128]
+            List<GrassBladeSample> mergedAB = new List<GrassBladeSample>(batchA.Count + batchB.Count);
+            mergedAB.AddRange(batchA);
+            mergedAB.AddRange(batchB);
+
+            // Ordena por posição mundial + tentativa para comparação independente do índice local do terreno
+            int CompareByWorldPos(GrassBladeSample x, GrassBladeSample y)
+            {
+                int c = x.RootWorldPosition.x.CompareTo(y.RootWorldPosition.x);
+                if (c != 0) return c;
+                c = x.RootWorldPosition.z.CompareTo(y.RootWorldPosition.z);
+                if (c != 0) return c;
+                return x.SourceAttemptIndex.CompareTo(y.SourceAttemptIndex);
+            }
+
+            // Filtra a faixa ao redor da costura X ∈ [48..80], Z ∈ [4..60] (longe das bordas externas)
+            List<GrassBladeSample> seamMerged = mergedAB.FindAll(s => s.RootWorldPosition.x >= 48f && s.RootWorldPosition.x <= 80f && s.RootWorldPosition.z >= 4f && s.RootWorldPosition.z <= 60f);
+            List<GrassBladeSample> seamUni = batchUni.FindAll(s => s.RootWorldPosition.x >= 48f && s.RootWorldPosition.x <= 80f && s.RootWorldPosition.z >= 4f && s.RootWorldPosition.z <= 60f);
+            seamMerged.Sort(CompareByWorldPos);
+            seamUni.Sort(CompareByWorldPos);
+
+            Assert.Greater(seamMerged.Count, 100);
+            Assert.AreEqual(seamUni.Count, seamMerged.Count, "A soma de dois terrenos independentes na fronteira X=64 m deve bater exatamente com o terreno unificado.");
+            for (int i = 0; i < seamMerged.Count; i++)
+            {
+                Assert.AreEqual(seamUni[i].BladeTypeIndex, seamMerged[i].BladeTypeIndex, "Espécie na fronteira entre terrenos adjacentes deve ser idêntica ao terreno unificado.");
+                Assert.AreEqual(seamUni[i].RootWorldPosition.x, seamMerged[i].RootWorldPosition.x, 1e-3f);
+                Assert.AreEqual(seamUni[i].RootWorldPosition.z, seamMerged[i].RootWorldPosition.z, 1e-3f);
+                Assert.AreEqual(seamUni[i].YawRadians, seamMerged[i].YawRadians, 1e-4f, "Orientação do tufo na fronteira deve ser idêntica.");
+                Assert.AreEqual(seamUni[i].Scale, seamMerged[i].Scale, 1e-4f);
+            }
+
+            // 3. Terreno em coordenadas negativas: todas as raízes dentro de [-65..1] e sem simetria espelhada
+            for (int i = 0; i < batchNeg.Count; i++)
+            {
+                Assert.LessOrEqual(batchNeg[i].RootWorldPosition.x, 0.5f);
+                Assert.GreaterOrEqual(batchNeg[i].RootWorldPosition.x, -64.5f);
+                Assert.LessOrEqual(batchNeg[i].RootWorldPosition.z, 0.5f);
+                Assert.GreaterOrEqual(batchNeg[i].RootWorldPosition.z, -64.5f);
+            }
+        }
+        finally
+        {
+            CleanupTestTerrain(goNeg, tdNeg, l0Neg, l1Neg);
+            CleanupTestTerrain(goA, tdA, l0A, l1A);
+            CleanupTestTerrain(goB, tdB, l0B, l1B);
+            CleanupTestTerrain(goUni, tdUni, l0Uni, l1Uni);
+        }
+    }
+
     private static int CountLitPixels(Texture2D tex, int xMin, int xMax, int yMin, int yMax, out int minX, out int maxX, out int minY, out int maxY)
     {
         int count = 0;

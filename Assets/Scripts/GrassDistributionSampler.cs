@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using Unity.Collections;
 using UnityEngine;
 
 /// <summary>
@@ -100,14 +101,17 @@ public class GrassDistributionSampler
     private readonly bool _hasAnyHabitatRules;
     private readonly float[] _habitatWeightsScratch;
     private readonly float[] _alphamapWeightsScratch;
-    private Color32[] _densityMapPixels;
+    private byte[] _densityMapR;
     private int _densityMapWidth;
     private int _densityMapHeight;
+    private int _lastDensityRegionUpdatedTexels;
 
     public TerrainDataProcessor TerrainProcessor => _terrainProcessor;
     public GrassDistributionSettings Settings => _settings;
     public float WeightedAverageBladesPerClump => _weightedAverageBladesPerClump;
     public bool HasAnyHabitatRules => _hasAnyHabitatRules;
+    public int DensityMapCacheBytes => _densityMapR != null ? _densityMapR.Length : 0;
+    public int LastDensityRegionUpdatedTexels => _lastDensityRegionUpdatedTexels;
     public long TotalCandidatesEvaluated { get; private set; }
     public float BaseClumpsPerSquareMeter => _settings.DistributionMode == GrassDistributionMode.Clumps
         ? Mathf.Max(0f, _settings.TargetBladesPerSquareMeter) / _weightedAverageBladesPerClump
@@ -162,32 +166,127 @@ public class GrassDistributionSampler
     }
 
     /// <summary>
-    /// Atualiza o cache CPU da textura opcional de mapa de densidade (valor neutro 1 quando ausente).
-    /// Deve ser chamado após edição em runtime da textura antes de regenerar a região afetada.
+    /// Atualiza integralmente o cache CPU de canal único (byte[], 1 byte/texel, reutilizável e compatível com NativeArray)
+    /// da textura opcional de mapa de densidade (valor neutro 1 quando ausente).
     /// </summary>
     public void RefreshDensityMapCache()
     {
         Texture2D tex = _settings.DensityMap;
         if (tex == null)
         {
-            _densityMapPixels = null;
+            _densityMapR = null;
             _densityMapWidth = 0;
             _densityMapHeight = 0;
+            _lastDensityRegionUpdatedTexels = 0;
             return;
         }
 
         if (!tex.isReadable)
         {
             UnityEngine.Debug.LogWarning($"GrassDistributionSampler: Mapa de densidade '{tex.name}' não está marcado como Read/Write Enabled. Usando valor neutro 1,0.");
-            _densityMapPixels = null;
+            _densityMapR = null;
             _densityMapWidth = 0;
             _densityMapHeight = 0;
+            _lastDensityRegionUpdatedTexels = 0;
             return;
         }
 
-        _densityMapPixels = tex.GetPixels32();
-        _densityMapWidth = tex.width;
-        _densityMapHeight = tex.height;
+        int w = tex.width;
+        int h = tex.height;
+        int total = w * h;
+        if (_densityMapR == null || _densityMapR.Length != total)
+        {
+            _densityMapR = new byte[total];
+        }
+
+        _densityMapWidth = w;
+        _densityMapHeight = h;
+        CopyDensityMapRectZeroAlloc(tex, 0, w - 1, 0, h - 1);
+        _lastDensityRegionUpdatedTexels = total;
+    }
+
+    /// <summary>
+    /// Atualiza exclusivamente os texels afetados por worldBounds no cache de canal único (_densityMapR),
+    /// reutilizando o buffer existente com zero alocação de GC via GetRawTextureData (RGBA32 / R8 / Alpha8 / RGB24).
+    /// </summary>
+    public int RefreshDensityMapRegion(Bounds worldBounds)
+    {
+        Texture2D tex = _settings.DensityMap;
+        if (tex == null || !tex.isReadable || _terrainProcessor == null)
+        {
+            _lastDensityRegionUpdatedTexels = 0;
+            return 0;
+        }
+
+        int w = tex.width;
+        int h = tex.height;
+        if (_densityMapR == null || _densityMapWidth != w || _densityMapHeight != h)
+        {
+            RefreshDensityMapCache();
+            return _lastDensityRegionUpdatedTexels;
+        }
+
+        Vector2 minUV = _terrainProcessor.WorldToNormalized(worldBounds.min);
+        Vector2 maxUV = _terrainProcessor.WorldToNormalized(worldBounds.max);
+
+        int x0 = Mathf.Clamp(Mathf.FloorToInt(Mathf.Min(minUV.x, maxUV.x) * (w - 1)) - 1, 0, w - 1);
+        int x1 = Mathf.Clamp(Mathf.CeilToInt(Mathf.Max(minUV.x, maxUV.x) * (w - 1)) + 1, x0, w - 1);
+        int z0 = Mathf.Clamp(Mathf.FloorToInt(Mathf.Min(minUV.y, maxUV.y) * (h - 1)) - 1, 0, h - 1);
+        int z1 = Mathf.Clamp(Mathf.CeilToInt(Mathf.Max(minUV.y, maxUV.y) * (h - 1)) + 1, z0, h - 1);
+
+        CopyDensityMapRectZeroAlloc(tex, x0, x1, z0, z1);
+        _lastDensityRegionUpdatedTexels = (x1 - x0 + 1) * (z1 - z0 + 1);
+        return _lastDensityRegionUpdatedTexels;
+    }
+
+    private void CopyDensityMapRectZeroAlloc(Texture2D tex, int x0, int x1, int z0, int z1)
+    {
+        int w = _densityMapWidth;
+        TextureFormat fmt = tex.format;
+
+        if (fmt == TextureFormat.RGBA32)
+        {
+            NativeArray<Color32> raw = tex.GetRawTextureData<Color32>();
+            for (int z = z0; z <= z1; z++)
+            {
+                int row = z * w;
+                for (int x = x0; x <= x1; x++)
+                    _densityMapR[row + x] = raw[row + x].r;
+            }
+            return;
+        }
+
+        if (fmt == TextureFormat.R8 || fmt == TextureFormat.Alpha8)
+        {
+            NativeArray<byte> raw = tex.GetRawTextureData<byte>();
+            for (int z = z0; z <= z1; z++)
+            {
+                int row = z * w;
+                for (int x = x0; x <= x1; x++)
+                    _densityMapR[row + x] = raw[row + x];
+            }
+            return;
+        }
+
+        if (fmt == TextureFormat.RGB24)
+        {
+            NativeArray<byte> raw = tex.GetRawTextureData<byte>();
+            for (int z = z0; z <= z1; z++)
+            {
+                int row = z * w;
+                for (int x = x0; x <= x1; x++)
+                    _densityMapR[row + x] = raw[(row + x) * 3];
+            }
+            return;
+        }
+
+        // Fallback seguro para formatos comprimidos ou ARGB32/BGRA32 sem copiar a textura inteira
+        for (int z = z0; z <= z1; z++)
+        {
+            int row = z * w;
+            for (int x = x0; x <= x1; x++)
+                _densityMapR[row + x] = (byte)Mathf.RoundToInt(Mathf.Clamp01(tex.GetPixel(x, z).r) * 255f);
+        }
     }
 
     /// <summary>
@@ -196,7 +295,7 @@ public class GrassDistributionSampler
     /// </summary>
     public float SampleDensityMaskNormalized(float normalizedX, float normalizedZ)
     {
-        if (_densityMapPixels == null || _densityMapWidth <= 0 || _densityMapHeight <= 0)
+        if (_densityMapR == null || _densityMapWidth <= 0 || _densityMapHeight <= 0)
             return 1f;
 
         float fx = Mathf.Clamp01(normalizedX) * (_densityMapWidth - 1);
@@ -210,10 +309,10 @@ public class GrassDistributionSampler
         float tx = fx - x0;
         float tz = fz - z0;
 
-        float c00 = _densityMapPixels[z0 * _densityMapWidth + x0].r * (1f / 255f);
-        float c10 = _densityMapPixels[z0 * _densityMapWidth + x1].r * (1f / 255f);
-        float c01 = _densityMapPixels[z1 * _densityMapWidth + x0].r * (1f / 255f);
-        float c11 = _densityMapPixels[z1 * _densityMapWidth + x1].r * (1f / 255f);
+        float c00 = _densityMapR[z0 * _densityMapWidth + x0] * (1f / 255f);
+        float c10 = _densityMapR[z0 * _densityMapWidth + x1] * (1f / 255f);
+        float c01 = _densityMapR[z1 * _densityMapWidth + x0] * (1f / 255f);
+        float c11 = _densityMapR[z1 * _densityMapWidth + x1] * (1f / 255f);
 
         return Mathf.Lerp(Mathf.Lerp(c00, c10, tx), Mathf.Lerp(c01, c11, tx), tz);
     }
@@ -438,7 +537,10 @@ public class GrassDistributionSampler
         Vector3 terrainSize = _terrainProcessor.TerrainSize;
         float invWidth = 1f / terrainWidth;
         float invHeight = 1f / terrainHeight;
-        float cellAreaM2 = (terrainSize.x * invWidth) * (terrainSize.z * invHeight);
+        float cellStepX = Mathf.Max(0.0001f, terrainSize.x * invWidth);
+        float cellStepZ = Mathf.Max(0.0001f, terrainSize.z * invHeight);
+        float cellAreaM2 = cellStepX * cellStepZ;
+        bool useWorldCellCoords = _settings.NoiseSpaceMode == GrassNoiseSpaceMode.WorldMeters;
 
         bool isClumpMode = _settings.DistributionMode == GrassDistributionMode.Clumps;
         float baseClumpsPerCell = isClumpMode
@@ -456,12 +558,13 @@ public class GrassDistributionSampler
 
         for (int x = xStart; x < xEnd; x++)
         {
-            float normalizedX = x * invWidth;
+            float normalizedX = (useWorldCellCoords ? (x + 0.5f) : x) * invWidth;
             float baseWorldX = terrainPos.x + normalizedX * terrainSize.x;
+            int hashCellX = useWorldCellCoords ? Mathf.FloorToInt(baseWorldX / cellStepX) : x;
 
             for (int z = zStart; z < zEnd; z++)
             {
-                float normalizedZ = z * invHeight;
+                float normalizedZ = (useWorldCellCoords ? (z + 0.5f) : z) * invHeight;
                 float baseWorldZ = terrainPos.z + normalizedZ * terrainSize.z;
 
                 if (!PassesNoiseFilter(normalizedX, normalizedZ, baseWorldX, baseWorldZ))
@@ -474,10 +577,11 @@ public class GrassDistributionSampler
                 if (densityMask <= 0.0001f)
                     continue;
 
+                int hashCellZ = useWorldCellCoords ? Mathf.FloorToInt(baseWorldZ / cellStepZ) : z;
                 float effectiveBaseRate = baseClumpsPerCell * densityMask;
 
                 // Um único u determinístico em [0, 1) por célula garante conjuntos estritamente aninhados entre multiplicadores
-                float u = DeterministicHash01(_seedUInt, x, z, 0, AttrClumpFraction);
+                float u = DeterministicHash01(_seedUInt, hashCellX, hashCellZ, 0, AttrClumpFraction);
                 int startIdx = clampedMin <= 0f ? 0 : Mathf.Max(0, Mathf.FloorToInt(effectiveBaseRate * clampedMin + u));
                 int endIdx = Mathf.Max(startIdx, Mathf.FloorToInt(effectiveBaseRate * clampedMax + u));
                 if (endIdx <= startIdx)
@@ -488,8 +592,8 @@ public class GrassDistributionSampler
                     candidatesEvaluated++;
                     TotalCandidatesEvaluated++;
 
-                    float offsetX = (DeterministicHash01(_seedUInt, x, z, candidateIdx, AttrOffsetX) * 2f - 1f) * dispersion;
-                    float offsetZ = (DeterministicHash01(_seedUInt, x, z, candidateIdx, AttrOffsetZ) * 2f - 1f) * dispersion;
+                    float offsetX = (DeterministicHash01(_seedUInt, hashCellX, hashCellZ, candidateIdx, AttrOffsetX) * 2f - 1f) * dispersion;
+                    float offsetZ = (DeterministicHash01(_seedUInt, hashCellX, hashCellZ, candidateIdx, AttrOffsetZ) * 2f - 1f) * dispersion;
 
                     Vector3 rootWorldPos = new Vector3(baseWorldX + offsetX, 0f, baseWorldZ + offsetZ);
 
@@ -503,13 +607,13 @@ public class GrassDistributionSampler
                     if (_hasAnyHabitatRules)
                     {
                         Vector2 rootUv = _terrainProcessor.WorldToNormalized(rootWorldPos);
-                        bladeTypeIndex = SelectSpeciesIndexForHabitat(x, z, candidateIdx, rootUv.x, rootUv.y, rootWorldPos.y, terrainNormal);
+                        bladeTypeIndex = SelectSpeciesIndexForHabitat(hashCellX, hashCellZ, candidateIdx, rootUv.x, rootUv.y, rootWorldPos.y, terrainNormal);
                         if (bladeTypeIndex < 0)
                             continue;
                     }
                     else
                     {
-                        bladeTypeIndex = SelectSpeciesIndexWeighted(x, z, candidateIdx);
+                        bladeTypeIndex = SelectSpeciesIndexWeighted(hashCellX, hashCellZ, candidateIdx);
                     }
 
                     BladeType species = _bladeTypes[bladeTypeIndex];
@@ -519,12 +623,12 @@ public class GrassDistributionSampler
                         float plantChance = _bladeTypes.Count > 1
                             ? Mathf.Clamp01(species.DensityMultiplier / 5f)
                             : defaultPlantChance;
-                        float plantRoll = DeterministicHash01(_seedUInt, x, z, candidateIdx, AttrPlantRoll);
+                        float plantRoll = DeterministicHash01(_seedUInt, hashCellX, hashCellZ, candidateIdx, AttrPlantRoll);
                         if (plantRoll > plantChance)
                             continue;
                     }
 
-                    float yawRadians = ComputeDeterministicYawRadians(x, z, candidateIdx, species, isClumpMode);
+                    float yawRadians = ComputeDeterministicYawRadians(hashCellX, hashCellZ, candidateIdx, species, isClumpMode);
 
                     Quaternion finalRotation = Quaternion.identity;
                     if (computeFullRotation)
@@ -535,10 +639,10 @@ public class GrassDistributionSampler
                         finalRotation = blendedRotation * yawRotation;
                     }
 
-                    float scaleRoll = DeterministicHash01(_seedUInt, x, z, candidateIdx, AttrScale);
+                    float scaleRoll = DeterministicHash01(_seedUInt, hashCellX, hashCellZ, candidateIdx, AttrScale);
                     float scale = Mathf.Lerp(minScale, maxScale, scaleRoll);
-                    float stableRandom = DeterministicHash01(_seedUInt, x, z, candidateIdx, AttrBladeRandom);
-                    float lodPriority = DeterministicHash01(_seedUInt, x, z, candidateIdx, AttrLodPriority);
+                    float stableRandom = DeterministicHash01(_seedUInt, hashCellX, hashCellZ, candidateIdx, AttrBladeRandom);
+                    float lodPriority = DeterministicHash01(_seedUInt, hashCellX, hashCellZ, candidateIdx, AttrLodPriority);
 
                     float effectiveRadius = 0f;
                     int clumpBlades = 1;
@@ -635,7 +739,10 @@ public class GrassDistributionSampler
         Vector3 terrainSize = _terrainProcessor.TerrainSize;
         float invWidth = 1f / terrainWidth;
         float invHeight = 1f / terrainHeight;
-        float cellAreaM2 = (terrainSize.x * invWidth) * (terrainSize.z * invHeight);
+        float cellStepX = Mathf.Max(0.0001f, terrainSize.x * invWidth);
+        float cellStepZ = Mathf.Max(0.0001f, terrainSize.z * invHeight);
+        float cellAreaM2 = cellStepX * cellStepZ;
+        bool useWorldCellCoords = _settings.NoiseSpaceMode == GrassNoiseSpaceMode.WorldMeters;
 
         bool isClumpMode = _settings.DistributionMode == GrassDistributionMode.Clumps;
         int legacyDensity = Mathf.Max(1, _settings.GrassDensity);
@@ -654,12 +761,13 @@ public class GrassDistributionSampler
 
         for (int x = xStart; x < xEnd; x++)
         {
-            float normalizedX = x * invWidth;
+            float normalizedX = (useWorldCellCoords ? (x + 0.5f) : x) * invWidth;
             float baseWorldX = terrainPos.x + normalizedX * terrainSize.x;
+            int hashCellX = useWorldCellCoords ? Mathf.FloorToInt(baseWorldX / cellStepX) : x;
 
             for (int z = zStart; z < zEnd; z++)
             {
-                float normalizedZ = z * invHeight;
+                float normalizedZ = (useWorldCellCoords ? (z + 0.5f) : z) * invHeight;
                 float baseWorldZ = terrainPos.z + normalizedZ * terrainSize.z;
 
                 if (!PassesNoiseFilter(normalizedX, normalizedZ, baseWorldX, baseWorldZ))
@@ -672,13 +780,15 @@ public class GrassDistributionSampler
                 if (densityMask <= 0.0001f)
                     continue;
 
+                int hashCellZ = useWorldCellCoords ? Mathf.FloorToInt(baseWorldZ / cellStepZ) : z;
+
                 int attemptsInCell;
                 if (isClumpMode)
                 {
                     float maskedClumps = expectedClumpsPerCell * densityMask;
                     int wholeClumps = Mathf.FloorToInt(maskedClumps);
                     float fracClump = maskedClumps - wholeClumps;
-                    float fracRoll = DeterministicHash01(_seedUInt, x, z, 0, AttrClumpFraction);
+                    float fracRoll = DeterministicHash01(_seedUInt, hashCellX, hashCellZ, 0, AttrClumpFraction);
                     attemptsInCell = wholeClumps + (fracRoll < fracClump ? 1 : 0);
                 }
                 else
@@ -690,7 +800,7 @@ public class GrassDistributionSampler
                     else
                     {
                         float maskedLegacy = legacyDensity * densityMask;
-                        float fracRoll = DeterministicHash01(_seedUInt, x, z, 0, AttrClumpFraction);
+                        float fracRoll = DeterministicHash01(_seedUInt, hashCellX, hashCellZ, 0, AttrClumpFraction);
                         attemptsInCell = Mathf.FloorToInt(maskedLegacy + fracRoll);
                     }
                 }
@@ -699,8 +809,8 @@ public class GrassDistributionSampler
                 {
                     TotalCandidatesEvaluated++;
 
-                    float offsetX = (DeterministicHash01(_seedUInt, x, z, attempt, AttrOffsetX) * 2f - 1f) * dispersion;
-                    float offsetZ = (DeterministicHash01(_seedUInt, x, z, attempt, AttrOffsetZ) * 2f - 1f) * dispersion;
+                    float offsetX = (DeterministicHash01(_seedUInt, hashCellX, hashCellZ, attempt, AttrOffsetX) * 2f - 1f) * dispersion;
+                    float offsetZ = (DeterministicHash01(_seedUInt, hashCellX, hashCellZ, attempt, AttrOffsetZ) * 2f - 1f) * dispersion;
 
                     Vector3 rootWorldPos = new Vector3(baseWorldX + offsetX, 0f, baseWorldZ + offsetZ);
 
@@ -714,13 +824,13 @@ public class GrassDistributionSampler
                     if (_hasAnyHabitatRules)
                     {
                         Vector2 rootUv = _terrainProcessor.WorldToNormalized(rootWorldPos);
-                        bladeTypeIndex = SelectSpeciesIndexForHabitat(x, z, attempt, rootUv.x, rootUv.y, rootWorldPos.y, terrainNormal);
+                        bladeTypeIndex = SelectSpeciesIndexForHabitat(hashCellX, hashCellZ, attempt, rootUv.x, rootUv.y, rootWorldPos.y, terrainNormal);
                         if (bladeTypeIndex < 0)
                             continue;
                     }
                     else
                     {
-                        bladeTypeIndex = SelectSpeciesIndexWeighted(x, z, attempt);
+                        bladeTypeIndex = SelectSpeciesIndexWeighted(hashCellX, hashCellZ, attempt);
                     }
 
                     BladeType species = _bladeTypes[bladeTypeIndex];
@@ -730,7 +840,7 @@ public class GrassDistributionSampler
                         float plantChance = _bladeTypes.Count > 1
                             ? Mathf.Clamp01(species.DensityMultiplier / 5f)
                             : defaultPlantChance;
-                        float plantRoll = DeterministicHash01(_seedUInt, x, z, attempt, AttrPlantRoll);
+                        float plantRoll = DeterministicHash01(_seedUInt, hashCellX, hashCellZ, attempt, AttrPlantRoll);
                         if (plantRoll > plantChance)
                             continue;
                     }
@@ -738,14 +848,14 @@ public class GrassDistributionSampler
                     Quaternion slopeRotation = Quaternion.FromToRotation(Vector3.up, terrainNormal);
                     Quaternion blendedRotation = Quaternion.Slerp(Quaternion.identity, slopeRotation, normalBlend);
 
-                    float yawRadians = ComputeDeterministicYawRadians(x, z, attempt, species, isClumpMode);
+                    float yawRadians = ComputeDeterministicYawRadians(hashCellX, hashCellZ, attempt, species, isClumpMode);
                     Quaternion yawRotation = Quaternion.Euler(0f, yawRadians * Mathf.Rad2Deg, 0f);
                     Quaternion finalRotation = blendedRotation * yawRotation;
 
-                    float scaleRoll = DeterministicHash01(_seedUInt, x, z, attempt, AttrScale);
+                    float scaleRoll = DeterministicHash01(_seedUInt, hashCellX, hashCellZ, attempt, AttrScale);
                     float scale = Mathf.Lerp(minScale, maxScale, scaleRoll);
-                    float stableRandom = DeterministicHash01(_seedUInt, x, z, attempt, AttrBladeRandom);
-                    float lodPriority = DeterministicHash01(_seedUInt, x, z, attempt, AttrLodPriority);
+                    float stableRandom = DeterministicHash01(_seedUInt, hashCellX, hashCellZ, attempt, AttrBladeRandom);
+                    float lodPriority = DeterministicHash01(_seedUInt, hashCellX, hashCellZ, attempt, AttrLodPriority);
 
                     // Restringe raio do tufo em encostas íngremes para manter folhas ancoradas no solo
                     float effectiveRadius = 0f;

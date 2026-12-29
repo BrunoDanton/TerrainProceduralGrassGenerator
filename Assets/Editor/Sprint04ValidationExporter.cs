@@ -275,6 +275,175 @@ public static class Sprint04ValidationExporter
         }
     }
 
+    /// <summary>
+    /// Abre CampoExuberante.unity em modo somente-leitura (sem alterar a cena) e exporta uma comparação
+    /// experimental lado a lado entre NormalizedLegacy (atual da cena) e WorldMeters (Perlin=28 m, Voronoi=12 m)
+    /// em uma região de 128×128 m ao redor da Main Camera.
+    /// </summary>
+    [MenuItem("Tools/Grass Validation/Export WorldMeters Comparison (CampoExuberante)")]
+    public static void ExportCampoExuberanteWorldMetersComparison()
+    {
+        string outDir = Path.GetFullPath(Path.Combine(Application.dataPath, "..", "docs", "validacao", "sprint-04"));
+        Directory.CreateDirectory(outDir);
+
+        UnityEngine.SceneManagement.Scene scene = UnityEditor.SceneManagement.EditorSceneManager.OpenScene(
+            "Assets/Scenes/CampoExuberante.unity",
+            UnityEditor.SceneManagement.OpenSceneMode.Single);
+
+        GrassGenerationController ctrl = Object.FindFirstObjectByType<GrassGenerationController>();
+        Terrain terrain = ctrl != null ? ctrl.TerrainInstance : Object.FindFirstObjectByType<Terrain>();
+        if (ctrl == null || terrain == null || terrain.terrainData == null)
+        {
+            Debug.LogError("[Sprint04ValidationExporter] CampoExuberante sem GrassGenerationController/Terrain válido.");
+            return;
+        }
+
+        TerrainDataProcessor proc = new TerrainDataProcessor();
+        if (!proc.TryInitialize(terrain))
+            return;
+
+        int seed = ctrl.UseFixedSeed ? ctrl.RandomSeed : 1337;
+        GrassDistributionSettings legacySettings = ctrl.BuildDistributionSettings(seed);
+        legacySettings.NoiseSpaceMode = GrassNoiseSpaceMode.NormalizedLegacy;
+
+        GrassDistributionSettings worldSettings = legacySettings;
+        worldSettings.NoiseSpaceMode = GrassNoiseSpaceMode.WorldMeters;
+        worldSettings.PerlinWorldScaleMeters = 28f;
+        worldSettings.ClumpingWorldScaleMeters = 12f;
+
+        // Janela de 128×128 m centrada em X=256, Z=128 (região imediatamente à frente da Main Camera de CampoExuberante)
+        const int x0 = 192;
+        const int x1 = 320;
+        const int z0 = 64;
+        const int z1 = 192;
+
+        GrassDistributionSampler legSampler = new GrassDistributionSampler(proc, ctrl.GrassLayersList, ctrl.BladeTypesList, legacySettings);
+        GrassDistributionSampler wldSampler = new GrassDistributionSampler(proc, ctrl.GrassLayersList, ctrl.BladeTypesList, worldSettings);
+
+        List<GrassBladeSample> legBatch = new List<GrassBladeSample>(32768);
+        List<GrassBladeSample> wldBatch = new List<GrassBladeSample>(32768);
+        legSampler.SampleCellRangeProgressive(x0, x1, z0, z1, 0f, 1f, legBatch, out _, out _);
+        wldSampler.SampleCellRangeProgressive(x0, x1, z0, z1, 0f, 1f, wldBatch, out _, out _);
+
+        const int sz = 256;
+        Texture2D leftTex = new Texture2D(sz, sz, TextureFormat.RGB24, false);
+        Texture2D rightTex = new Texture2D(sz, sz, TextureFormat.RGB24, false);
+
+        try
+        {
+            int legPass = 0, wldPass = 0;
+            for (int py = 0; py < sz; py++)
+            {
+                float wz = Mathf.Lerp(z0, z1, py / (float)(sz - 1));
+                float v = wz / terrain.terrainData.size.z;
+                for (int px = 0; px < sz; px++)
+                {
+                    float wx = Mathf.Lerp(x0, x1, px / (float)(sz - 1));
+                    float u = wx / terrain.terrainData.size.x;
+                    float sLeg = GrassDistributionSampler.EvaluateNoiseScore(u, v, wx, wz, legacySettings);
+                    float sWld = GrassDistributionSampler.EvaluateNoiseScore(u, v, wx, wz, worldSettings);
+
+                    bool pLeg = sLeg > legacySettings.MinimumAcceptableNoise;
+                    bool pWld = sWld > worldSettings.MinimumAcceptableNoise;
+                    if (pLeg) legPass++;
+                    if (pWld) wldPass++;
+
+                    leftTex.SetPixel(px, py, pLeg
+                        ? Color.Lerp(new Color(0.11f, 0.28f, 0.10f), new Color(0.32f, 0.72f, 0.22f), sLeg)
+                        : new Color(0.20f, 0.16f, 0.12f));
+                    rightTex.SetPixel(px, py, pWld
+                        ? Color.Lerp(new Color(0.11f, 0.28f, 0.10f), new Color(0.32f, 0.72f, 0.22f), sWld)
+                        : new Color(0.20f, 0.16f, 0.12f));
+                }
+            }
+
+            // Sobrepõe amostra dos tufos reais (1 a cada 4 para leitura clara de clareiras orgânicas)
+            Color dot = new Color(0.75f, 0.98f, 0.45f);
+            for (int i = 0; i < legBatch.Count; i += 4)
+            {
+                int px = Mathf.Clamp(Mathf.RoundToInt((legBatch[i].RootWorldPosition.x - x0) / (x1 - x0) * (sz - 1)), 0, sz - 1);
+                int py = Mathf.Clamp(Mathf.RoundToInt((legBatch[i].RootWorldPosition.z - z0) / (z1 - z0) * (sz - 1)), 0, sz - 1);
+                leftTex.SetPixel(px, py, dot);
+            }
+            for (int i = 0; i < wldBatch.Count; i += 4)
+            {
+                int px = Mathf.Clamp(Mathf.RoundToInt((wldBatch[i].RootWorldPosition.x - x0) / (x1 - x0) * (sz - 1)), 0, sz - 1);
+                int py = Mathf.Clamp(Mathf.RoundToInt((wldBatch[i].RootWorldPosition.z - z0) / (z1 - z0) * (sz - 1)), 0, sz - 1);
+                rightTex.SetPixel(px, py, dot);
+            }
+
+            leftTex.Apply(false, false);
+            rightTex.Apply(false, false);
+            SaveSideBySide(Path.Combine(outDir, "campo-exuberante-worldmeters-comparison.png"), leftTex, rightTex);
+
+            float areaM2 = (x1 - x0) * (z1 - z0);
+            float legCovPct = legPass * 100f / (sz * sz);
+            float wldCovPct = wldPass * 100f / (sz * sz);
+            float legTileStd = ComputeSubtileDensityStdDev(legBatch, x0, x1, z0, z1, 4);
+            float wldTileStd = ComputeSubtileDensityStdDev(wldBatch, x0, x1, z0, z1, 4);
+
+            CultureInfo pt = CultureInfo.GetCultureInfo("pt-BR");
+            StringBuilder md = new StringBuilder();
+            md.AppendLine("# Comparativo Experimental — `CampoExuberante` (`NormalizedLegacy` vs. `WorldMeters`)");
+            md.AppendLine();
+            md.AppendLine($"- Região avaliada: `128 × 128 m` (`X: {x0}–{x1} m`, `Z: {z0}–{z1} m`) à frente da `Main Camera`, seed `{seed}`, `Terrain` `1000 × 1000 m` (cena aberta em modo somente-leitura, não modificada).");
+            md.AppendLine($"- Configuração experimental `WorldMeters`: `PerlinWorldScaleMeters = 28 m`, `ClumpingWorldScaleMeters = 12 m`, mesmo limiar de ruído (`{legacySettings.MinimumAcceptableNoise.ToString("F2", pt)}`).");
+            md.AppendLine();
+            md.AppendLine("| Métrica | `NormalizedLegacy` (atual) | `WorldMeters` (experimental 28 m / 12 m) |");
+            md.AppendLine("|---|---:|---:|");
+            md.AppendLine($"| Área acima do limiar de ruído | {legCovPct.ToString("F1", pt)}% | {wldCovPct.ToString("F1", pt)}% |");
+            md.AppendLine($"| Clareiras naturais | {(100f - legCovPct).ToString("F1", pt)}% | {(100f - wldCovPct).ToString("F1", pt)}% |");
+            md.AppendLine($"| Tufos amostrados (`128 × 128 m`) | {legBatch.Count:N0} | {wldBatch.Count:N0} |");
+            md.AppendLine($"| Densidade média (tufos/m²) | {(legBatch.Count / areaM2).ToString("F2", pt)} | {(wldBatch.Count / areaM2).ToString("F2", pt)} |");
+            md.AppendLine($"| Variabilidade orgânica entre 16 subtiles (desvio padrão) | {legTileStd.ToString("F1", pt)} | {wldTileStd.ToString("F1", pt)} |");
+
+            File.WriteAllText(Path.Combine(outDir, "campo-exuberante-worldmeters-comparison.md"), md.ToString(), Encoding.UTF8);
+            Debug.Log($"[Sprint04ValidationExporter] Comparativo CampoExuberante salvo: Legacy={legBatch.Count} ({legCovPct:F1}%, std={legTileStd:F1}) vs WorldMeters={wldBatch.Count} ({wldCovPct:F1}%, std={wldTileStd:F1}).");
+        }
+        finally
+        {
+            Object.DestroyImmediate(leftTex);
+            Object.DestroyImmediate(rightTex);
+        }
+    }
+
+    private static float ComputeSubtileDensityStdDev(List<GrassBladeSample> batch, int x0, int x1, int z0, int z1, int grid)
+    {
+        int[] counts = new int[grid * grid];
+        float spanX = x1 - x0;
+        float spanZ = z1 - z0;
+        for (int i = 0; i < batch.Count; i++)
+        {
+            int gx = Mathf.Clamp(Mathf.FloorToInt((batch[i].RootWorldPosition.x - x0) / spanX * grid), 0, grid - 1);
+            int gz = Mathf.Clamp(Mathf.FloorToInt((batch[i].RootWorldPosition.z - z0) / spanZ * grid), 0, grid - 1);
+            counts[gz * grid + gx]++;
+        }
+        float mean = batch.Count / (float)counts.Length;
+        float sq = 0f;
+        for (int i = 0; i < counts.Length; i++)
+        {
+            float d = counts[i] - mean;
+            sq += d * d;
+        }
+        return Mathf.Sqrt(sq / counts.Length);
+    }
+
+    private static void SaveSideBySide(string path, Texture2D left, Texture2D right)
+    {
+        int w = left.width;
+        int h = left.height;
+        int gap = 4;
+        Texture2D combined = new Texture2D(w * 2 + gap, h, TextureFormat.RGB24, false);
+        Color32[] bg = new Color32[combined.width * h];
+        for (int i = 0; i < bg.Length; i++) bg[i] = new Color32(24, 24, 24, 255);
+        combined.SetPixels32(bg);
+        combined.SetPixels(0, 0, w, h, left.GetPixels());
+        combined.SetPixels(w + gap, 0, w, h, right.GetPixels());
+        combined.Apply(false, false);
+        File.WriteAllBytes(path, combined.EncodeToPNG());
+        Object.DestroyImmediate(combined);
+    }
+
     private static void SaveThreeUp(string path, Texture2D a, Texture2D b, Texture2D c)
     {
         int w = a.width;
