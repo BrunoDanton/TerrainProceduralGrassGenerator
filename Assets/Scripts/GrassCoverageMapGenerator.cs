@@ -476,6 +476,19 @@ public static class GrassCoverageMapGenerator
                     continue;
                 }
 
+                if (sampler != null && sampler.HasAnyHabitatRules)
+                {
+                    Vector3 sampleWorld = new Vector3(worldX, 0f, worldZ);
+                    float altY = proc.GetSampledHeight(sampleWorld);
+                    sampleWorld.y = altY;
+                    Vector3 normal = proc.GetInterpolatedNormalWorld(sampleWorld);
+                    if (sampler.EvaluateHabitatWeightsAt(u, v, altY, normal, _speciesWeightsScratch) <= 1e-6f)
+                    {
+                        outPixels[rowBase + x] = new Color32(0, 0, (byte)Mathf.RoundToInt(regVar * 255f), 0);
+                        continue;
+                    }
+                }
+
                 float noiseFactor = EvaluateContinuousNoiseFactor(u, v, worldX, worldZ, settings);
                 float localAreaDensity = baseProjectedAreaPerM2 * noiseFactor * densityMask;
                 float covR = localAreaDensity > 0.0001f ? (1f - Mathf.Exp(-localAreaDensity)) : 0f;

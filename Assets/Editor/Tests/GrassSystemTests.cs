@@ -4318,6 +4318,345 @@ public class GrassSystemTests
         }
     }
 
+    [Test]
+    public void Sprint04_SpeciesHabitat_LayerAltitudeSlopeWeights_EmptyForbiddenZonesAndProportionalBlend()
+    {
+        // Terreno 64×64 m com encosta suave (Y: 0 -> 18 m em X=[0..52]) + paredão íngreme (> 50° em X=[56..64])
+        TerrainData td = new TerrainData
+        {
+            heightmapResolution = 65,
+            alphamapResolution = 64,
+            size = new Vector3(64f, 40f, 64f)
+        };
+        float[,] heights = new float[65, 65];
+        for (int z = 0; z < 65; z++)
+        {
+            for (int x = 0; x < 65; x++)
+            {
+                float worldX = x; // 1 m/amostra
+                float yMeters = worldX <= 52f
+                    ? (worldX / 52f) * 18f
+                    : 18f + (worldX - 52f) * 1.8f; // ~61° de inclinação no paredão final
+                heights[z, x] = Mathf.Clamp01(yMeters / 40f);
+            }
+        }
+        td.SetHeights(0, 0, heights);
+
+        TerrainLayer l0 = new TerrainLayer { tileSize = new Vector2(4f, 4f) };
+        TerrainLayer l1 = new TerrainLayer { tileSize = new Vector2(4f, 4f) };
+        td.terrainLayers = new[] { l0, l1 };
+
+        // Transição gradual entre camada 0 (X <= 20) e camada 1 (X >= 44), com 50/50 em X = 32
+        float[,,] alphas = new float[64, 64, 2];
+        for (int z = 0; z < 64; z++)
+        {
+            for (int x = 0; x < 64; x++)
+            {
+                float blend = Mathf.Clamp01((x - 20f) / 24f);
+                alphas[z, x, 0] = 1f - blend;
+                alphas[z, x, 1] = blend;
+            }
+        }
+        td.SetAlphamaps(0, 0, alphas);
+
+        GameObject terrainGo = new GameObject("Sprint04_HabitatTerrain");
+        Terrain terrain = terrainGo.AddComponent<Terrain>();
+        terrain.terrainData = td;
+
+        GrassCoverageMapGenerator.CoverageGenerationResult covRes = default;
+
+        try
+        {
+            // Verifica que habitat padrão é neutro (= 1.0)
+            GrassSpeciesHabitatSettings neutral = new GrassSpeciesHabitatSettings();
+            Assert.IsFalse(neutral.HasActiveRules);
+            Assert.AreEqual(1f, neutral.EvaluateHabitatMultiplier(new[] { 0.3f, 0.7f }, 2, 500f, 75f), 1e-5f);
+
+            TerrainDataProcessor proc = new TerrainDataProcessor();
+            Assert.IsTrue(proc.TryInitialize(terrain));
+
+            List<GrassLayerConfig> layers = new List<GrassLayerConfig> { new GrassLayerConfig(0, true), new GrassLayerConfig(1, true) };
+            List<BladeSegment> segs = new List<BladeSegment> { new BladeSegment(0.03f, 0.5f) };
+
+            // Espécie 0 (Baixada): camada 0, altitude 0..14 m, inclinação <= 35°, peso 2.0
+            BladeType lowSp = new BladeType("Baixada", new Vector2(0.06f, 0.6f), 5f, segs, GrassAppearancePreset.GreenMeadow);
+            lowSp.Appearance.SpeciesWeight = 2f;
+            lowSp.HabitatSettings.LayerWeights = new List<GrassSpeciesLayerWeight> { new GrassSpeciesLayerWeight(0, 1f) };
+            lowSp.HabitatSettings.UseAltitudeFilter = true;
+            lowSp.HabitatSettings.MinAltitudeMeters = 0f;
+            lowSp.HabitatSettings.MaxAltitudeMeters = 14f;
+            lowSp.HabitatSettings.UseSlopeFilter = true;
+            lowSp.HabitatSettings.MinSlopeDegrees = 0f;
+            lowSp.HabitatSettings.MaxSlopeDegrees = 35f;
+
+            // Espécie 1 (Encosta Alta): camada 1, altitude 6..25 m, inclinação <= 40°, peso 1.0
+            BladeType highSp = new BladeType("EncostaAlta", new Vector2(0.05f, 0.9f), 5f, segs, GrassAppearancePreset.DryVegetation);
+            highSp.Appearance.SpeciesWeight = 1f;
+            highSp.HabitatSettings.LayerWeights = new List<GrassSpeciesLayerWeight> { new GrassSpeciesLayerWeight(1, 1f) };
+            highSp.HabitatSettings.UseAltitudeFilter = true;
+            highSp.HabitatSettings.MinAltitudeMeters = 6f;
+            highSp.HabitatSettings.MaxAltitudeMeters = 25f;
+            highSp.HabitatSettings.UseSlopeFilter = true;
+            highSp.HabitatSettings.MinSlopeDegrees = 0f;
+            highSp.HabitatSettings.MaxSlopeDegrees = 40f;
+
+            GrassDistributionSettings settings = new GrassDistributionSettings
+            {
+                ChunkSize = 32,
+                GrassDensity = 2,
+                TargetBladesPerSquareMeter = 12f,
+                DistributionMode = GrassDistributionMode.Clumps,
+                DistributionVersion = GrassDistributionVersion.ProgressiveV2,
+                LeafDispersion = 0.2f,
+                MinTextureWeight = 0.1f,
+                NoiseSpaceMode = GrassNoiseSpaceMode.WorldMeters,
+                PerlinWorldScaleMeters = 24f,
+                ClumpingWorldScaleMeters = 12f,
+                MinimumAcceptableNoise = 0f,
+                TerrainNormalBlend = 0.7f,
+                MinScaleMultiplier = 1f,
+                MaxScaleMultiplier = 1f,
+                HasTerrainColorMap = true,
+                Seed = 4040
+            };
+
+            List<BladeType> species = new List<BladeType> { lowSp, highSp };
+            GrassDistributionSampler sampler = new GrassDistributionSampler(proc, layers, species, settings);
+            Assert.IsTrue(sampler.HasAnyHabitatRules);
+
+            List<GrassBladeSample> samples = new List<GrassBladeSample>();
+            sampler.SampleCellRangeProgressive(0, 64, 0, 64, 0f, 1f, samples, out _, out _);
+
+            int lowZoneSp0 = 0, lowZoneSp1 = 0;
+            int transZoneSp0 = 0, transZoneSp1 = 0;
+            int highZoneSp0 = 0, highZoneSp1 = 0;
+            int cliffAny = 0;
+
+            for (int i = 0; i < samples.Count; i++)
+            {
+                float x = samples[i].RootWorldPosition.x;
+                int sp = samples[i].BladeTypeIndex;
+                if (x < 16f)
+                {
+                    if (sp == 0) lowZoneSp0++; else lowZoneSp1++;
+                }
+                else if (x >= 28f && x <= 36f)
+                {
+                    if (sp == 0) transZoneSp0++; else transZoneSp1++;
+                }
+                else if (x >= 45f && x <= 51f)
+                {
+                    if (sp == 0) highZoneSp0++; else highZoneSp1++;
+                }
+                else if (x >= 56f)
+                {
+                    cliffAny++;
+                }
+            }
+
+            Assert.Greater(lowZoneSp0, 100, "Zona baixa deve ser povoada pela espécie de baixada.");
+            Assert.AreEqual(0, lowZoneSp1, "Espécie de encosta alta deve estar ausente na zona baixa proibida.");
+
+            Assert.Greater(highZoneSp1, 50, "Zona alta deve ser povoada pela espécie de encosta alta.");
+            Assert.AreEqual(0, highZoneSp0, "Espécie de baixada deve estar ausente na zona alta proibida.");
+
+            Assert.AreEqual(0, cliffAny, "Paredão íngreme (> 50°) fora do limite de todas as espécies deve ficar vazio (0 plantas).");
+
+            // Na faixa central (50/50 entre camadas e dentro de ambas as altitudes), pesos 2:1 => ~66,7% espécie 0
+            int transTotal = transZoneSp0 + transZoneSp1;
+            Assert.Greater(transTotal, 100);
+            float sp0Ratio = transZoneSp0 / (float)transTotal;
+            Assert.That(sp0Ratio, Is.InRange(0.54f, 0.78f), $"Proporção na transição gradual deve refletir pesos 2:1 (obtido {sp0Ratio:P1}).");
+
+            // Coverage Map também deve zerar no paredão proibido (x=60 em resolução 64)
+            covRes = GrassCoverageMapGenerator.GenerateFullMaps(proc, layers, species, settings, resolution: 64, generateMeanColorMap: false);
+            Assert.AreEqual(0f, covRes.CoverageMap.GetPixel(60, 32).a, 1e-4f, "Coverage Map deve marcar A=0 no paredão sem espécies elegíveis.");
+            Assert.AreEqual(1f, covRes.CoverageMap.GetPixel(10, 32).a, 1e-4f, "Coverage Map deve marcar A=1 na zona baixa elegível.");
+            Assert.Greater(covRes.CoverageMap.GetPixel(10, 32).r, 0.01f, "Coverage Map deve ter cobertura positiva na zona baixa.");
+        }
+        finally
+        {
+            if (covRes.CoverageMap != null) Object.DestroyImmediate(covRes.CoverageMap);
+            CleanupTestTerrain(terrainGo, td, l0, l1);
+        }
+    }
+
+    [Test]
+    public void Sprint04_ClumpCommonOrientation_AlignsWithDominantDirectionAndDeterministicIndividualVariation()
+    {
+        CreateTestTerrain(Vector3.zero, new Vector3(32f, 4f, 32f), out var terrainGo, out var terrain, out var td, out var l0, out var l1);
+        try
+        {
+            TerrainDataProcessor proc = new TerrainDataProcessor();
+            Assert.IsTrue(proc.TryInitialize(terrain));
+            List<GrassLayerConfig> layers = new List<GrassLayerConfig> { new GrassLayerConfig(0, true), new GrassLayerConfig(1, true) };
+            List<BladeSegment> segs = new List<BladeSegment> { new BladeSegment(0.03f, 0.5f) };
+
+            BladeType alignedSp = new BladeType("Orientada", new Vector2(0.06f, 0.7f), 5f, segs);
+            alignedSp.ClumpSettings.DominantDirectionDegrees = 60f;
+            alignedSp.ClumpSettings.AngularDispersion = 0f;
+
+            GrassDistributionSettings settings = new GrassDistributionSettings
+            {
+                ChunkSize = 16,
+                GrassDensity = 2,
+                TargetBladesPerSquareMeter = 10f,
+                DistributionMode = GrassDistributionMode.Clumps,
+                DistributionVersion = GrassDistributionVersion.ProgressiveV2,
+                LeafDispersion = 0.2f,
+                MinTextureWeight = 0.1f,
+                MinimumAcceptableNoise = 0f,
+                TerrainNormalBlend = 0.7f,
+                MinScaleMultiplier = 1f,
+                MaxScaleMultiplier = 1f,
+                HasTerrainColorMap = true,
+                Seed = 777
+            };
+
+            // 1. Dispersão 0 -> todos os tufos alinham exatamente na direção dominante (60°), enquanto folhas internas mantêm variação determinística
+            List<GrassBladeSample> strictBatch = new List<GrassBladeSample>();
+            new GrassDistributionSampler(proc, layers, new List<BladeType> { alignedSp }, settings)
+                .SampleCellRangeProgressive(0, 32, 0, 32, 0f, 1f, strictBatch, out _, out _);
+            Assert.Greater(strictBatch.Count, 100);
+            float expectedRad = 60f * Mathf.Deg2Rad;
+            for (int i = 0; i < strictBatch.Count; i++)
+            {
+                float deltaDeg = Mathf.Abs(Mathf.DeltaAngle(strictBatch[i].YawRadians * Mathf.Rad2Deg, expectedRad * Mathf.Rad2Deg));
+                Assert.Less(deltaDeg, 0.01f, "Com AngularDispersion=0, todos os tufos devem compartilhar exatamente DominantDirectionDegrees.");
+            }
+
+            // 2. Dispersão 0.25 (±45°): todos ficam dentro de 60° ± 45° com variação individual determinística não-nula
+            alignedSp.ClumpSettings.AngularDispersion = 0.25f;
+            List<GrassBladeSample> spreadA = new List<GrassBladeSample>();
+            List<GrassBladeSample> spreadB = new List<GrassBladeSample>();
+            new GrassDistributionSampler(proc, layers, new List<BladeType> { alignedSp }, settings)
+                .SampleCellRangeProgressive(0, 32, 0, 32, 0f, 1f, spreadA, out _, out _);
+            new GrassDistributionSampler(proc, layers, new List<BladeType> { alignedSp }, settings)
+                .SampleCellRangeProgressive(0, 32, 0, 32, 0f, 1f, spreadB, out _, out _);
+
+            Assert.AreEqual(spreadA.Count, spreadB.Count);
+            float maxDeltaDeg = 0f;
+            for (int i = 0; i < spreadA.Count; i++)
+            {
+                Assert.AreEqual(spreadA[i].YawRadians, spreadB[i].YawRadians, 0f, "Variação individual de orientação deve ser determinística.");
+                float deltaDeg = Mathf.Abs(Mathf.DeltaAngle(spreadA[i].YawRadians * Mathf.Rad2Deg, 60f));
+                Assert.LessOrEqual(deltaDeg, 45.01f, "Dispersão 0.25 deve limitar o desvio a ±45° em torno da direção comum.");
+                if (deltaDeg > maxDeltaDeg) maxDeltaDeg = deltaDeg;
+            }
+            Assert.Greater(maxDeltaDeg, 10f, "Deve haver variação individual real entre tufos.");
+        }
+        finally
+        {
+            CleanupTestTerrain(terrainGo, td, l0, l1);
+        }
+    }
+
+    [Test]
+    public void Sprint04_SlopedTwoLayerFourChunkJunction_ZeroSeamsAcrossBorders()
+    {
+        // Encosta 64×64 m com 2 camadas em transição gradual cruzando exatamente o encontro de 4 chunks de 32 m em (32, 32)
+        TerrainData td = new TerrainData
+        {
+            heightmapResolution = 65,
+            alphamapResolution = 64,
+            size = new Vector3(64f, 16f, 64f)
+        };
+        float[,] heights = new float[65, 65];
+        for (int z = 0; z < 65; z++)
+            for (int x = 0; x < 65; x++)
+                heights[z, x] = Mathf.Clamp01((x + z) / 128f);
+        td.SetHeights(0, 0, heights);
+
+        TerrainLayer l0 = new TerrainLayer { tileSize = new Vector2(4f, 4f) };
+        TerrainLayer l1 = new TerrainLayer { tileSize = new Vector2(4f, 4f) };
+        td.terrainLayers = new[] { l0, l1 };
+
+        float[,,] alphas = new float[64, 64, 2];
+        for (int z = 0; z < 64; z++)
+            for (int x = 0; x < 64; x++)
+            {
+                float t = Mathf.Clamp01(((x + z) * 0.5f - 16f) / 32f); // 0.5 exatamente na esquina (32, 32)
+                alphas[z, x, 0] = 1f - t;
+                alphas[z, x, 1] = t;
+            }
+        td.SetAlphamaps(0, 0, alphas);
+
+        GameObject terrainGo = new GameObject("Sprint04_FourChunkJunction");
+        Terrain terrain = terrainGo.AddComponent<Terrain>();
+        terrain.terrainData = td;
+
+        try
+        {
+            TerrainDataProcessor proc = new TerrainDataProcessor();
+            Assert.IsTrue(proc.TryInitialize(terrain));
+            List<GrassLayerConfig> layers = new List<GrassLayerConfig> { new GrassLayerConfig(0, true), new GrassLayerConfig(1, true) };
+            List<BladeSegment> segs = new List<BladeSegment> { new BladeSegment(0.03f, 0.5f) };
+
+            BladeType sp0 = new BladeType("EncostaA", new Vector2(0.06f, 0.6f), 5f, segs);
+            sp0.HabitatSettings.LayerWeights = new List<GrassSpeciesLayerWeight> { new GrassSpeciesLayerWeight(0, 1f) };
+            sp0.ClumpSettings.DominantDirectionDegrees = 45f;
+            sp0.ClumpSettings.AngularDispersion = 0.25f;
+
+            BladeType sp1 = new BladeType("EncostaB", new Vector2(0.05f, 0.85f), 5f, segs);
+            sp1.HabitatSettings.LayerWeights = new List<GrassSpeciesLayerWeight> { new GrassSpeciesLayerWeight(1, 1f) };
+            sp1.ClumpSettings.DominantDirectionDegrees = 135f;
+            sp1.ClumpSettings.AngularDispersion = 0.25f;
+
+            GrassDistributionSettings settings = new GrassDistributionSettings
+            {
+                ChunkSize = 32,
+                GrassDensity = 2,
+                TargetBladesPerSquareMeter = 10f,
+                DistributionMode = GrassDistributionMode.Clumps,
+                DistributionVersion = GrassDistributionVersion.ProgressiveV2,
+                LeafDispersion = 0.35f,
+                MinTextureWeight = 0.1f,
+                NoiseSpaceMode = GrassNoiseSpaceMode.WorldMeters,
+                PerlinWorldScaleMeters = 18f,
+                ClumpingWorldScaleMeters = 10f,
+                MinimumAcceptableNoise = 0.1f,
+                TerrainNormalBlend = 0.7f,
+                MinScaleMultiplier = 0.85f,
+                MaxScaleMultiplier = 1.15f,
+                HasTerrainColorMap = true,
+                Seed = 2027
+            };
+
+            GrassDistributionSampler sampler = new GrassDistributionSampler(proc, layers, new List<BladeType> { sp0, sp1 }, settings);
+
+            // Amostra 4 chunks de 32 m encontrando-se em (32, 32) vs 1 chunk único de 64 m
+            List<GrassBladeSample> fourChunks = new List<GrassBladeSample>();
+            List<GrassBladeSample> scratch = new List<GrassBladeSample>();
+            for (int cx = 0; cx < 2; cx++)
+                for (int cz = 0; cz < 2; cz++)
+                {
+                    sampler.SampleChunkProgressive(cx, cz, 32, 0f, 1f, scratch, out _, out _);
+                    fourChunks.AddRange(scratch);
+                }
+
+            List<GrassBladeSample> singleChunk = new List<GrassBladeSample>();
+            sampler.SampleChunkProgressive(0, 0, 64, 0f, 1f, singleChunk, out _, out _);
+
+            GrassDistributionSampler.SortSamplesByCellAndAttempt(fourChunks);
+            GrassDistributionSampler.SortSamplesByCellAndAttempt(singleChunk);
+
+            Assert.Greater(fourChunks.Count, 400);
+            Assert.AreEqual(singleChunk.Count, fourChunks.Count, "Encontro de 4 chunks não pode adicionar nem perder plantas nas bordas.");
+            for (int i = 0; i < fourChunks.Count; i++)
+            {
+                Assert.AreEqual(singleChunk[i].SourceCellX, fourChunks[i].SourceCellX);
+                Assert.AreEqual(singleChunk[i].SourceCellZ, fourChunks[i].SourceCellZ);
+                Assert.AreEqual(singleChunk[i].BladeTypeIndex, fourChunks[i].BladeTypeIndex, "Espécie deve ser idêntica nas bordas dos 4 chunks.");
+                Assert.AreEqual(singleChunk[i].RootWorldPosition, fourChunks[i].RootWorldPosition, "Posição deve ser idêntica nas bordas dos 4 chunks.");
+                Assert.AreEqual(singleChunk[i].YawRadians, fourChunks[i].YawRadians, 0f, "Orientação do tufo deve ser idêntica nas bordas dos 4 chunks.");
+            }
+        }
+        finally
+        {
+            CleanupTestTerrain(terrainGo, td, l0, l1);
+        }
+    }
+
     private static int CountLitPixels(Texture2D tex, int xMin, int xMax, int yMin, int yMax, out int minX, out int maxX, out int minY, out int maxY)
     {
         int count = 0;

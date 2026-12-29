@@ -1033,9 +1033,24 @@ public class GrassGenerationController : MonoBehaviour
                     h = h * 31 + Mathf.RoundToInt(bt.SpeciesWeight * 100f);
                     h = h * 31 + bt.ClumpSettings.BladesPerClump;
                     h = h * 31 + Mathf.RoundToInt(bt.ClumpSettings.ClumpRadius * 1000f);
+                    h = h * 31 + Mathf.RoundToInt(bt.ClumpSettings.DominantDirectionDegrees * 10f);
+                    h = h * 31 + Mathf.RoundToInt(bt.ClumpSettings.AngularDispersion * 1000f);
                     h = h * 31 + (bt.ClumpSettings.RootFill.Enabled ? 1 : 0);
                     h = h * 31 + bt.ClumpSettings.RootFill.MaxFillBlades;
                     h = h * 31 + (bt.SegmentsList != null ? bt.SegmentsList.Count : 0);
+                    GrassSpeciesHabitatSettings hab = bt.HabitatSettings;
+                    h = h * 31 + (hab.UseAltitudeFilter ? 1 : 0);
+                    h = h * 31 + Mathf.RoundToInt(hab.MinAltitudeMeters * 10f);
+                    h = h * 31 + Mathf.RoundToInt(hab.MaxAltitudeMeters * 10f);
+                    h = h * 31 + (hab.UseSlopeFilter ? 1 : 0);
+                    h = h * 31 + Mathf.RoundToInt(hab.MinSlopeDegrees * 10f);
+                    h = h * 31 + Mathf.RoundToInt(hab.MaxSlopeDegrees * 10f);
+                    h = h * 31 + hab.LayerWeights.Count;
+                    for (int lw = 0; lw < hab.LayerWeights.Count; lw++)
+                    {
+                        h = h * 31 + hab.LayerWeights[lw].LayerIndex;
+                        h = h * 31 + Mathf.RoundToInt(hab.LayerWeights[lw].Weight * 1000f);
+                    }
                 }
             }
 

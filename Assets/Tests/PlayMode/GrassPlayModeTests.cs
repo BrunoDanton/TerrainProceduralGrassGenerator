@@ -561,4 +561,50 @@ public class GrassPlayModeTests
             DestroyTerrainBundle(terrainGo, td, layers, texs);
         }
     }
+
+    [UnityTest]
+    public IEnumerator Sprint04_PlayMode_HabitatMultiSpeciesIndirect_GeneratesCoherentHabitatsWithoutErrors()
+    {
+        CreateSlopedDisplacedTerrain(Vector3.zero, new Vector3(128f, 16f, 128f), out var terrainGo, out _, out var td, out var layers, out var texs);
+        GameObject camGo = new GameObject("Sprint04PlayModeCam");
+        Camera cam = camGo.AddComponent<Camera>();
+        cam.tag = "MainCamera";
+        camGo.transform.position = new Vector3(64f, 12f, 20f);
+        camGo.transform.LookAt(new Vector3(64f, 4f, 64f));
+
+        try
+        {
+            GrassGenerationController ctrl = terrainGo.AddComponent<GrassGenerationController>();
+            ctrl.InjectDefaultTestData();
+
+            // Configura 2 espécies com habitats complementares por camada e direção dominante distinta
+            BladeType sp0 = ctrl.BladeTypesList[0];
+            sp0.Name = "PradoCamada0";
+            sp0.HabitatSettings.LayerWeights = new List<GrassSpeciesLayerWeight> { new GrassSpeciesLayerWeight(0, 1f) };
+            sp0.ClumpSettings.DominantDirectionDegrees = 30f;
+            sp0.ClumpSettings.AngularDispersion = 0.2f;
+
+            BladeType sp1 = sp0.Clone("TerraCamada1");
+            sp1.HabitatSettings.LayerWeights = new List<GrassSpeciesLayerWeight> { new GrassSpeciesLayerWeight(1, 1f) };
+            sp1.ClumpSettings.DominantDirectionDegrees = 150f;
+            sp1.ClumpSettings.AngularDispersion = 0.2f;
+            ctrl.BladeTypesList.Add(sp1);
+            ctrl.GrassLayersList.Add(new GrassLayerConfig(1, true));
+
+            ctrl.ApplyLushFieldPreset(205f, enableExtendedFill11: false, nearDensityMultiplier: 1.0f, budgetMiB: 128f);
+            ctrl.SetReferenceCamera(cam);
+            ctrl.GenerateGrass();
+
+            for (int f = 0; f < 30; f++) yield return null;
+
+            Assert.IsTrue(ctrl.IsIndirectActive, "Modo indireto com 2 espécies por habitat deve permanecer ativo.");
+            Assert.AreEqual(2, ctrl.IndirectRenderer.SpeciesCount, "Renderizador indireto deve construir geometria para ambas as espécies.");
+            Assert.Greater(ctrl.IndirectRenderer.ResidentInstanceCount, 50, "Campo com habitats complementares deve carregar instâncias.");
+        }
+        finally
+        {
+            Object.Destroy(camGo);
+            DestroyTerrainBundle(terrainGo, td, layers, texs);
+        }
+    }
 }

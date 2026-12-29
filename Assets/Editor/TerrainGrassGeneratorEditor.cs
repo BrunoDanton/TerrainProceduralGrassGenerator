@@ -713,6 +713,34 @@ public class TerrainGrassGeneratorEditor : Editor
                         EditorGUILayout.PropertyField(rfProp.FindPropertyRelative("_windResponseScale"), new GUIContent("Resposta ao vento"));
                         EditorGUI.indentLevel--;
                     }
+
+                    EditorGUILayout.Space(3);
+                    EditorGUILayout.LabelField("Habitat ambiental (camadas, altitude e inclinação · neutro = 1)", EditorStyles.miniBoldLabel);
+                    SerializedProperty habProp = appearanceProp.FindPropertyRelative("_habitatSettings");
+                    if (habProp != null)
+                    {
+                        EditorGUILayout.PropertyField(habProp.FindPropertyRelative("_layerWeights"), new GUIContent("Pesos por camada (vazio = neutro)"), true);
+                        SerializedProperty useAlt = habProp.FindPropertyRelative("_useAltitudeFilter");
+                        EditorGUILayout.PropertyField(useAlt, new GUIContent("Filtrar por altitude (m)"));
+                        if (useAlt.boolValue)
+                        {
+                            EditorGUI.indentLevel++;
+                            EditorGUILayout.PropertyField(habProp.FindPropertyRelative("_minAltitudeMeters"), new GUIContent("Altitude mínima (m)"));
+                            EditorGUILayout.PropertyField(habProp.FindPropertyRelative("_maxAltitudeMeters"), new GUIContent("Altitude máxima (m)"));
+                            EditorGUILayout.PropertyField(habProp.FindPropertyRelative("_altitudeCurve"), new GUIContent("Curva de altitude"));
+                            EditorGUI.indentLevel--;
+                        }
+                        SerializedProperty useSlope = habProp.FindPropertyRelative("_useSlopeFilter");
+                        EditorGUILayout.PropertyField(useSlope, new GUIContent("Filtrar por inclinação (°)"));
+                        if (useSlope.boolValue)
+                        {
+                            EditorGUI.indentLevel++;
+                            EditorGUILayout.PropertyField(habProp.FindPropertyRelative("_minSlopeDegrees"), new GUIContent("Inclinação mínima (°)"));
+                            EditorGUILayout.PropertyField(habProp.FindPropertyRelative("_maxSlopeDegrees"), new GUIContent("Inclinação máxima (°)"));
+                            EditorGUILayout.PropertyField(habProp.FindPropertyRelative("_slopeCurve"), new GUIContent("Curva de inclinação"));
+                            EditorGUI.indentLevel--;
+                        }
+                    }
                     EditorGUI.indentLevel--;
                 }
             }

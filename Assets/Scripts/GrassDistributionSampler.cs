@@ -97,6 +97,9 @@ public class GrassDistributionSampler
     private readonly uint _seedUInt;
     private readonly float _totalSpeciesWeight;
     private readonly float _weightedAverageBladesPerClump;
+    private readonly bool _hasAnyHabitatRules;
+    private readonly float[] _habitatWeightsScratch;
+    private readonly float[] _alphamapWeightsScratch;
     private Color32[] _densityMapPixels;
     private int _densityMapWidth;
     private int _densityMapHeight;
@@ -104,6 +107,7 @@ public class GrassDistributionSampler
     public TerrainDataProcessor TerrainProcessor => _terrainProcessor;
     public GrassDistributionSettings Settings => _settings;
     public float WeightedAverageBladesPerClump => _weightedAverageBladesPerClump;
+    public bool HasAnyHabitatRules => _hasAnyHabitatRules;
     public long TotalCandidatesEvaluated { get; private set; }
     public float BaseClumpsPerSquareMeter => _settings.DistributionMode == GrassDistributionMode.Clumps
         ? Mathf.Max(0f, _settings.TargetBladesPerSquareMeter) / _weightedAverageBladesPerClump
@@ -132,6 +136,7 @@ public class GrassDistributionSampler
 
         float weightSum = 0f;
         float weightedBlades = 0f;
+        bool anyHabitat = false;
         if (_bladeTypes != null && _bladeTypes.Count > 0)
         {
             for (int i = 0; i < _bladeTypes.Count; i++)
@@ -143,11 +148,16 @@ public class GrassDistributionSampler
                     : 1;
                 weightSum += w;
                 weightedBlades += w * bpc;
+                if (_bladeTypes[i].HabitatSettings.HasActiveRules)
+                    anyHabitat = true;
             }
         }
 
         _totalSpeciesWeight = Mathf.Max(0.05f, weightSum);
         _weightedAverageBladesPerClump = Mathf.Max(1f, weightedBlades / _totalSpeciesWeight);
+        _hasAnyHabitatRules = anyHabitat;
+        _habitatWeightsScratch = new float[_bladeTypes != null ? Mathf.Max(1, _bladeTypes.Count) : 1];
+        _alphamapWeightsScratch = new float[_terrainProcessor != null ? Mathf.Max(1, _terrainProcessor.AlphamapLayers) : 1];
         RefreshDensityMapCache();
     }
 
@@ -478,7 +488,30 @@ public class GrassDistributionSampler
                     candidatesEvaluated++;
                     TotalCandidatesEvaluated++;
 
-                    int bladeTypeIndex = SelectSpeciesIndexWeighted(x, z, candidateIdx);
+                    float offsetX = (DeterministicHash01(_seedUInt, x, z, candidateIdx, AttrOffsetX) * 2f - 1f) * dispersion;
+                    float offsetZ = (DeterministicHash01(_seedUInt, x, z, candidateIdx, AttrOffsetZ) * 2f - 1f) * dispersion;
+
+                    Vector3 rootWorldPos = new Vector3(baseWorldX + offsetX, 0f, baseWorldZ + offsetZ);
+
+                    if (!_terrainProcessor.CanGenerateGrass(rootWorldPos, _settings.MinTextureWeight))
+                        continue;
+
+                    rootWorldPos.y = _terrainProcessor.GetSampledHeight(rootWorldPos);
+                    Vector3 terrainNormal = _terrainProcessor.GetInterpolatedNormalWorld(rootWorldPos);
+
+                    int bladeTypeIndex;
+                    if (_hasAnyHabitatRules)
+                    {
+                        Vector2 rootUv = _terrainProcessor.WorldToNormalized(rootWorldPos);
+                        bladeTypeIndex = SelectSpeciesIndexForHabitat(x, z, candidateIdx, rootUv.x, rootUv.y, rootWorldPos.y, terrainNormal);
+                        if (bladeTypeIndex < 0)
+                            continue;
+                    }
+                    else
+                    {
+                        bladeTypeIndex = SelectSpeciesIndexWeighted(x, z, candidateIdx);
+                    }
+
                     BladeType species = _bladeTypes[bladeTypeIndex];
 
                     if (!isClumpMode)
@@ -491,18 +524,7 @@ public class GrassDistributionSampler
                             continue;
                     }
 
-                    float offsetX = (DeterministicHash01(_seedUInt, x, z, candidateIdx, AttrOffsetX) * 2f - 1f) * dispersion;
-                    float offsetZ = (DeterministicHash01(_seedUInt, x, z, candidateIdx, AttrOffsetZ) * 2f - 1f) * dispersion;
-
-                    Vector3 rootWorldPos = new Vector3(baseWorldX + offsetX, 0f, baseWorldZ + offsetZ);
-
-                    if (!_terrainProcessor.CanGenerateGrass(rootWorldPos, _settings.MinTextureWeight))
-                        continue;
-
-                    rootWorldPos.y = _terrainProcessor.GetSampledHeight(rootWorldPos);
-
-                    Vector3 terrainNormal = _terrainProcessor.GetInterpolatedNormalWorld(rootWorldPos);
-                    float yawRadians = DeterministicHash01(_seedUInt, x, z, candidateIdx, AttrYaw) * (Mathf.PI * 2f);
+                    float yawRadians = ComputeDeterministicYawRadians(x, z, candidateIdx, species, isClumpMode);
 
                     Quaternion finalRotation = Quaternion.identity;
                     if (computeFullRotation)
@@ -676,7 +698,31 @@ public class GrassDistributionSampler
                 for (int attempt = 0; attempt < attemptsInCell; attempt++)
                 {
                     TotalCandidatesEvaluated++;
-                    int bladeTypeIndex = SelectSpeciesIndexWeighted(x, z, attempt);
+
+                    float offsetX = (DeterministicHash01(_seedUInt, x, z, attempt, AttrOffsetX) * 2f - 1f) * dispersion;
+                    float offsetZ = (DeterministicHash01(_seedUInt, x, z, attempt, AttrOffsetZ) * 2f - 1f) * dispersion;
+
+                    Vector3 rootWorldPos = new Vector3(baseWorldX + offsetX, 0f, baseWorldZ + offsetZ);
+
+                    if (!_terrainProcessor.CanGenerateGrass(rootWorldPos, _settings.MinTextureWeight))
+                        continue;
+
+                    rootWorldPos.y = _terrainProcessor.GetSampledHeight(rootWorldPos);
+                    Vector3 terrainNormal = _terrainProcessor.GetInterpolatedNormalWorld(rootWorldPos);
+
+                    int bladeTypeIndex;
+                    if (_hasAnyHabitatRules)
+                    {
+                        Vector2 rootUv = _terrainProcessor.WorldToNormalized(rootWorldPos);
+                        bladeTypeIndex = SelectSpeciesIndexForHabitat(x, z, attempt, rootUv.x, rootUv.y, rootWorldPos.y, terrainNormal);
+                        if (bladeTypeIndex < 0)
+                            continue;
+                    }
+                    else
+                    {
+                        bladeTypeIndex = SelectSpeciesIndexWeighted(x, z, attempt);
+                    }
+
                     BladeType species = _bladeTypes[bladeTypeIndex];
 
                     if (!isClumpMode)
@@ -689,21 +735,10 @@ public class GrassDistributionSampler
                             continue;
                     }
 
-                    float offsetX = (DeterministicHash01(_seedUInt, x, z, attempt, AttrOffsetX) * 2f - 1f) * dispersion;
-                    float offsetZ = (DeterministicHash01(_seedUInt, x, z, attempt, AttrOffsetZ) * 2f - 1f) * dispersion;
-
-                    Vector3 rootWorldPos = new Vector3(baseWorldX + offsetX, 0f, baseWorldZ + offsetZ);
-
-                    if (!_terrainProcessor.CanGenerateGrass(rootWorldPos, _settings.MinTextureWeight))
-                        continue;
-
-                    rootWorldPos.y = _terrainProcessor.GetSampledHeight(rootWorldPos);
-
-                    Vector3 terrainNormal = _terrainProcessor.GetInterpolatedNormalWorld(rootWorldPos);
                     Quaternion slopeRotation = Quaternion.FromToRotation(Vector3.up, terrainNormal);
                     Quaternion blendedRotation = Quaternion.Slerp(Quaternion.identity, slopeRotation, normalBlend);
 
-                    float yawRadians = DeterministicHash01(_seedUInt, x, z, attempt, AttrYaw) * (Mathf.PI * 2f);
+                    float yawRadians = ComputeDeterministicYawRadians(x, z, attempt, species, isClumpMode);
                     Quaternion yawRotation = Quaternion.Euler(0f, yawRadians * Mathf.Rad2Deg, 0f);
                     Quaternion finalRotation = blendedRotation * yawRotation;
 
@@ -1038,6 +1073,104 @@ public class GrassDistributionSampler
         float discArea = Mathf.PI * reach * reach;
         float rawSum = primaryArea + fillArea;
         return discArea * (1f - Mathf.Exp(-rawSum / Mathf.Max(0.005f, discArea)));
+    }
+
+    /// <summary>
+    /// Calcula a orientação horizontal (yaw em radianos) do tufo ou folha:
+    /// no modo Clumps, combina a direção dominante comum da espécie com variação individual determinística
+    /// controlada por AngularDispersion (0 = alinhamento estrito, 1 = 360° livre).
+    /// </summary>
+    private float ComputeDeterministicYawRadians(int x, int z, int attempt, BladeType species, bool isClumpMode)
+    {
+        float yawRoll = DeterministicHash01(_seedUInt, x, z, attempt, AttrYaw);
+        if (isClumpMode && species != null && species.ClumpSettings.AngularDispersion < 0.999f)
+        {
+            float dominantRad = species.ClumpSettings.DominantDirectionDegrees * Mathf.Deg2Rad;
+            float halfSpread = species.ClumpSettings.AngularDispersion * Mathf.PI;
+            return Mathf.Repeat(dominantRad + (yawRoll * 2f - 1f) * halfSpread, Mathf.PI * 2f);
+        }
+
+        return yawRoll * (Mathf.PI * 2f);
+    }
+
+    /// <summary>
+    /// Avalia os pesos efetivos de todas as espécies no ponto ambiental informado (camadas + altitude + inclinação),
+    /// retornando a soma total de pesos elegíveis (0 quando nenhuma espécie é elegível naquele ponto).
+    /// </summary>
+    public float EvaluateHabitatWeightsAt(
+        float normalizedX,
+        float normalizedZ,
+        float altitudeMeters,
+        Vector3 terrainNormal,
+        float[] destinationSpeciesWeights)
+    {
+        if (_bladeTypes == null || _bladeTypes.Count == 0 || destinationSpeciesWeights == null)
+            return 0f;
+
+        int layerCount = _terrainProcessor != null ? _terrainProcessor.AlphamapLayers : 0;
+        if (layerCount > 0 && _alphamapWeightsScratch.Length >= layerCount)
+        {
+            _terrainProcessor.SampleAlphamapWeightsBilinear(normalizedX, normalizedZ, _alphamapWeightsScratch);
+        }
+
+        float slopeDegrees = Mathf.Acos(Mathf.Clamp(terrainNormal.y, -1f, 1f)) * Mathf.Rad2Deg;
+        float totalWeight = 0f;
+        int n = Mathf.Min(_bladeTypes.Count, destinationSpeciesWeights.Length);
+
+        for (int i = 0; i < n; i++)
+        {
+            BladeType bt = _bladeTypes[i];
+            if (bt == null)
+            {
+                destinationSpeciesWeights[i] = 0f;
+                continue;
+            }
+
+            float baseW = Mathf.Max(0.05f, bt.SpeciesWeight);
+            float habitatMult = bt.HabitatSettings.EvaluateHabitatMultiplier(_alphamapWeightsScratch, layerCount, altitudeMeters, slopeDegrees);
+            float eff = baseW * habitatMult;
+            destinationSpeciesWeights[i] = eff;
+            totalWeight += eff;
+        }
+
+        return totalWeight;
+    }
+
+    /// <summary>
+    /// Seleciona deterministicamente uma espécie ponderada pelos pesos normalizados de habitat.
+    /// Retorna -1 quando todas as espécies tiverem peso efetivo 0 (célula fica vazia).
+    /// </summary>
+    public int SelectSpeciesIndexForHabitat(
+        int x,
+        int z,
+        int attempt,
+        float normalizedX,
+        float normalizedZ,
+        float altitudeMeters,
+        Vector3 terrainNormal)
+    {
+        if (!_hasAnyHabitatRules)
+            return SelectSpeciesIndexWeighted(x, z, attempt);
+
+        float totalEligible = EvaluateHabitatWeightsAt(normalizedX, normalizedZ, altitudeMeters, terrainNormal, _habitatWeightsScratch);
+        if (totalEligible <= 1e-6f)
+            return -1;
+
+        float roll = DeterministicHash01(_seedUInt, x, z, attempt, AttrProfileRoll) * totalEligible;
+        float accum = 0f;
+        int lastEligible = -1;
+        for (int i = 0; i < _bladeTypes.Count; i++)
+        {
+            float w = _habitatWeightsScratch[i];
+            if (w <= 1e-6f)
+                continue;
+            lastEligible = i;
+            accum += w;
+            if (roll <= accum)
+                return i;
+        }
+
+        return lastEligible;
     }
 
     private int SelectSpeciesIndexWeighted(int x, int z, int attempt)

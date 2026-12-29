@@ -91,6 +91,7 @@ public class BladeType
 
     public string ProfileId => Appearance.ProfileId;
     public GrassClumpSettings ClumpSettings => Appearance.ClumpSettings;
+    public GrassSpeciesHabitatSettings HabitatSettings => Appearance.HabitatSettings;
     public float SpeciesWeight => Appearance.SpeciesWeight;
 
     public BladeType(string name, Vector2 size, float density, List<BladeSegment> segments, GrassAppearancePreset preset = GrassAppearancePreset.GreenMeadow)

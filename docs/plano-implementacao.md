@@ -44,9 +44,9 @@ A sequência de calendário permite comparar mudanças isoladas. A sprint 09 dep
 
 ### Sprint 04 · #6 · 15–28 fev
 
-- [ ] Acrescentar ao perfil de espécie pesos por camada e curvas de altitude e inclinação com valores iniciais neutros. Combinar com o peso existente, normalizar entre espécies elegíveis e deixar a célula vazia quando todos os pesos forem zero.
-- [ ] Aplicar orientação comum ao tufo com variação individual determinística. Testar uma encosta com duas camadas, transição gradual e encontro de quatro chunks.
-- **Aceite** — espécies ausentes nas zonas proibidas, proporções coerentes com os pesos e nenhuma costura nas bordas. Anexar contagens por faixa de habitat e capturas.
+- [x] Acrescentar ao perfil de espécie pesos por camada e curvas de altitude e inclinação com valores iniciais neutros. Combinar com o peso existente, normalizar entre espécies elegíveis e deixar a célula vazia quando todos os pesos forem zero.
+- [x] Aplicar orientação comum ao tufo com variação individual determinística. Testar uma encosta com duas camadas, transição gradual e encontro de quatro chunks.
+- **Aceite** — concluído em [docs/validacao/sprint-04/README.md](validacao/sprint-04/README.md): **65/65 Edit Mode** e **9/9 Play Mode** aprovados (`74/74`), espécies ausentes nas zonas proibidas (`0` plantas no paredão `> 45°`), proporções coerentes na transição gradual (`3.140/0 → 2.668/1.939 → 0/1.322`), orientação comum por tufo (`45°` vs `150°`) com variação individual determinística, **`0` costuras** no encontro de 4 chunks sobre `9.069` tufos, e evidências anexadas ([habitat-counts.md](validacao/sprint-04/habitat-counts.md), [habitat-slope-and-seam.png](validacao/sprint-04/habitat-slope-and-seam.png)).
 
 ## Módulo 3 · Geometria das folhas
 

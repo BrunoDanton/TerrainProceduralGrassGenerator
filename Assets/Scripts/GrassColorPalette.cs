@@ -270,6 +270,241 @@ public class GrassClumpSettings
 }
 
 /// <summary>
+/// Peso de afinidade de uma espécie para uma camada específica do Terrain (0 = proibida, 1 = afinidade máxima).
+/// </summary>
+[Serializable]
+public struct GrassSpeciesLayerWeight
+{
+    [SerializeField] private int _layerIndex;
+    [Range(0f, 1f)] [SerializeField] private float _weight;
+
+    public int LayerIndex
+    {
+        get => _layerIndex;
+        set => _layerIndex = Mathf.Max(0, value);
+    }
+
+    public float Weight
+    {
+        get => Mathf.Clamp01(_weight);
+        set => _weight = Mathf.Clamp01(value);
+    }
+
+    public GrassSpeciesLayerWeight(int layerIndex, float weight)
+    {
+        _layerIndex = Mathf.Max(0, layerIndex);
+        _weight = Mathf.Clamp01(weight);
+    }
+}
+
+/// <summary>
+/// Regras de habitat ambiental por espécie (Sprint 04): pesos por camada do Terrain,
+/// curva de altitude e curva de inclinação. Valores iniciais são estritamente neutros (= 1,0)
+/// para preservar 100% das cenas existentes.
+/// </summary>
+[Serializable]
+public class GrassSpeciesHabitatSettings
+{
+    [SerializeField] private List<GrassSpeciesLayerWeight> _layerWeights = new List<GrassSpeciesLayerWeight>();
+
+    [SerializeField] private bool _useAltitudeFilter = false;
+    [SerializeField] private float _minAltitudeMeters = -1000f;
+    [SerializeField] private float _maxAltitudeMeters = 10000f;
+    [SerializeField] private AnimationCurve _altitudeCurve = AnimationCurve.Constant(0f, 1f, 1f);
+
+    [SerializeField] private bool _useSlopeFilter = false;
+    [Range(0f, 90f)] [SerializeField] private float _minSlopeDegrees = 0f;
+    [Range(0f, 90f)] [SerializeField] private float _maxSlopeDegrees = 90f;
+    [SerializeField] private AnimationCurve _slopeCurve = AnimationCurve.Constant(0f, 1f, 1f);
+
+    public List<GrassSpeciesLayerWeight> LayerWeights
+    {
+        get
+        {
+            if (_layerWeights == null)
+                _layerWeights = new List<GrassSpeciesLayerWeight>();
+            return _layerWeights;
+        }
+        set => _layerWeights = value ?? new List<GrassSpeciesLayerWeight>();
+    }
+
+    public bool UseAltitudeFilter
+    {
+        get => _useAltitudeFilter;
+        set => _useAltitudeFilter = value;
+    }
+
+    public float MinAltitudeMeters
+    {
+        get => _minAltitudeMeters;
+        set => _minAltitudeMeters = value;
+    }
+
+    public float MaxAltitudeMeters
+    {
+        get => _maxAltitudeMeters;
+        set => _maxAltitudeMeters = value;
+    }
+
+    public AnimationCurve AltitudeCurve
+    {
+        get
+        {
+            if (_altitudeCurve == null || _altitudeCurve.length == 0)
+                _altitudeCurve = AnimationCurve.Constant(0f, 1f, 1f);
+            return _altitudeCurve;
+        }
+        set => _altitudeCurve = value ?? AnimationCurve.Constant(0f, 1f, 1f);
+    }
+
+    public bool UseSlopeFilter
+    {
+        get => _useSlopeFilter;
+        set => _useSlopeFilter = value;
+    }
+
+    public float MinSlopeDegrees
+    {
+        get => Mathf.Clamp(_minSlopeDegrees, 0f, 90f);
+        set => _minSlopeDegrees = Mathf.Clamp(value, 0f, 90f);
+    }
+
+    public float MaxSlopeDegrees
+    {
+        get => Mathf.Clamp(_maxSlopeDegrees, 0f, 90f);
+        set => _maxSlopeDegrees = Mathf.Clamp(value, 0f, 90f);
+    }
+
+    public AnimationCurve SlopeCurve
+    {
+        get
+        {
+            if (_slopeCurve == null || _slopeCurve.length == 0)
+                _slopeCurve = AnimationCurve.Constant(0f, 1f, 1f);
+            return _slopeCurve;
+        }
+        set => _slopeCurve = value ?? AnimationCurve.Constant(0f, 1f, 1f);
+    }
+
+    /// <summary>
+    /// Retorna true se houver qualquer regra não-neutra configurada (pesos por camada, altitude ou inclinação).
+    /// </summary>
+    public bool HasActiveRules =>
+        (_layerWeights != null && _layerWeights.Count > 0) ||
+        _useAltitudeFilter ||
+        _useSlopeFilter;
+
+    /// <summary>
+    /// Avalia o multiplicador ambiental [0..1] da espécie no ponto informado.
+    /// Retorna 0 estrito fora das faixas proibidas de camada, altitude ou inclinação.
+    /// </summary>
+    public float EvaluateHabitatMultiplier(float[] alphamapWeights, int alphamapLayerCount, float altitudeMeters, float slopeDegrees)
+    {
+        float factor = 1f;
+
+        if (_layerWeights != null && _layerWeights.Count > 0 && alphamapWeights != null && alphamapLayerCount > 0)
+        {
+            float layerAffinity = 0f;
+            for (int i = 0; i < _layerWeights.Count; i++)
+            {
+                int idx = _layerWeights[i].LayerIndex;
+                if (idx >= 0 && idx < alphamapLayerCount)
+                {
+                    layerAffinity += alphamapWeights[idx] * _layerWeights[i].Weight;
+                }
+            }
+            factor *= Mathf.Clamp01(layerAffinity);
+            if (factor <= 1e-6f)
+                return 0f;
+        }
+
+        if (_useAltitudeFilter)
+        {
+            float minAlt = Mathf.Min(_minAltitudeMeters, _maxAltitudeMeters);
+            float maxAlt = Mathf.Max(_minAltitudeMeters, _maxAltitudeMeters);
+            if (altitudeMeters < minAlt || altitudeMeters > maxAlt)
+                return 0f;
+
+            float span = maxAlt - minAlt;
+            float t = span > 1e-4f ? Mathf.Clamp01((altitudeMeters - minAlt) / span) : 0.5f;
+            factor *= Mathf.Clamp01(AltitudeCurve.Evaluate(t));
+            if (factor <= 1e-6f)
+                return 0f;
+        }
+
+        if (_useSlopeFilter)
+        {
+            float minSlope = Mathf.Min(MinSlopeDegrees, MaxSlopeDegrees);
+            float maxSlope = Mathf.Max(MinSlopeDegrees, MaxSlopeDegrees);
+            if (slopeDegrees < minSlope || slopeDegrees > maxSlope)
+                return 0f;
+
+            float span = maxSlope - minSlope;
+            float t = span > 1e-4f ? Mathf.Clamp01((slopeDegrees - minSlope) / span) : 0.5f;
+            factor *= Mathf.Clamp01(SlopeCurve.Evaluate(t));
+            if (factor <= 1e-6f)
+                return 0f;
+        }
+
+        return factor;
+    }
+
+    /// <summary>
+    /// Cria uma curva suave em trapézio (0 -> 1 -> 1 -> 0) útil para transições graduais de altitude ou inclinação.
+    /// </summary>
+    public static AnimationCurve CreateSmoothBandCurve(float fadeInFraction = 0.2f, float fadeOutFraction = 0.2f)
+    {
+        float fIn = Mathf.Clamp(fadeInFraction, 0f, 0.49f);
+        float fOut = Mathf.Clamp(fadeOutFraction, 0f, 0.49f);
+        List<Keyframe> keys = new List<Keyframe>(4);
+        if (fIn > 0.001f)
+        {
+            keys.Add(new Keyframe(0f, 0f));
+            keys.Add(new Keyframe(fIn, 1f));
+        }
+        else
+        {
+            keys.Add(new Keyframe(0f, 1f));
+        }
+
+        if (fOut > 0.001f)
+        {
+            keys.Add(new Keyframe(1f - fOut, 1f));
+            keys.Add(new Keyframe(1f, 0f));
+        }
+        else
+        {
+            keys.Add(new Keyframe(1f, 1f));
+        }
+
+        return new AnimationCurve(keys.ToArray());
+    }
+
+    public GrassSpeciesHabitatSettings Clone()
+    {
+        List<GrassSpeciesLayerWeight> lwCopy = new List<GrassSpeciesLayerWeight>();
+        if (_layerWeights != null)
+        {
+            for (int i = 0; i < _layerWeights.Count; i++)
+                lwCopy.Add(_layerWeights[i]);
+        }
+
+        return new GrassSpeciesHabitatSettings
+        {
+            _layerWeights = lwCopy,
+            _useAltitudeFilter = _useAltitudeFilter,
+            _minAltitudeMeters = _minAltitudeMeters,
+            _maxAltitudeMeters = _maxAltitudeMeters,
+            _altitudeCurve = new AnimationCurve(AltitudeCurve.keys),
+            _useSlopeFilter = _useSlopeFilter,
+            _minSlopeDegrees = _minSlopeDegrees,
+            _maxSlopeDegrees = _maxSlopeDegrees,
+            _slopeCurve = new AnimationCurve(SlopeCurve.keys)
+        };
+    }
+}
+
+/// <summary>
 /// Perfil reutilizável de aparência, gradiente, variação e tufo por espécie (Entregas 2 e 3).
 /// Usa ProfileId estável para manter referências intactas ao reordenar a lista de espécies.
 /// </summary>
@@ -287,6 +522,7 @@ public class GrassSpeciesAppearance
     [Range(0f, 0.5f)] [SerializeField] private float _maxBrightnessShift = 0.15f;
     [Range(0.05f, 10f)] [SerializeField] private float _speciesWeight = 1f;
     [SerializeField] private GrassClumpSettings _clumpSettings = new GrassClumpSettings();
+    [SerializeField] private GrassSpeciesHabitatSettings _habitatSettings = new GrassSpeciesHabitatSettings();
 
     public string ProfileId
     {
@@ -368,6 +604,17 @@ public class GrassSpeciesAppearance
         set => _clumpSettings = value ?? new GrassClumpSettings();
     }
 
+    public GrassSpeciesHabitatSettings HabitatSettings
+    {
+        get
+        {
+            if (_habitatSettings == null)
+                _habitatSettings = new GrassSpeciesHabitatSettings();
+            return _habitatSettings;
+        }
+        set => _habitatSettings = value ?? new GrassSpeciesHabitatSettings();
+    }
+
     /// <summary>
     /// Avalia a cor média representativa da espécie (ponderada do meio até a ponta) em espaço sRGB.
     /// </summary>
@@ -390,7 +637,8 @@ public class GrassSpeciesAppearance
         GrassSpeciesAppearance appearance = new GrassSpeciesAppearance
         {
             _profileId = Guid.NewGuid().ToString("N"),
-            _clumpSettings = new GrassClumpSettings()
+            _clumpSettings = new GrassClumpSettings(),
+            _habitatSettings = new GrassSpeciesHabitatSettings()
         };
         appearance.ApplyPreset(preset);
         return appearance;
@@ -457,7 +705,8 @@ public class GrassSpeciesAppearance
             _maxSaturationShift = _maxSaturationShift,
             _maxBrightnessShift = _maxBrightnessShift,
             _speciesWeight = _speciesWeight,
-            _clumpSettings = ClumpSettings.Clone()
+            _clumpSettings = ClumpSettings.Clone(),
+            _habitatSettings = HabitatSettings.Clone()
         };
     }
 
