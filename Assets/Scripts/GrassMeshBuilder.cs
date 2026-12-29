@@ -1,14 +1,30 @@
 using UnityEngine;
 using System.Collections.Generic;
+using System.Diagnostics;
 
 /// <summary>
-/// Responsável por gerar os vértices, triângulos e malhas (Meshes) da grama.
+/// Construtor de malhas por chunk (caminho de compatibilidade) e fábrica de meshes de referência compartilhadas
+/// por espécie, tufo (3/5/8 folhas) e nível de LOD geométrico (5/3/1 triângulos).
 /// </summary>
 public class GrassMeshBuilder
 {
+    public const int BytesPerVertexBase = 12 + 12 + 8 + 16; // Position + Normal + UV0 + Color
+    public const int BytesPerVertexUV1 = 16; // Vector4 float32
+    public const int BytesPerVertexUV2 = 8;  // Vector2 float32 (species LUT row V + local blade rand)
+    public const int DefaultMaxRetainedVertexCapacity = 65536;
+
     private readonly TerrainDataProcessor _terrainProcessor;
     private readonly Transform _parentContainerTransform;
     private readonly Material _grassMaterial;
+
+    // Listas reutilizadas entre chunks (reduz pico de alocação)
+    private readonly List<Vector3> _verticesBuffer = new List<Vector3>(4096);
+    private readonly List<int> _trianglesBuffer = new List<int>(8192);
+    private readonly List<Vector2> _uv0Buffer = new List<Vector2>(4096);
+    private readonly List<Vector4> _uv1Buffer = new List<Vector4>(4096);
+    private readonly List<Vector2> _uv2Buffer = new List<Vector2>(4096);
+    private readonly List<Color> _colorsBuffer = new List<Color>(4096);
+    private readonly List<GrassBladeSample> _sampleBatchBuffer = new List<GrassBladeSample>(1024);
 
     public GrassMeshBuilder(TerrainDataProcessor terrainProcessor, Transform parentContainerTransform, Material grassMaterial)
     {
@@ -17,11 +33,41 @@ public class GrassMeshBuilder
         _grassMaterial = grassMaterial;
     }
 
+    public long EstimateReusableBuffersBytes()
+    {
+        return (long)_verticesBuffer.Capacity * 12L +
+               (long)_trianglesBuffer.Capacity * 4L +
+               (long)_uv0Buffer.Capacity * 8L +
+               (long)_uv1Buffer.Capacity * 16L +
+               (long)_uv2Buffer.Capacity * 8L +
+               (long)_colorsBuffer.Capacity * 16L +
+               (long)_sampleBatchBuffer.Capacity * 72L;
+    }
+
+    public void TrimReusableBuffers(int maxRetainedVertices = DefaultMaxRetainedVertexCapacity)
+    {
+        _verticesBuffer.Clear();
+        _trianglesBuffer.Clear();
+        _uv0Buffer.Clear();
+        _uv1Buffer.Clear();
+        _uv2Buffer.Clear();
+        _colorsBuffer.Clear();
+        _sampleBatchBuffer.Clear();
+
+        if (_verticesBuffer.Capacity > maxRetainedVertices) _verticesBuffer.Capacity = maxRetainedVertices;
+        if (_trianglesBuffer.Capacity > maxRetainedVertices * 2) _trianglesBuffer.Capacity = maxRetainedVertices * 2;
+        if (_uv0Buffer.Capacity > maxRetainedVertices) _uv0Buffer.Capacity = maxRetainedVertices;
+        if (_uv1Buffer.Capacity > maxRetainedVertices) _uv1Buffer.Capacity = maxRetainedVertices;
+        if (_uv2Buffer.Capacity > maxRetainedVertices) _uv2Buffer.Capacity = maxRetainedVertices;
+        if (_colorsBuffer.Capacity > maxRetainedVertices) _colorsBuffer.Capacity = maxRetainedVertices;
+        if (_sampleBatchBuffer.Capacity > maxRetainedVertices / 4) _sampleBatchBuffer.Capacity = maxRetainedVertices / 4;
+    }
+
     public List<GrassChunk> BuildGrassChunksList(
-        int chunkSize, 
-        int grassDensity, 
-        float leafDispersion, 
-        List<GrassLayerConfig> grassLayersList, 
+        int chunkSize,
+        int grassDensity,
+        float leafDispersion,
+        List<GrassLayerConfig> grassLayersList,
         List<BladeType> bladeTypesList,
         float minTextureWeight,
         float perlinNoiseScale,
@@ -30,261 +76,593 @@ public class GrassMeshBuilder
         int maxVerticesPerChunk,
         float terrainNormalBlend,
         float minScaleMultiplier,
-        float maxScaleMultiplier)
+        float maxScaleMultiplier,
+        bool hasTerrainColorMap,
+        float deformationBoundsPadding,
+        out GrassGenerationMetrics metrics,
+        int randomSeed = 1337,
+        int generationId = 1,
+        bool markNoLongerReadableInRuntime = false,
+        long maxMemoryBudgetBytes = 0L,
+        GrassDistributionMode distributionMode = GrassDistributionMode.LegacyIndividual,
+        float targetBladesPerSquareMeter = 12f)
     {
-        List<GrassChunk> generatedChunksList = new List<GrassChunk>();
-        
-        int chunkCountX = Mathf.CeilToInt((float)_terrainProcessor.TerrainWidth / chunkSize);
-        int chunkCountZ = Mathf.CeilToInt((float)_terrainProcessor.TerrainHeight / chunkSize);
+        Stopwatch sw = Stopwatch.StartNew();
 
-        for (int chunkX = 0; chunkX < chunkCountX; chunkX++)
+        metrics = new GrassGenerationMetrics
         {
-            for (int chunkZ = 0; chunkZ < chunkCountZ; chunkZ++)
+            RequestedRenderingMode = GrassRenderingMode.ChunkMeshes,
+            ActiveRenderingMode = GrassRenderingMode.ChunkMeshes,
+            ActiveDistributionMode = distributionMode,
+            ActiveInstanceFormat = GrassInstanceFormat.Full32Bytes,
+            IsStreamingEnabled = false,
+            RandomSeed = randomSeed,
+            GeneratedWithColorMap = hasTerrainColorMap,
+            HasLegacyMeshesWithoutUV1 = false
+        };
+
+        List<GrassChunk> generatedChunksList = new List<GrassChunk>();
+
+        if (bladeTypesList == null || bladeTypesList.Count == 0)
+        {
+            UnityEngine.Debug.LogWarning("GrassMeshBuilder: Nenhum BladeType configurado. Geração abortada.");
+            return generatedChunksList;
+        }
+
+        GrassDistributionSettings settings = new GrassDistributionSettings
+        {
+            ChunkSize = Mathf.Max(1, chunkSize),
+            GrassDensity = Mathf.Max(1, grassDensity),
+            TargetBladesPerSquareMeter = Mathf.Max(0.1f, targetBladesPerSquareMeter),
+            DistributionMode = distributionMode,
+            LeafDispersion = Mathf.Max(0f, leafDispersion),
+            MinTextureWeight = minTextureWeight,
+            PerlinNoiseScale = perlinNoiseScale,
+            ClumpingScale = clumpingScale,
+            MinimumAcceptableNoise = minimumAcceptableNoise,
+            TerrainNormalBlend = terrainNormalBlend,
+            MinScaleMultiplier = minScaleMultiplier,
+            MaxScaleMultiplier = maxScaleMultiplier,
+            HasTerrainColorMap = hasTerrainColorMap,
+            Seed = randomSeed
+        };
+
+        GrassDistributionSampler sampler = new GrassDistributionSampler(_terrainProcessor, grassLayersList, bladeTypesList, settings);
+        sampler.GetChunkGridDimensions(settings.ChunkSize, out int chunkCountX, out int chunkCountZ);
+
+        // Pré-calcula layouts locais de tufos por espécie para reuso rápido
+        ClumpBladeLayout[][] speciesClumpLayouts = BuildSpeciesClumpLayoutsCache(bladeTypesList, randomSeed);
+        long peakBytes = 0L;
+
+        try
+        {
+            for (int chunkX = 0; chunkX < chunkCountX; chunkX++)
             {
-                GrassChunk chunk = GenerateSingleChunk(chunkX, chunkZ, chunkSize, grassDensity, leafDispersion, 
-                    grassLayersList, bladeTypesList, minTextureWeight,
-                    perlinNoiseScale, clumpingScale, minimumAcceptableNoise, maxVerticesPerChunk,
-                    terrainNormalBlend, minScaleMultiplier, maxScaleMultiplier);
-                if (chunk != null)
+                for (int chunkZ = 0; chunkZ < chunkCountZ; chunkZ++)
                 {
-                    generatedChunksList.Add(chunk);
+                    int requestedRecords = sampler.SampleChunk(chunkX, chunkZ, settings.ChunkSize, _sampleBatchBuffer, out _);
+                    int requestedBlades = CountTotalBladesInBatch(_sampleBatchBuffer);
+                    metrics.PotentialBlades += requestedBlades;
+
+                    if (requestedRecords == 0)
+                        continue;
+
+                    if (maxMemoryBudgetBytes > 0L)
+                    {
+                        BladeType firstBlade = bladeTypesList[0];
+                        int estVertsPerBlade = (firstBlade.SegmentsList != null ? firstBlade.SegmentsList.Count : 0) * 4 + 3;
+                        int estBlades = Mathf.Min(requestedBlades, Mathf.Max(1, maxVerticesPerChunk / Mathf.Max(3, estVertsPerBlade)));
+                        long estChunkBytes = (long)estBlades * estVertsPerBlade * (BytesPerVertexBase + BytesPerVertexUV1 + BytesPerVertexUV2 + 4L);
+
+                        if (metrics.EstimatedMeshMemoryBytes + estChunkBytes > maxMemoryBudgetBytes)
+                        {
+                            metrics.BudgetExceeded = true;
+                            metrics.GenerationAbortedByBudget = true;
+                            metrics.AbortReason = $"Orçamento de {maxMemoryBudgetBytes / (1024f * 1024f):F1} MiB atingido no chunk ({chunkX},{chunkZ}) com {metrics.ResidentBlades:N0} folhas.";
+                            break;
+                        }
+                    }
+
+                    GrassChunk chunk = BuildChunkFromSamples(
+                        chunkX, chunkZ,
+                        _sampleBatchBuffer,
+                        bladeTypesList,
+                        speciesClumpLayouts,
+                        maxVerticesPerChunk,
+                        hasTerrainColorMap,
+                        deformationBoundsPadding,
+                        generationId,
+                        markNoLongerReadableInRuntime,
+                        ref metrics
+                    );
+
+                    if (chunk != null)
+                    {
+                        generatedChunksList.Add(chunk);
+                    }
+
+                    long currentPeak = metrics.EstimatedMeshMemoryBytes + EstimateReusableBuffersBytes();
+                    if (currentPeak > peakBytes) peakBytes = currentPeak;
                 }
+
+                if (metrics.GenerationAbortedByBudget)
+                    break;
             }
         }
+        finally
+        {
+            TrimReusableBuffers();
+        }
+
+        sw.Stop();
+        metrics.TotalChunks = generatedChunksList.Count;
+        metrics.ResidentChunks = generatedChunksList.Count;
+        metrics.VisibleChunks = generatedChunksList.Count;
+        metrics.TotalBlades = metrics.ResidentBlades;
+        metrics.DrawnBlades = metrics.ResidentBlades;
+        metrics.DrawnClumps = metrics.ResidentClumps;
+        metrics.EstimatedDrawnTriangles = metrics.TotalTriangles;
+        metrics.OwnedMeshCount = generatedChunksList.Count;
+        metrics.CpuStagingBufferBytes = EstimateReusableBuffersBytes();
+        metrics.PeakGenerationMemoryBytes = peakBytes;
+        metrics.LastGenerationTimeMs = (float)sw.Elapsed.TotalMilliseconds;
 
         return generatedChunksList;
     }
 
-    private GrassChunk GenerateSingleChunk(
-        int chunkX, int chunkZ, int chunkSize, int grassDensity, float leafDispersion, 
-        List<GrassLayerConfig> grassLayersList, List<BladeType> bladeTypesList, float minTextureWeight,
-        float perlinNoiseScale, float clumpingScale, float minimumAcceptableNoise, int maxVerticesPerChunk,
-        float terrainNormalBlend, float minScaleMultiplier, float maxScaleMultiplier)
+    /// <summary>
+    /// Constrói uma prévia temporária limitada a uma região (ex.: até 32×32 m) usando o mesmo sampler e seed do campo.
+    /// </summary>
+    public GrassChunk BuildLocalPreviewRegion(
+        GrassDistributionSampler sampler,
+        List<BladeType> bladeTypesList,
+        Vector3 worldCenter,
+        float regionSizeMeters,
+        int maxVertices,
+        bool hasTerrainColorMap,
+        float deformationBoundsPadding,
+        int randomSeed,
+        out int previewBladesCount)
     {
-        List<Vector3> verticesList = new List<Vector3>();
-        List<int> trianglesList = new List<int>();
-        List<Vector2> uvsList = new List<Vector2>();
-        List<Color> colorsList = new List<Color>();
+        previewBladesCount = 0;
+        if (sampler == null || bladeTypesList == null || bladeTypesList.Count == 0)
+            return null;
 
-        int xStart = chunkX * chunkSize;
-        int xEnd = Mathf.Min(xStart + chunkSize, _terrainProcessor.TerrainWidth);
-        int zStart = chunkZ * chunkSize;
-        int zEnd = Mathf.Min(zStart + chunkSize, _terrainProcessor.TerrainHeight);
+        float halfSize = Mathf.Clamp(regionSizeMeters, 4f, 32f) * 0.5f;
+        Vector2 minLocal = _terrainProcessor.WorldToTerrainLocalXZ(worldCenter - new Vector3(halfSize, 0f, halfSize));
+        Vector2 maxLocal = _terrainProcessor.WorldToTerrainLocalXZ(worldCenter + new Vector3(halfSize, 0f, halfSize));
 
-        Vector3 chunkCenterPosition = Vector3.zero;
-        int grassCount = 0;
+        float cellScaleX = _terrainProcessor.TerrainSize.x > 0.0001f ? _terrainProcessor.TerrainWidth / _terrainProcessor.TerrainSize.x : 1f;
+        float cellScaleZ = _terrainProcessor.TerrainSize.z > 0.0001f ? _terrainProcessor.TerrainHeight / _terrainProcessor.TerrainSize.z : 1f;
 
-        for (int x = xStart; x < xEnd; x++)
+        int x0 = Mathf.Clamp(Mathf.FloorToInt(minLocal.x * cellScaleX), 0, _terrainProcessor.TerrainWidth);
+        int x1 = Mathf.Clamp(Mathf.CeilToInt(maxLocal.x * cellScaleX), x0, _terrainProcessor.TerrainWidth);
+        int z0 = Mathf.Clamp(Mathf.FloorToInt(minLocal.y * cellScaleZ), 0, _terrainProcessor.TerrainHeight);
+        int z1 = Mathf.Clamp(Mathf.CeilToInt(maxLocal.y * cellScaleZ), z0, _terrainProcessor.TerrainHeight);
+
+        sampler.SampleCellRange(x0, x1, z0, z1, _sampleBatchBuffer, out _);
+        if (_sampleBatchBuffer.Count == 0)
+            return null;
+
+        ClumpBladeLayout[][] layouts = BuildSpeciesClumpLayoutsCache(bladeTypesList, randomSeed);
+        GrassGenerationMetrics tempMetrics = default;
+        GrassChunk previewChunk = BuildChunkFromSamples(
+            0, 0,
+            _sampleBatchBuffer,
+            bladeTypesList,
+            layouts,
+            maxVertices,
+            hasTerrainColorMap,
+            deformationBoundsPadding,
+            generationId: -1,
+            markNoLongerReadableInRuntime: false,
+            ref tempMetrics
+        );
+
+        previewBladesCount = tempMetrics.ResidentBlades;
+        TrimReusableBuffers();
+        return previewChunk;
+    }
+
+    private GrassChunk BuildChunkFromSamples(
+        int chunkX,
+        int chunkZ,
+        List<GrassBladeSample> samples,
+        List<BladeType> bladeTypesList,
+        ClumpBladeLayout[][] speciesClumpLayouts,
+        int maxVerticesPerChunk,
+        bool hasTerrainColorMap,
+        float deformationBoundsPadding,
+        int generationId,
+        bool markNoLongerReadableInRuntime,
+        ref GrassGenerationMetrics metrics)
+    {
+        _verticesBuffer.Clear();
+        _trianglesBuffer.Clear();
+        _uv0Buffer.Clear();
+        _uv1Buffer.Clear();
+        _uv2Buffer.Clear();
+        _colorsBuffer.Clear();
+
+        Vector3 chunkCenterAccumulator = Vector3.zero;
+        int emittedBlades = 0;
+        int emittedClumps = 0;
+        int speciesCount = Mathf.Max(1, bladeTypesList.Count);
+
+        for (int i = 0; i < samples.Count; i++)
         {
-            for (int z = zStart; z < zEnd; z++)
+            GrassBladeSample sample = samples[i];
+            int profileIdx = Mathf.Clamp(sample.BladeTypeIndex, 0, bladeTypesList.Count - 1);
+            BladeType selectedType = bladeTypesList[profileIdx];
+            float speciesRowV = (profileIdx + 0.5f) / speciesCount;
+
+            if (_verticesBuffer.Count >= maxVerticesPerChunk)
             {
-                if (verticesList.Count >= maxVerticesPerChunk) break;
+                metrics.TruncatedBladesByVertexLimit += Mathf.Max(1, sample.ClumpBladeCount);
+                continue;
+            }
 
-                // Pula células que não passam nos filtros de ruído e textura
-                if (!TryGetCellData(x, z, perlinNoiseScale, clumpingScale, minimumAcceptableNoise,
-                    grassLayersList, minTextureWeight, out Color terrainColor, out Vector3 basePosition, out Quaternion blendedRotation, terrainNormalBlend))
-                    continue;
+            if (sample.ClumpBladeCount > 1 && speciesClumpLayouts != null && profileIdx < speciesClumpLayouts.Length)
+            {
+                ClumpBladeLayout[] clumpLayout = speciesClumpLayouts[profileIdx];
+                float radiusRatio = selectedType.ClumpSettings.ClumpRadius > 0.0001f
+                    ? (sample.EffectiveClumpRadius / selectedType.ClumpSettings.ClumpRadius)
+                    : 1f;
 
-                PopulateCellWithBlades(verticesList, trianglesList, uvsList, colorsList,
-                    basePosition, blendedRotation, terrainColor,
-                    grassDensity, leafDispersion, minScaleMultiplier, maxScaleMultiplier,
-                    bladeTypesList, maxVerticesPerChunk,
-                    ref chunkCenterPosition, ref grassCount);
+                int bladesAddedInClump = 0;
+                for (int b = 0; b < clumpLayout.Length; b++)
+                {
+                    if (_verticesBuffer.Count >= maxVerticesPerChunk)
+                    {
+                        metrics.TruncatedBladesByVertexLimit += clumpLayout.Length - b;
+                        break;
+                    }
+
+                    ClumpBladeLayout bl = clumpLayout[b];
+                    Vector3 worldOffset = sample.FinalRotation * (bl.LocalRootOffset * (sample.Scale * radiusRatio));
+                    Vector3 bladeRootWorld = sample.RootWorldPosition + worldOffset;
+                    // Ancora cada folha do tufo na superfície local do terreno
+                    if (_terrainProcessor.IsInsideTerrainXZ(bladeRootWorld))
+                    {
+                        bladeRootWorld.y = _terrainProcessor.GetSampledHeight(bladeRootWorld);
+                    }
+
+                    Quaternion bladeRot = sample.FinalRotation * bl.LocalRotation;
+                    float bladeScale = sample.Scale * bl.LocalScale;
+
+                    BuildBladeGeometry(
+                        _verticesBuffer, _trianglesBuffer, _uv0Buffer, _uv1Buffer, _uv2Buffer, _colorsBuffer,
+                        bladeRootWorld, sample.BladeRandom01, speciesRowV, bl.LocalRandom01,
+                        bladeRot, sample.BaseColor, bladeScale, selectedType, maxSegments: int.MaxValue
+                    );
+
+                    chunkCenterAccumulator += bladeRootWorld;
+                    emittedBlades++;
+                    bladesAddedInClump++;
+                }
+
+                // Preenchimento fixo opcional de raízes em ChunkMeshes (1 triângulo por folha curta, ancorado na superfície)
+                GrassRootFillSettings rf = selectedType.ClumpSettings.RootFill;
+                if (rf.Enabled && rf.MaxFillBlades > 0 && bladesAddedInClump > 0)
+                {
+                    ClumpBladeLayout[] fillLayout = GrassDistributionSampler.ComputeClumpFillBladeLayouts(
+                        selectedType.ClumpSettings, rf.MaxFillBlades, variantSeed: profileIdx * 31);
+                    for (int f = 0; f < fillLayout.Length; f++)
+                    {
+                        if (_verticesBuffer.Count + 3 >= maxVerticesPerChunk)
+                            break;
+
+                        ClumpBladeLayout fl = fillLayout[f];
+                        Vector3 worldOffset = sample.FinalRotation * (fl.LocalRootOffset * (sample.Scale * radiusRatio));
+                        Vector3 fillRootWorld = sample.RootWorldPosition + worldOffset;
+                        if (_terrainProcessor.IsInsideTerrainXZ(fillRootWorld))
+                        {
+                            fillRootWorld.y = _terrainProcessor.GetSampledHeight(fillRootWorld);
+                        }
+
+                        Quaternion fillRot = sample.FinalRotation * fl.LocalRotation;
+                        float fillHeightScale = sample.Scale * fl.LocalScale;
+                        BuildBladeGeometry(
+                            _verticesBuffer, _trianglesBuffer, _uv0Buffer, _uv1Buffer, _uv2Buffer, _colorsBuffer,
+                            fillRootWorld, sample.BladeRandom01, speciesRowV, fl.LocalRandom01,
+                            fillRot, sample.BaseColor, fillHeightScale, selectedType, maxSegments: 0, widthScale: fl.WidthScale
+                        );
+                    }
+                }
+
+                if (bladesAddedInClump > 0)
+                    emittedClumps++;
+            }
+            else
+            {
+                BuildBladeGeometry(
+                    _verticesBuffer, _trianglesBuffer, _uv0Buffer, _uv1Buffer, _uv2Buffer, _colorsBuffer,
+                    sample.RootWorldPosition, sample.BladeRandom01, speciesRowV, sample.BladeRandom01,
+                    sample.FinalRotation, sample.BaseColor, sample.Scale, selectedType, maxSegments: int.MaxValue
+                );
+
+                chunkCenterAccumulator += sample.RootWorldPosition;
+                emittedBlades++;
+                emittedClumps++;
             }
         }
 
-        if (verticesList.Count > 0)
-        {
-            chunkCenterPosition /= grassCount;
-            return CreateChunkGameObject(chunkX, chunkZ, verticesList, trianglesList, uvsList, colorsList, chunkCenterPosition);
-        }
+        if (_verticesBuffer.Count == 0 || emittedBlades == 0)
+            return null;
 
-        return null;
-    }
+        Vector3 chunkCenterPosition = chunkCenterAccumulator / emittedBlades;
 
-    /// <summary>
-    /// Valida se uma célula do terreno deve receber grama e extrai os dados necessários para o posicionamento.
-    /// Retorna false se o ruído ou a textura não atingirem os limiares mínimos.
-    /// </summary>
-    private bool TryGetCellData(
-        int x, int z,
-        float perlinNoiseScale, float clumpingScale, float minimumAcceptableNoise,
-        List<GrassLayerConfig> grassLayersList, float minTextureWeight,
-        out Color terrainColor, out Vector3 basePosition, out Quaternion blendedRotation,
-        float terrainNormalBlend)
-    {
-        terrainColor = Color.black;
-        basePosition = Vector3.zero;
-        blendedRotation = Quaternion.identity;
+        int vertexCount = _verticesBuffer.Count;
+        int indexCount = _trianglesBuffer.Count;
+        int bytesPerIndex = vertexCount > 65000 ? 4 : 2;
 
-        float normalizedX = (float)x / _terrainProcessor.TerrainWidth;
-        float normalizedZ = (float)z / _terrainProcessor.TerrainHeight;
+        metrics.ResidentBlades += emittedBlades;
+        metrics.ResidentClumps += emittedClumps;
+        metrics.TotalVertices += vertexCount;
+        metrics.TotalTriangles += indexCount / 3;
+        metrics.EstimatedUV1MemoryBytes += (long)vertexCount * BytesPerVertexUV1;
+        metrics.EstimatedMeshMemoryBytes += (long)vertexCount * (BytesPerVertexBase + BytesPerVertexUV1 + BytesPerVertexUV2) + (long)indexCount * bytesPerIndex;
 
-        if (!PassesNoiseFilter(normalizedX, normalizedZ, perlinNoiseScale, clumpingScale, minimumAcceptableNoise))
-            return false;
-
-        if (!_terrainProcessor.HasValidTerrainColor(normalizedX, normalizedZ, grassLayersList, minTextureWeight, out terrainColor))
-            return false;
-
-        float worldX = normalizedX * _terrainProcessor.TerrainWidth;
-        float worldZ = normalizedZ * _terrainProcessor.TerrainHeight;
-        float worldY = _terrainProcessor.GetSampledHeight(new Vector3(worldX, 0, worldZ));
-
-        basePosition = new Vector3(worldX, worldY, worldZ);
-
-        // Mescla a rotação da inclinação do terreno com a vertical absoluta (solução para encostas íngremes)
-        Vector3 terrainNormal = _terrainProcessor.GetInterpolatedNormal(normalizedX, normalizedZ);
-        Quaternion slopeRotation = Quaternion.FromToRotation(Vector3.up, terrainNormal);
-        blendedRotation = Quaternion.Slerp(Quaternion.identity, slopeRotation, terrainNormalBlend);
-
-        return true;
-    }
-
-    /// <summary>
-    /// Calcula o score combinado de Perlin e Voronoi e verifica se ultrapassa o limiar mínimo.
-    /// </summary>
-    private bool PassesNoiseFilter(
-        float normalizedX, float normalizedZ,
-        float perlinNoiseScale, float clumpingScale, float minimumAcceptableNoise)
-    {
-        float baseNoise = Mathf.PerlinNoise(normalizedX * perlinNoiseScale, normalizedZ * perlinNoiseScale);
-        float clumpingNoise = VoronoiNoiseGenerator.CalculateGrassClumps(normalizedX, normalizedZ, clumpingScale);
-        float finalNoiseScore = baseNoise * Mathf.Lerp(1.0f, clumpingNoise, 0.5f);
-
-        return finalNoiseScore > minimumAcceptableNoise;
-    }
-
-    /// <summary>
-    /// Itera pela densidade configurada e planta lâminas individuais em uma célula aprovada.
-    /// Atualiza o centro acumulado do chunk e o contador total de lâminas por referência.
-    /// </summary>
-    private void PopulateCellWithBlades(
-        List<Vector3> verticesList, List<int> trianglesList, List<Vector2> uvsList, List<Color> colorsList,
-        Vector3 basePosition, Quaternion blendedRotation, Color terrainColor,
-        int grassDensity, float leafDispersion, float minScaleMultiplier, float maxScaleMultiplier,
-        List<BladeType> bladeTypesList, int maxVerticesPerChunk,
-        ref Vector3 chunkCenterPosition, ref int grassCount)
-    {
-        for (int i = 0; i < grassDensity; i++)
-        {
-            if (verticesList.Count >= maxVerticesPerChunk) break;
-
-            BladeType selectedType = bladeTypesList[0];
-
-            float plantProbabilityChance = Mathf.Clamp01(selectedType.DensityMultiplier / 5f);
-            if (Random.value > plantProbabilityChance) continue;
-
-            Vector3 instancePosition = CalculateBladePosition(basePosition, leafDispersion);
-
-            Quaternion yawRotation = Quaternion.Euler(0, Random.Range(0, 360), 0);
-            Quaternion finalRotation = blendedRotation * yawRotation;
-
-            // Aplica uma escala orgânica aleatória para cada lâmina
-            float randomScale = Random.Range(minScaleMultiplier, maxScaleMultiplier);
-
-            BuildBladeGeometry(verticesList, trianglesList, uvsList, colorsList,
-                instancePosition, finalRotation, terrainColor, randomScale, selectedType);
-
-            chunkCenterPosition += instancePosition;
-            grassCount++;
-        }
-    }
-
-    /// <summary>
-    /// Calcula a posição final de uma lâmina aplicando dispersão aleatória e reamostrando a altura do terreno.
-    /// </summary>
-    private Vector3 CalculateBladePosition(Vector3 basePosition, float leafDispersion)
-    {
-        Vector3 instancePosition = basePosition + new Vector3(
-            Random.Range(-leafDispersion, leafDispersion), 0,
-            Random.Range(-leafDispersion, leafDispersion)
+        return CreateChunkGameObject(
+            chunkX, chunkZ,
+            emittedBlades,
+            chunkCenterPosition,
+            deformationBoundsPadding,
+            generationId,
+            hasTerrainColorMap,
+            markNoLongerReadableInRuntime
         );
-        instancePosition.y = _terrainProcessor.GetSampledHeight(instancePosition);
-
-        return instancePosition;
     }
 
     /// <summary>
-    /// Prepara a cor inicial e inicia o processo recursivo de construção da lâmina.
+    /// Constrói uma mesh de referência compartilhada para um perfil BladeType (1 folha, LOD 0).
     /// </summary>
-    private void BuildBladeGeometry(
-        List<Vector3> verticesList, List<int> trianglesList, List<Vector2> uvsList, List<Color> colorsList,
-        Vector3 position, Quaternion rotation, Color baseColor, float scale, BladeType type)
+    public static Mesh BuildSharedReferenceBladeMesh(BladeType type, string meshName = "GrassReferenceBladeMesh")
     {
-        float hue;
-        float saturation;
-        float brightnessValue;
-        
-        Color.RGBToHSV(baseColor, out hue, out saturation, out brightnessValue);
+        return BuildSharedLodReferenceMesh(type, geometryTier: 0, clumpBladeCount: 1, variantSeed: 0, meshName: meshName);
+    }
 
+    /// <summary>
+    /// Constrói uma mesh de referência compartilhada para uma espécie, nível de LOD geométrico
+    /// (0 = 5 triângulos / 2 segs, 1 = 3 triângulos / 1 seg, 2 = 1 triângulo / 0 segs), contagem de folhas principais
+    /// e contagem opcional de folhas curtas de preenchimento de raiz (1 triângulo cada).
+    /// UV1.xyz = raiz local da folha relativa ao pivô do tufo; UV1.w = identidade local estável.
+    /// UV2 = (isFillBlade, windResponseScale, outgoingShrinkStartDist, outgoingShrinkEndDist) — custo zero nos registros GPU de 16/32 B.
+    /// </summary>
+    public static Mesh BuildSharedLodReferenceMesh(
+        BladeType type,
+        int geometryTier,
+        int clumpBladeCount,
+        int variantSeed = 0,
+        string meshName = "GrassLodReferenceMesh",
+        int fillBladeCount = 0,
+        int nextBandPrimaryCount = -1,
+        int nextBandFillCount = -1,
+        float shrinkStartDist = 99999f,
+        float shrinkEndDist = 99999f)
+    {
+        int maxSegments = geometryTier <= 0 ? 2 : (geometryTier == 1 ? 1 : 0);
+        int safePrimary = Mathf.Max(1, clumpBladeCount);
+        int safeFill = Mathf.Max(0, fillBladeCount);
+
+        List<Vector3> verts = new List<Vector3>(safePrimary * 12 + safeFill * 3);
+        List<int> tris = new List<int>(safePrimary * 15 + safeFill * 3);
+        List<Vector2> uv0 = new List<Vector2>(safePrimary * 12 + safeFill * 3);
+        List<Vector4> uv1 = new List<Vector4>(safePrimary * 12 + safeFill * 3);
+        List<Vector2> uv2Unused = new List<Vector2>(safePrimary * 12 + safeFill * 3);
+        List<Vector4> uv2RefMeta = new List<Vector4>(safePrimary * 12 + safeFill * 3);
+        List<Vector4> uv3Lateral = new List<Vector4>(safePrimary * 12 + safeFill * 3);
+        List<Vector4> uv4CurveFrame = new List<Vector4>(safePrimary * 12 + safeFill * 3);
+        List<Color> cols = new List<Color>(safePrimary * 12 + safeFill * 3);
+
+        // 1. Folhas principais (ordem determinística preservando silhueta para subconjuntos aninhados)
+        if (safePrimary == 1 && type.ClumpSettings.BladesPerClump <= 1)
+        {
+            int vStart = verts.Count;
+            BuildBladeGeometry(
+                verts, tris, uv0, uv1, uv2Unused, cols,
+                Vector3.zero, 0.5f, 0.5f, 0.5f,
+                Quaternion.identity, Color.white, 1f, type, maxSegments,
+                widthScale: 1f, uv3LateralList: uv3Lateral, uv4CurveFrameList: uv4CurveFrame
+            );
+            Vector4 meta = new Vector4(0f, 1f, 99999f, 99999f);
+            for (int v = vStart; v < verts.Count; v++) uv2RefMeta.Add(meta);
+        }
+        else
+        {
+            ClumpBladeLayout[] layout = GrassDistributionSampler.ComputeClumpBladeLayouts(
+                type.ClumpSettings, variantSeed, primaryOverrideCount: safePrimary);
+
+            for (int b = 0; b < layout.Length; b++)
+            {
+                ClumpBladeLayout bl = layout[b];
+                int vStart = verts.Count;
+                BuildBladeGeometry(
+                    verts, tris, uv0, uv1, uv2Unused, cols,
+                    bl.LocalRootOffset, bl.LocalRandom01, 0.5f, bl.LocalRandom01,
+                    bl.LocalRotation, Color.white, bl.LocalScale, type, maxSegments,
+                    widthScale: bl.WidthScale, uv3LateralList: uv3Lateral, uv4CurveFrameList: uv4CurveFrame
+                );
+
+                bool willDrop = nextBandPrimaryCount > 0 && b >= nextBandPrimaryCount && shrinkEndDist > shrinkStartDist;
+                Vector4 meta = new Vector4(
+                    0f,
+                    bl.WindResponseScale,
+                    willDrop ? shrinkStartDist : 99999f,
+                    willDrop ? shrinkEndDist : 99999f
+                );
+                for (int v = vStart; v < verts.Count; v++) uv2RefMeta.Add(meta);
+            }
+        }
+
+        // 2. Folhas curtas de preenchimento de raiz (1 triângulo cada, vento reduzido, saída suavizada nas janelas de LOD)
+        if (safeFill > 0)
+        {
+            ClumpBladeLayout[] fillLayouts = GrassDistributionSampler.ComputeClumpFillBladeLayouts(
+                type.ClumpSettings, safeFill, variantSeed);
+
+            for (int f = 0; f < fillLayouts.Length; f++)
+            {
+                ClumpBladeLayout fl = fillLayouts[f];
+                int vStart = verts.Count;
+                BuildBladeGeometry(
+                    verts, tris, uv0, uv1, uv2Unused, cols,
+                    fl.LocalRootOffset, fl.LocalRandom01, 0.5f, fl.LocalRandom01,
+                    fl.LocalRotation, Color.white, fl.LocalScale, type, maxSegments: 0,
+                    widthScale: fl.WidthScale, uv3LateralList: uv3Lateral, uv4CurveFrameList: uv4CurveFrame
+                );
+
+                bool willDrop = nextBandFillCount >= 0 && f >= nextBandFillCount && shrinkEndDist > shrinkStartDist;
+                Vector4 meta = new Vector4(
+                    1f,
+                    fl.WindResponseScale,
+                    willDrop ? shrinkStartDist : 99999f,
+                    willDrop ? shrinkEndDist : 99999f
+                );
+                for (int v = vStart; v < verts.Count; v++) uv2RefMeta.Add(meta);
+            }
+        }
+
+        Mesh mesh = new Mesh
+        {
+            name = meshName
+        };
+        mesh.SetVertices(verts);
+        mesh.SetTriangles(tris, 0);
+        mesh.SetUVs(0, uv0);
+        mesh.SetUVs(1, uv1);           // UV1.xyz = raiz local da folha relativa ao pivô do tufo; UV1.w = identidade local
+        mesh.SetUVs(2, uv2RefMeta);    // UV2 = (isFillBlade, windResponseScale, shrinkStartDist, shrinkEndDist)
+        mesh.SetUVs(3, uv3Lateral);    // UV3 = (lateralOffset.xyz, isSegmented)
+        mesh.SetUVs(4, uv4CurveFrame); // UV4 = (bladeForwardDir.xyz, totalBladeHeight)
+        mesh.SetColors(cols);
+        mesh.RecalculateNormals();
+        mesh.RecalculateBounds();
+        return mesh;
+    }
+
+    private static ClumpBladeLayout[][] BuildSpeciesClumpLayoutsCache(List<BladeType> bladeTypesList, int seed)
+    {
+        ClumpBladeLayout[][] cache = new ClumpBladeLayout[bladeTypesList.Count][];
+        for (int i = 0; i < bladeTypesList.Count; i++)
+        {
+            cache[i] = bladeTypesList[i] != null
+                ? GrassDistributionSampler.ComputeClumpBladeLayouts(bladeTypesList[i].ClumpSettings, seed + i * 31)
+                : GrassDistributionSampler.ComputeClumpBladeLayouts(null, seed);
+        }
+        return cache;
+    }
+
+    private static int CountTotalBladesInBatch(List<GrassBladeSample> batch)
+    {
+        int sum = 0;
+        for (int i = 0; i < batch.Count; i++)
+        {
+            sum += Mathf.Max(1, batch[i].ClumpBladeCount);
+        }
+        return sum;
+    }
+
+    private static void BuildBladeGeometry(
+        List<Vector3> verticesList, List<int> trianglesList,
+        List<Vector2> uvsList, List<Vector4> uv1List, List<Vector2> uv2List, List<Color> colorsList,
+        Vector3 rootPosition, float stableBladeRandom, float speciesRowV, float localBladeRand,
+        Quaternion rotation, Color baseColor, float scale, BladeType type, int maxSegments,
+        float widthScale = 1f,
+        List<Vector4> uv3LateralList = null,
+        List<Vector4> uv4CurveFrameList = null)
+    {
+        Color.RGBToHSV(baseColor, out float hue, out float saturation, out float brightnessValue);
+
+        Vector4 rootData = new Vector4(rootPosition.x, rootPosition.y, rootPosition.z, stableBladeRandom);
+        Vector2 speciesUv = new Vector2(speciesRowV, localBladeRand);
         int baseVertexIndex = verticesList.Count;
+        float totalBladeHeight = Mathf.Max(0.001f, type.BladeSize.y * scale);
+        float originalBaseWidth = Mathf.Max(0.0001f, type.BladeSize.x * scale * Mathf.Max(0.1f, widthScale));
+        int effectiveSegmentCount = type.SegmentsList != null ? Mathf.Min(type.SegmentsList.Count, maxSegments) : 0;
+        float isSegmentedFlag = effectiveSegmentCount > 0 ? 1f : 0f;
+        Vector3 bladeForward = rotation * Vector3.forward;
+        Vector4 curveFrame = new Vector4(bladeForward.x, bladeForward.y, bladeForward.z, totalBladeHeight);
 
         BuildBladeRecursive(
-            verticesList, trianglesList, uvsList, colorsList, 
-            baseVertexIndex, position, rotation, 
+            verticesList, trianglesList, uvsList, uv1List, uv2List, colorsList,
+            uv3LateralList, uv4CurveFrameList, isSegmentedFlag, curveFrame,
+            baseVertexIndex, rootPosition, rootData, speciesUv, rotation,
             hue, saturation, brightnessValue,
-            0, type.BladeSize.x * scale, 0f, 0f, type.BladeSize.y * scale, type.BladeSize.x * scale, type
+            0, effectiveSegmentCount, originalBaseWidth, 0f, 0f, totalBladeHeight, originalBaseWidth, type
         );
     }
 
-    /// <summary>
-    /// Função recursiva que constrói os segmentos verticais de uma única lâmina de grama.
-    /// </summary>
-    private void BuildBladeRecursive(
-        List<Vector3> verticesList, List<int> trianglesList, List<Vector2> uvsList, List<Color> colorsList,
-        int baseVertexIndex, Vector3 position, Quaternion rotation,
+    private static void BuildBladeRecursive(
+        List<Vector3> verticesList, List<int> trianglesList,
+        List<Vector2> uvsList, List<Vector4> uv1List, List<Vector2> uv2List, List<Color> colorsList,
+        List<Vector4> uv3LateralList, List<Vector4> uv4CurveFrameList, float isSegmentedFlag, Vector4 curveFrame,
+        int baseVertexIndex, Vector3 rootPosition, Vector4 rootData, Vector2 speciesUv, Quaternion rotation,
         float hue, float saturation, float brightnessValue,
-        int segmentIndex, float baseWidth, float baseHeight,
+        int segmentIndex, int effectiveSegmentCount, float baseWidth, float baseHeight,
         float accumHeightPercent, float totalBladeHeight, float originalBaseWidth, BladeType type)
     {
-        if (baseHeight == 0f)
+        Vector3 baseLeftVertex = new Vector3(-baseWidth * 0.5f, baseHeight, 0f);
+        Vector3 baseRightVertex = new Vector3(baseWidth * 0.5f, baseHeight, 0f);
+
+        verticesList.Add(rootPosition + rotation * baseLeftVertex);
+        verticesList.Add(rootPosition + rotation * baseRightVertex);
+        uv1List.Add(rootData);
+        uv1List.Add(rootData);
+        uv2List.Add(speciesUv);
+        uv2List.Add(speciesUv);
+        if (uv3LateralList != null)
         {
-            position.y = _terrainProcessor.GetSampledHeight(position);
+            Vector3 latL = rotation * new Vector3(-baseWidth * 0.5f, 0f, 0f);
+            Vector3 latR = rotation * new Vector3(baseWidth * 0.5f, 0f, 0f);
+            uv3LateralList.Add(new Vector4(latL.x, latL.y, latL.z, isSegmentedFlag));
+            uv3LateralList.Add(new Vector4(latR.x, latR.y, latR.z, isSegmentedFlag));
+        }
+        if (uv4CurveFrameList != null)
+        {
+            uv4CurveFrameList.Add(curveFrame);
+            uv4CurveFrameList.Add(curveFrame);
         }
 
-        Vector3 baseLeftVertex = new Vector3(-baseWidth / 2, baseHeight, 0);
-        Vector3 baseRightVertex = new Vector3(baseWidth / 2, baseHeight, 0);
-
-        verticesList.Add(position + rotation * baseLeftVertex);
-        verticesList.Add(position + rotation * baseRightVertex);
-
+        float vertexHeightNormalized = Mathf.Clamp01(baseHeight / totalBladeHeight);
         float baseVertexBrightness = type.HasGradient
-            ? Mathf.Lerp(type.BaseBrightness, type.TipBrightness, baseHeight / totalBladeHeight)
+            ? Mathf.Lerp(type.BaseBrightness, type.TipBrightness, vertexHeightNormalized)
             : 1f;
 
-        // Sombreamento básico na base (Fake Ambient Occlusion)
-        bool shouldUseAmbientOcclusion = true; 
-        float ambientOcclusionIntensity = 0.3f;
-        
-        if (shouldUseAmbientOcclusion && baseHeight < totalBladeHeight * 0.2f)
+        const float ambientOcclusionIntensity = 0.3f;
+        if (baseHeight < totalBladeHeight * 0.2f)
         {
             float ambientOcclusionFactor = Mathf.Lerp(1f - ambientOcclusionIntensity, 1f, baseHeight / (totalBladeHeight * 0.2f));
             baseVertexBrightness *= ambientOcclusionFactor;
         }
 
-        float vertexHeightNormalized = baseHeight / totalBladeHeight;
-        Color vertexColor = Color.HSVToRGB(hue, saturation, brightnessValue * baseVertexBrightness);
+        Color vertexColor = Color.HSVToRGB(hue, saturation, Mathf.Clamp01(brightnessValue * baseVertexBrightness));
         vertexColor.a = vertexHeightNormalized;
 
         colorsList.Add(vertexColor);
         colorsList.Add(vertexColor);
 
-        float leftUv = 0.5f - (baseWidth / originalBaseWidth) / 2f;
-        float rightUv = 0.5f + (baseWidth / originalBaseWidth) / 2f;
+        float leftUv = 0.5f - (baseWidth / originalBaseWidth) * 0.5f;
+        float rightUv = 0.5f + (baseWidth / originalBaseWidth) * 0.5f;
         uvsList.Add(new Vector2(leftUv, accumHeightPercent));
         uvsList.Add(new Vector2(rightUv, accumHeightPercent));
 
         int currentBaseVertexIndex = verticesList.Count - 2;
 
-        if (segmentIndex >= type.SegmentsList.Count)
+        if (segmentIndex >= effectiveSegmentCount)
         {
-            Vector3 tipVertex = new Vector3(0, totalBladeHeight, 0);
-            verticesList.Add(position + rotation * tipVertex);
+            Vector3 tipVertex = new Vector3(0f, totalBladeHeight, 0f);
+            verticesList.Add(rootPosition + rotation * tipVertex);
+            uv1List.Add(rootData);
+            uv2List.Add(speciesUv);
+            if (uv3LateralList != null)
+                uv3LateralList.Add(new Vector4(0f, 0f, 0f, isSegmentedFlag));
+            if (uv4CurveFrameList != null)
+                uv4CurveFrameList.Add(curveFrame);
 
             float tipBrightness = type.HasGradient ? type.TipBrightness : 1f;
-            Color tipColor = Color.HSVToRGB(hue, saturation, brightnessValue * tipBrightness);
+            Color tipColor = Color.HSVToRGB(hue, saturation, Mathf.Clamp01(brightnessValue * tipBrightness));
             tipColor.a = 1f;
-            
+
             colorsList.Add(tipColor);
             uvsList.Add(new Vector2(0.5f, 1f));
 
@@ -292,7 +670,7 @@ public class GrassMeshBuilder
             trianglesList.Add(currentBaseVertexIndex);
             trianglesList.Add(tipIndex);
             trianglesList.Add(currentBaseVertexIndex + 1);
-            
+
             return;
         }
 
@@ -301,73 +679,114 @@ public class GrassMeshBuilder
         float newAccumHeightPercent = Mathf.Min(1f, accumHeightPercent + currentSegment.HeightPercentage);
         float topHeight = totalBladeHeight * newAccumHeightPercent;
 
-        Vector3 topLeftVertex = new Vector3(-topWidth / 2, topHeight, 0);
-        Vector3 topRightVertex = new Vector3(topWidth / 2, topHeight, 0);
-        
-        verticesList.Add(position + rotation * topLeftVertex);
-        verticesList.Add(position + rotation * topRightVertex);
+        Vector3 topLeftVertex = new Vector3(-topWidth * 0.5f, topHeight, 0f);
+        Vector3 topRightVertex = new Vector3(topWidth * 0.5f, topHeight, 0f);
 
+        verticesList.Add(rootPosition + rotation * topLeftVertex);
+        verticesList.Add(rootPosition + rotation * topRightVertex);
+        uv1List.Add(rootData);
+        uv1List.Add(rootData);
+        uv2List.Add(speciesUv);
+        uv2List.Add(speciesUv);
+        if (uv3LateralList != null)
+        {
+            Vector3 topLatL = rotation * new Vector3(-topWidth * 0.5f, 0f, 0f);
+            Vector3 topLatR = rotation * new Vector3(topWidth * 0.5f, 0f, 0f);
+            uv3LateralList.Add(new Vector4(topLatL.x, topLatL.y, topLatL.z, isSegmentedFlag));
+            uv3LateralList.Add(new Vector4(topLatR.x, topLatR.y, topLatR.z, isSegmentedFlag));
+        }
+        if (uv4CurveFrameList != null)
+        {
+            uv4CurveFrameList.Add(curveFrame);
+            uv4CurveFrameList.Add(curveFrame);
+        }
+
+        float vertexHeightNormalizedTop = Mathf.Clamp01(topHeight / totalBladeHeight);
         float topVertexBrightness = type.HasGradient
-            ? Mathf.Lerp(type.BaseBrightness, type.TipBrightness, topHeight / totalBladeHeight)
+            ? Mathf.Lerp(type.BaseBrightness, type.TipBrightness, vertexHeightNormalizedTop)
             : 1f;
 
-        float vertexHeightNormalizedTop = topHeight / totalBladeHeight;
-        Color topColor = Color.HSVToRGB(hue, saturation, brightnessValue * topVertexBrightness);
+        Color topColor = Color.HSVToRGB(hue, saturation, Mathf.Clamp01(brightnessValue * topVertexBrightness));
         topColor.a = vertexHeightNormalizedTop;
-        
+
         colorsList.Add(topColor);
         colorsList.Add(topColor);
 
-        float topLeftUv = 0.5f - (topWidth / originalBaseWidth) / 2f;
-        float topRightUv = 0.5f + (topWidth / originalBaseWidth) / 2f;
+        float topLeftUv = 0.5f - (topWidth / originalBaseWidth) * 0.5f;
+        float topRightUv = 0.5f + (topWidth / originalBaseWidth) * 0.5f;
         uvsList.Add(new Vector2(topLeftUv, newAccumHeightPercent));
         uvsList.Add(new Vector2(topRightUv, newAccumHeightPercent));
 
         int topVertexIndex = verticesList.Count - 2;
-        
+
         trianglesList.Add(currentBaseVertexIndex);
         trianglesList.Add(topVertexIndex);
         trianglesList.Add(currentBaseVertexIndex + 1);
-        
+
         trianglesList.Add(topVertexIndex);
         trianglesList.Add(topVertexIndex + 1);
         trianglesList.Add(currentBaseVertexIndex + 1);
 
         BuildBladeRecursive(
-            verticesList, trianglesList, uvsList, colorsList, 
-            baseVertexIndex, position, rotation, 
+            verticesList, trianglesList, uvsList, uv1List, uv2List, colorsList,
+            uv3LateralList, uv4CurveFrameList, isSegmentedFlag, curveFrame,
+            baseVertexIndex, rootPosition, rootData, speciesUv, rotation,
             hue, saturation, brightnessValue,
-            segmentIndex + 1, topWidth, topHeight, 
+            segmentIndex + 1, effectiveSegmentCount, topWidth, topHeight,
             newAccumHeightPercent, totalBladeHeight, originalBaseWidth, type
         );
     }
 
     private GrassChunk CreateChunkGameObject(
-        int gridX, int gridZ, List<Vector3> verticesList, List<int> trianglesList, 
-        List<Vector2> uvsList, List<Color> colorsList, Vector3 centerPosition)
+        int gridX, int gridZ,
+        int bladeCount,
+        Vector3 centerPosition,
+        float deformationBoundsPadding,
+        int generationId,
+        bool generatedWithColorMap,
+        bool markNoLongerReadableInRuntime)
     {
         GameObject chunkObject = new GameObject($"GrassChunk_{gridX}_{gridZ}");
-        chunkObject.transform.SetParent(_parentContainerTransform);
+        chunkObject.transform.SetParent(_parentContainerTransform, worldPositionStays: false);
         chunkObject.transform.position = centerPosition;
+        chunkObject.transform.rotation = Quaternion.identity;
+        chunkObject.transform.localScale = Vector3.one;
 
         Mesh chunkMesh = new Mesh
         {
             name = $"GrassMesh_{gridX}_{gridZ}"
         };
 
-        if (verticesList.Count > 65000)
+        int vertexCount = _verticesBuffer.Count;
+        if (vertexCount > 65000)
             chunkMesh.indexFormat = UnityEngine.Rendering.IndexFormat.UInt32;
 
-        chunkObject.transform.position = centerPosition;
-        for (int i = 0; i < verticesList.Count; i++)
-            verticesList[i] -= centerPosition;
+        for (int i = 0; i < vertexCount; i++)
+        {
+            _verticesBuffer[i] -= centerPosition;
 
-    chunkMesh.SetVertices(verticesList);
-        chunkMesh.SetTriangles(trianglesList, 0);
-        chunkMesh.SetUVs(0, uvsList);
-        chunkMesh.SetColors(colorsList);
+            Vector4 rootData = _uv1Buffer[i];
+            rootData.x -= centerPosition.x;
+            rootData.y -= centerPosition.y;
+            rootData.z -= centerPosition.z;
+            _uv1Buffer[i] = rootData;
+        }
+
+        chunkMesh.SetVertices(_verticesBuffer);
+        chunkMesh.SetTriangles(_trianglesBuffer, 0);
+        chunkMesh.SetUVs(0, _uv0Buffer);
+        chunkMesh.SetUVs(1, _uv1Buffer);
+        chunkMesh.SetUVs(2, _uv2Buffer);
+        chunkMesh.SetColors(_colorsBuffer);
         chunkMesh.RecalculateNormals();
         chunkMesh.RecalculateBounds();
+
+        GrassCullingSystem.ApplyDeformationBoundsMargin(chunkMesh, deformationBoundsPadding);
+
+        if (markNoLongerReadableInRuntime && Application.isPlaying)
+        {
+            chunkMesh.UploadMeshData(markNoLongerReadable: true);
+        }
 
         MeshFilter meshFilter = chunkObject.AddComponent<MeshFilter>();
         meshFilter.sharedMesh = chunkMesh;
@@ -377,6 +796,26 @@ public class GrassMeshBuilder
         meshRenderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
         meshRenderer.receiveShadows = true;
 
-        return new GrassChunk(chunkObject, meshRenderer, meshRenderer.bounds, centerPosition);
+        GrassChunkOwnedMeshTag ownershipTag = chunkObject.AddComponent<GrassChunkOwnedMeshTag>();
+        ownershipTag.Initialize(
+            ownsMeshInstance: true,
+            layoutVersion: GrassChunkOwnedMeshTag.CurrentLayoutVersion,
+            bladeCount: bladeCount,
+            generationId: generationId,
+            generatedWithColorMap: generatedWithColorMap
+        );
+
+        return new GrassChunk(
+            chunkObject,
+            meshRenderer,
+            meshRenderer.bounds,
+            centerPosition,
+            meshFilter,
+            vertexCount,
+            hasRootUV1: true,
+            bladeCount: bladeCount,
+            layoutVersion: GrassChunkOwnedMeshTag.CurrentLayoutVersion,
+            ownershipTag: ownershipTag
+        );
     }
 }

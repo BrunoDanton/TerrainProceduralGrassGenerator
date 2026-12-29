@@ -1,0 +1,998 @@
+using System;
+using System.Collections.Generic;
+using UnityEngine;
+
+/// <summary>
+/// Parâmetros imutáveis da distribuição determinística de grama (modo individual legado ou por tufos).
+/// </summary>
+public struct GrassDistributionSettings
+{
+    public int ChunkSize;
+    public int GrassDensity;
+    public float TargetBladesPerSquareMeter;
+    public GrassDistributionMode DistributionMode;
+    public GrassDistributionVersion DistributionVersion;
+    public float LeafDispersion;
+    public float MinTextureWeight;
+    public float PerlinNoiseScale;
+    public float ClumpingScale;
+    public float MinimumAcceptableNoise;
+    public float TerrainNormalBlend;
+    public float MinScaleMultiplier;
+    public float MaxScaleMultiplier;
+    public bool HasTerrainColorMap;
+    public int Seed;
+}
+
+/// <summary>
+/// Registro de uma unidade amostrada (folha individual no modo legado ou pivô de tufo no modo Clumps).
+/// Consumível tanto por GrassMeshBuilder quanto por GrassIndirectRenderer.
+/// </summary>
+public struct GrassBladeSample
+{
+    public Vector3 RootWorldPosition;
+    public Vector3 TerrainNormal;
+    public Quaternion FinalRotation;
+    public float YawRadians;
+    public float Scale;
+    public float BladeRandom01;
+    public float LodPriority01;
+    public Color BaseColor;
+    public int BladeTypeIndex;
+    public int ClumpBladeCount;
+    public float EffectiveClumpRadius;
+    public int SourceCellX;
+    public int SourceCellZ;
+}
+
+/// <summary>
+/// Descritor determinístico de uma folha local dentro de um tufo (compartilhado entre MeshBuilder e ReferenceMesh).
+/// </summary>
+public struct ClumpBladeLayout
+{
+    public Vector3 LocalRootOffset;
+    public Quaternion LocalRotation;
+    public float LocalScale;
+    public float WidthScale;
+    public float LocalRandom01;
+    public bool IsRootFill;
+    public float WindResponseScale;
+}
+
+/// <summary>
+/// Amostrador determinístico de células, tufos e espécies desacoplado da representação geométrica.
+/// Deriva todos os sorteios de (seed, cellX, cellZ, attempt, attributeId), garantindo independência
+/// da ordem de geração, tamanho de lote/chunk, descarregamento de vizinhos e troca de LOD.
+/// </summary>
+public class GrassDistributionSampler
+{
+    private const uint AttrPlantRoll = 1u;
+    private const uint AttrOffsetX = 2u;
+    private const uint AttrOffsetZ = 3u;
+    private const uint AttrYaw = 4u;
+    private const uint AttrScale = 5u;
+    private const uint AttrBladeRandom = 6u;
+    private const uint AttrProfileRoll = 7u;
+    private const uint AttrLodPriority = 8u;
+    private const uint AttrClumpFraction = 9u;
+    private const uint AttrFillAngle = 21u;
+    private const uint AttrFillRadius = 22u;
+    private const uint AttrFillScale = 23u;
+    private const uint AttrFillTilt = 24u;
+    private const uint AttrFillRandom = 25u;
+    private const uint AttrFillWidth = 26u;
+
+    private static readonly Comparison<GrassBladeSample> _lodPriorityComparison = CompareByLodPriority;
+    private static readonly Comparison<GrassBladeSample> _speciesAndLodComparison = CompareBySpeciesAndLodPriority;
+
+    private readonly TerrainDataProcessor _terrainProcessor;
+    private readonly List<BladeType> _bladeTypes;
+    private readonly GrassDistributionSettings _settings;
+    private readonly uint _seedUInt;
+    private readonly float _totalSpeciesWeight;
+    private readonly float _weightedAverageBladesPerClump;
+
+    public TerrainDataProcessor TerrainProcessor => _terrainProcessor;
+    public GrassDistributionSettings Settings => _settings;
+    public float WeightedAverageBladesPerClump => _weightedAverageBladesPerClump;
+    public long TotalCandidatesEvaluated { get; private set; }
+    public float BaseClumpsPerSquareMeter => _settings.DistributionMode == GrassDistributionMode.Clumps
+        ? Mathf.Max(0f, _settings.TargetBladesPerSquareMeter) / _weightedAverageBladesPerClump
+        : Mathf.Max(1, _settings.GrassDensity);
+
+    public void ResetCandidateStats()
+    {
+        TotalCandidatesEvaluated = 0L;
+    }
+
+    public GrassDistributionSampler(
+        TerrainDataProcessor terrainProcessor,
+        List<GrassLayerConfig> grassLayersList,
+        List<BladeType> bladeTypesList,
+        GrassDistributionSettings settings)
+    {
+        _terrainProcessor = terrainProcessor;
+        _bladeTypes = bladeTypesList;
+        _settings = settings;
+        _seedUInt = unchecked((uint)settings.Seed);
+
+        if (_terrainProcessor != null)
+        {
+            _terrainProcessor.ConfigureAllowedLayers(grassLayersList);
+        }
+
+        float weightSum = 0f;
+        float weightedBlades = 0f;
+        if (_bladeTypes != null && _bladeTypes.Count > 0)
+        {
+            for (int i = 0; i < _bladeTypes.Count; i++)
+            {
+                if (_bladeTypes[i] == null) continue;
+                float w = Mathf.Max(0.05f, _bladeTypes[i].SpeciesWeight);
+                int bpc = _settings.DistributionMode == GrassDistributionMode.Clumps
+                    ? _bladeTypes[i].ClumpSettings.BladesPerClump
+                    : 1;
+                weightSum += w;
+                weightedBlades += w * bpc;
+            }
+        }
+
+        _totalSpeciesWeight = Mathf.Max(0.05f, weightSum);
+        _weightedAverageBladesPerClump = Mathf.Max(1f, weightedBlades / _totalSpeciesWeight);
+    }
+
+    public void GetChunkGridDimensions(int chunkSize, out int chunkCountX, out int chunkCountZ)
+    {
+        int safeChunkSize = Mathf.Max(1, chunkSize);
+        chunkCountX = Mathf.CeilToInt((float)_terrainProcessor.TerrainWidth / safeChunkSize);
+        chunkCountZ = Mathf.CeilToInt((float)_terrainProcessor.TerrainHeight / safeChunkSize);
+    }
+
+    public Bounds EstimateChunkWorldBounds(int chunkX, int chunkZ, int chunkSize, float maxBladeHeight, float extraMargin)
+    {
+        int safeChunkSize = Mathf.Max(1, chunkSize);
+        int xStart = chunkX * safeChunkSize;
+        int xEnd = Mathf.Min(xStart + safeChunkSize, _terrainProcessor.TerrainWidth);
+        int zStart = chunkZ * safeChunkSize;
+        int zEnd = Mathf.Min(zStart + safeChunkSize, _terrainProcessor.TerrainHeight);
+
+        Vector3 terrainPos = _terrainProcessor.TerrainPosition;
+        Vector3 terrainSize = _terrainProcessor.TerrainSize;
+        float invW = _terrainProcessor.TerrainWidth > 0 ? terrainSize.x / _terrainProcessor.TerrainWidth : 1f;
+        float invH = _terrainProcessor.TerrainHeight > 0 ? terrainSize.z / _terrainProcessor.TerrainHeight : 1f;
+
+        float minX = terrainPos.x + xStart * invW;
+        float maxX = terrainPos.x + xEnd * invW;
+        float minZ = terrainPos.z + zStart * invH;
+        float maxZ = terrainPos.z + zEnd * invH;
+
+        float h0 = _terrainProcessor.GetSampledHeight(new Vector3(minX, 0f, minZ));
+        float h1 = _terrainProcessor.GetSampledHeight(new Vector3(maxX, 0f, minZ));
+        float h2 = _terrainProcessor.GetSampledHeight(new Vector3(minX, 0f, maxZ));
+        float h3 = _terrainProcessor.GetSampledHeight(new Vector3(maxX, 0f, maxZ));
+        float hc = _terrainProcessor.GetSampledHeight(new Vector3((minX + maxX) * 0.5f, 0f, (minZ + maxZ) * 0.5f));
+
+        float minY = Mathf.Min(Mathf.Min(Mathf.Min(h0, h1), Mathf.Min(h2, h3)), hc);
+        float maxY = Mathf.Max(Mathf.Max(Mathf.Max(h0, h1), Mathf.Max(h2, h3)), hc);
+
+        float maxClumpRadius = 0f;
+        if (_settings.DistributionMode == GrassDistributionMode.Clumps && _bladeTypes != null)
+        {
+            for (int i = 0; i < _bladeTypes.Count; i++)
+            {
+                if (_bladeTypes[i] != null)
+                    maxClumpRadius = Mathf.Max(maxClumpRadius, _bladeTypes[i].ClumpSettings.MaxLateralReach * _settings.MaxScaleMultiplier);
+            }
+        }
+
+        float horizPad = Mathf.Max(0f, _settings.LeafDispersion) + maxClumpRadius + Mathf.Max(0f, extraMargin);
+        float vertPad = Mathf.Max(0.5f, maxBladeHeight) + Mathf.Max(0f, extraMargin);
+
+        Bounds b = new Bounds();
+        b.SetMinMax(
+            new Vector3(minX - horizPad, minY - extraMargin, minZ - horizPad),
+            new Vector3(maxX + horizPad, maxY + vertPad, maxZ + horizPad)
+        );
+        return b;
+    }
+
+    public int SampleChunk(
+        int chunkX,
+        int chunkZ,
+        int chunkSize,
+        List<GrassBladeSample> outputBatch,
+        out Bounds samplesWorldBounds)
+    {
+        int safeChunkSize = Mathf.Max(1, chunkSize);
+        int xStart = chunkX * safeChunkSize;
+        int xEnd = Mathf.Min(xStart + safeChunkSize, _terrainProcessor.TerrainWidth);
+        int zStart = chunkZ * safeChunkSize;
+        int zEnd = Mathf.Min(zStart + safeChunkSize, _terrainProcessor.TerrainHeight);
+
+        return SampleCellRange(xStart, xEnd, zStart, zEnd, outputBatch, out samplesWorldBounds);
+    }
+
+    public int SampleCellRange(
+        int xStart,
+        int xEnd,
+        int zStart,
+        int zEnd,
+        List<GrassBladeSample> outputBatch,
+        out Bounds samplesWorldBounds)
+    {
+        outputBatch.Clear();
+        samplesWorldBounds = default;
+
+        bool hasAnySample = false;
+        Vector3 minPos = Vector3.zero;
+        Vector3 maxPos = Vector3.zero;
+
+        AppendCellRange(xStart, xEnd, zStart, zEnd, outputBatch, ref hasAnySample, ref minPos, ref maxPos);
+
+        if (hasAnySample)
+        {
+            samplesWorldBounds.SetMinMax(minPos, maxPos);
+        }
+
+        return outputBatch.Count;
+    }
+
+    /// <summary>
+    /// Amostra diretamente a densidade residente em um chunk no caminho progressivo V2,
+    /// gerando somente os índices de candidato em [floor(q*minMult + u), floor(q*maxMult + u))
+    /// sem avaliar candidatos excedentes nem recortar uma população completa.
+    /// </summary>
+    public int SampleChunkProgressive(
+        int chunkX,
+        int chunkZ,
+        int chunkSize,
+        float minMultiplierInclusive,
+        float maxMultiplierExclusive,
+        List<GrassBladeSample> outputBatch,
+        out Bounds samplesWorldBounds,
+        out long candidatesEvaluated)
+    {
+        int safeChunkSize = Mathf.Max(1, chunkSize);
+        int xStart = chunkX * safeChunkSize;
+        int xEnd = Mathf.Min(xStart + safeChunkSize, _terrainProcessor.TerrainWidth);
+        int zStart = chunkZ * safeChunkSize;
+        int zEnd = Mathf.Min(zStart + safeChunkSize, _terrainProcessor.TerrainHeight);
+
+        return SampleCellRangeProgressive(
+            xStart, xEnd, zStart, zEnd,
+            minMultiplierInclusive, maxMultiplierExclusive,
+            outputBatch, out samplesWorldBounds, out candidatesEvaluated);
+    }
+
+    /// <summary>
+    /// Amostra diretamente uma janela semiaberta [xStart, xEnd) × [zStart, zEnd) para a camada de densidade
+    /// (minMultiplierInclusive, maxMultiplierExclusive].
+    /// </summary>
+    public int SampleCellRangeProgressive(
+        int xStart,
+        int xEnd,
+        int zStart,
+        int zEnd,
+        float minMultiplierInclusive,
+        float maxMultiplierExclusive,
+        List<GrassBladeSample> outputBatch,
+        out Bounds samplesWorldBounds,
+        out long candidatesEvaluated)
+    {
+        outputBatch.Clear();
+        samplesWorldBounds = default;
+        candidatesEvaluated = 0L;
+
+        bool hasAnySample = false;
+        Vector3 minPos = Vector3.zero;
+        Vector3 maxPos = Vector3.zero;
+
+        AppendCellRangeProgressive(
+            xStart, xEnd, zStart, zEnd,
+            minMultiplierInclusive, maxMultiplierExclusive,
+            outputBatch, ref hasAnySample, ref minPos, ref maxPos, ref candidatesEvaluated);
+
+        if (hasAnySample)
+        {
+            samplesWorldBounds.SetMinMax(minPos, maxPos);
+        }
+
+        return outputBatch.Count;
+    }
+
+    /// <summary>
+    /// Calcula a quantidade determinística de candidatos em uma célula para o multiplicador informado:
+    /// floor(densidadeBaseDeTufos × áreaDaCélula × multiplicador + u), com um único u em [0, 1) por célula.
+    /// </summary>
+    public int ComputeProgressiveCandidateCountForCell(int x, int z, float cellAreaM2, float multiplier)
+    {
+        if (multiplier <= 0f)
+            return 0;
+
+        float baseRate = _settings.DistributionMode == GrassDistributionMode.Clumps
+            ? Mathf.Max(0f, _settings.TargetBladesPerSquareMeter) * cellAreaM2 / _weightedAverageBladesPerClump
+            : Mathf.Max(1, _settings.GrassDensity);
+
+        float q = baseRate * Mathf.Clamp(multiplier, 0f, GrassLodBand.MaxResidentMultiplier);
+        float u = DeterministicHash01(_seedUInt, x, z, 0, AttrClumpFraction);
+        return Mathf.Max(0, Mathf.FloorToInt(q + u));
+    }
+
+    /// <summary>
+    /// Amostra diretamente apenas os índices [startIdx, endIdx) determinados por (minMultiplierInclusive, maxMultiplierExclusive]
+    /// em cada célula apta do intervalo semiaberto [xStart, xEnd) × [zStart, zEnd).
+    /// Interrompe imediatamente em endIdx antes de qualquer consulta cara de altura/normal/cor para candidatos excedentes.
+    /// A identidade de cada candidato depende exclusivamente de (seed, x, z, candidateIdx, atributo).
+    /// </summary>
+    public int AppendCellRangeProgressive(
+        int xStart,
+        int xEnd,
+        int zStart,
+        int zEnd,
+        float minMultiplierInclusive,
+        float maxMultiplierExclusive,
+        List<GrassBladeSample> outputBatch,
+        ref bool hasAnySample,
+        ref Vector3 minPos,
+        ref Vector3 maxPos,
+        ref long candidatesEvaluated)
+    {
+        if (_terrainProcessor == null || _bladeTypes == null || _bladeTypes.Count == 0)
+            return 0;
+
+        float clampedMax = Mathf.Clamp(maxMultiplierExclusive, 0f, GrassLodBand.MaxResidentMultiplier);
+        float clampedMin = Mathf.Clamp(minMultiplierInclusive, 0f, clampedMax);
+        if (clampedMax <= clampedMin + 1e-6f)
+            return 0;
+
+        int terrainWidth = _terrainProcessor.TerrainWidth;
+        int terrainHeight = _terrainProcessor.TerrainHeight;
+        if (terrainWidth <= 0 || terrainHeight <= 0)
+            return 0;
+
+        int startCount = outputBatch.Count;
+        xStart = Mathf.Clamp(xStart, 0, terrainWidth);
+        xEnd = Mathf.Clamp(xEnd, xStart, terrainWidth);
+        zStart = Mathf.Clamp(zStart, 0, terrainHeight);
+        zEnd = Mathf.Clamp(zEnd, zStart, terrainHeight);
+
+        Vector3 terrainPos = _terrainProcessor.TerrainPosition;
+        Vector3 terrainSize = _terrainProcessor.TerrainSize;
+        float invWidth = 1f / terrainWidth;
+        float invHeight = 1f / terrainHeight;
+        float cellAreaM2 = (terrainSize.x * invWidth) * (terrainSize.z * invHeight);
+
+        bool isClumpMode = _settings.DistributionMode == GrassDistributionMode.Clumps;
+        float baseClumpsPerCell = isClumpMode
+            ? Mathf.Max(0f, _settings.TargetBladesPerSquareMeter) * cellAreaM2 / _weightedAverageBladesPerClump
+            : Mathf.Max(1, _settings.GrassDensity);
+
+        float dispersion = Mathf.Max(0f, _settings.LeafDispersion);
+        float minScale = _settings.MinScaleMultiplier;
+        float maxScale = _settings.MaxScaleMultiplier;
+        float normalBlend = _settings.TerrainNormalBlend;
+        bool hasColorMap = _settings.HasTerrainColorMap;
+
+        BladeType defaultBlade = _bladeTypes[0];
+        float defaultPlantChance = Mathf.Clamp01(defaultBlade.DensityMultiplier / 5f);
+
+        for (int x = xStart; x < xEnd; x++)
+        {
+            float normalizedX = x * invWidth;
+            float baseWorldX = terrainPos.x + normalizedX * terrainSize.x;
+
+            for (int z = zStart; z < zEnd; z++)
+            {
+                float normalizedZ = z * invHeight;
+
+                if (!PassesNoiseFilter(normalizedX, normalizedZ))
+                    continue;
+
+                if (!_terrainProcessor.CanGenerateGrassNormalized(normalizedX, normalizedZ, _settings.MinTextureWeight))
+                    continue;
+
+                // Um único u determinístico em [0, 1) por célula garante conjuntos estritamente aninhados entre multiplicadores
+                float u = DeterministicHash01(_seedUInt, x, z, 0, AttrClumpFraction);
+                int startIdx = clampedMin <= 0f ? 0 : Mathf.Max(0, Mathf.FloorToInt(baseClumpsPerCell * clampedMin + u));
+                int endIdx = Mathf.Max(startIdx, Mathf.FloorToInt(baseClumpsPerCell * clampedMax + u));
+                if (endIdx <= startIdx)
+                    continue;
+
+                float baseWorldZ = terrainPos.z + normalizedZ * terrainSize.z;
+
+                for (int candidateIdx = startIdx; candidateIdx < endIdx; candidateIdx++)
+                {
+                    candidatesEvaluated++;
+                    TotalCandidatesEvaluated++;
+
+                    int bladeTypeIndex = SelectSpeciesIndexWeighted(x, z, candidateIdx);
+                    BladeType species = _bladeTypes[bladeTypeIndex];
+
+                    if (!isClumpMode)
+                    {
+                        float plantChance = _bladeTypes.Count > 1
+                            ? Mathf.Clamp01(species.DensityMultiplier / 5f)
+                            : defaultPlantChance;
+                        float plantRoll = DeterministicHash01(_seedUInt, x, z, candidateIdx, AttrPlantRoll);
+                        if (plantRoll > plantChance)
+                            continue;
+                    }
+
+                    float offsetX = (DeterministicHash01(_seedUInt, x, z, candidateIdx, AttrOffsetX) * 2f - 1f) * dispersion;
+                    float offsetZ = (DeterministicHash01(_seedUInt, x, z, candidateIdx, AttrOffsetZ) * 2f - 1f) * dispersion;
+
+                    Vector3 rootWorldPos = new Vector3(baseWorldX + offsetX, 0f, baseWorldZ + offsetZ);
+
+                    if (!_terrainProcessor.CanGenerateGrass(rootWorldPos, _settings.MinTextureWeight))
+                        continue;
+
+                    rootWorldPos.y = _terrainProcessor.GetSampledHeight(rootWorldPos);
+
+                    Vector3 terrainNormal = _terrainProcessor.GetInterpolatedNormalWorld(rootWorldPos);
+                    Quaternion slopeRotation = Quaternion.FromToRotation(Vector3.up, terrainNormal);
+                    Quaternion blendedRotation = Quaternion.Slerp(Quaternion.identity, slopeRotation, normalBlend);
+
+                    float yawRadians = DeterministicHash01(_seedUInt, x, z, candidateIdx, AttrYaw) * (Mathf.PI * 2f);
+                    Quaternion yawRotation = Quaternion.Euler(0f, yawRadians * Mathf.Rad2Deg, 0f);
+                    Quaternion finalRotation = blendedRotation * yawRotation;
+
+                    float scaleRoll = DeterministicHash01(_seedUInt, x, z, candidateIdx, AttrScale);
+                    float scale = Mathf.Lerp(minScale, maxScale, scaleRoll);
+                    float stableRandom = DeterministicHash01(_seedUInt, x, z, candidateIdx, AttrBladeRandom);
+                    float lodPriority = DeterministicHash01(_seedUInt, x, z, candidateIdx, AttrLodPriority);
+
+                    float effectiveRadius = 0f;
+                    int clumpBlades = 1;
+                    if (isClumpMode)
+                    {
+                        GrassClumpSettings cs = species.ClumpSettings;
+                        clumpBlades = cs.BladesPerClump;
+                        float slopeDeg = Vector3.Angle(Vector3.up, terrainNormal);
+                        float slopeFactor = slopeDeg <= cs.MaxSlopeForFullRadius
+                            ? 1f
+                            : Mathf.Clamp01(1f - (slopeDeg - cs.MaxSlopeForFullRadius) / 35f);
+                        effectiveRadius = cs.ClumpRadius * Mathf.Lerp(0.35f, 1f, slopeFactor);
+                    }
+
+                    Color baseColor;
+                    if (hasColorMap)
+                    {
+                        float tintVariation = Mathf.Lerp(0.86f, 1.0f, stableRandom);
+                        baseColor = new Color(tintVariation, tintVariation, tintVariation, 1f);
+                    }
+                    else
+                    {
+                        baseColor = _terrainProcessor.SampleTerrainColor(rootWorldPos);
+                    }
+
+                    outputBatch.Add(new GrassBladeSample
+                    {
+                        RootWorldPosition = rootWorldPos,
+                        TerrainNormal = terrainNormal,
+                        FinalRotation = finalRotation,
+                        YawRadians = yawRadians,
+                        Scale = scale,
+                        BladeRandom01 = stableRandom,
+                        LodPriority01 = lodPriority,
+                        BaseColor = baseColor,
+                        BladeTypeIndex = bladeTypeIndex,
+                        ClumpBladeCount = clumpBlades,
+                        EffectiveClumpRadius = effectiveRadius,
+                        SourceCellX = x,
+                        SourceCellZ = z
+                    });
+
+                    if (!hasAnySample)
+                    {
+                        minPos = rootWorldPos;
+                        maxPos = rootWorldPos;
+                        hasAnySample = true;
+                    }
+                    else
+                    {
+                        minPos = Vector3.Min(minPos, rootWorldPos);
+                        maxPos = Vector3.Max(maxPos, rootWorldPos);
+                    }
+                }
+            }
+        }
+
+        return outputBatch.Count - startCount;
+    }
+
+    public int AppendCellRange(
+        int xStart,
+        int xEnd,
+        int zStart,
+        int zEnd,
+        List<GrassBladeSample> outputBatch,
+        ref bool hasAnySample,
+        ref Vector3 minPos,
+        ref Vector3 maxPos)
+    {
+        if (_terrainProcessor == null || _bladeTypes == null || _bladeTypes.Count == 0)
+            return 0;
+
+        int terrainWidth = _terrainProcessor.TerrainWidth;
+        int terrainHeight = _terrainProcessor.TerrainHeight;
+        if (terrainWidth <= 0 || terrainHeight <= 0)
+            return 0;
+
+        int startCount = outputBatch.Count;
+        xStart = Mathf.Clamp(xStart, 0, terrainWidth);
+        xEnd = Mathf.Clamp(xEnd, xStart, terrainWidth);
+        zStart = Mathf.Clamp(zStart, 0, terrainHeight);
+        zEnd = Mathf.Clamp(zEnd, zStart, terrainHeight);
+
+        Vector3 terrainPos = _terrainProcessor.TerrainPosition;
+        Vector3 terrainSize = _terrainProcessor.TerrainSize;
+        float invWidth = 1f / terrainWidth;
+        float invHeight = 1f / terrainHeight;
+        float cellAreaM2 = (terrainSize.x * invWidth) * (terrainSize.z * invHeight);
+
+        bool isClumpMode = _settings.DistributionMode == GrassDistributionMode.Clumps;
+        int legacyDensity = Mathf.Max(1, _settings.GrassDensity);
+        float expectedClumpsPerCell = isClumpMode
+            ? Mathf.Max(0f, _settings.TargetBladesPerSquareMeter) * cellAreaM2 / _weightedAverageBladesPerClump
+            : 0f;
+
+        float dispersion = Mathf.Max(0f, _settings.LeafDispersion);
+        float minScale = _settings.MinScaleMultiplier;
+        float maxScale = _settings.MaxScaleMultiplier;
+        float normalBlend = _settings.TerrainNormalBlend;
+        bool hasColorMap = _settings.HasTerrainColorMap;
+
+        BladeType defaultBlade = _bladeTypes[0];
+        float defaultPlantChance = Mathf.Clamp01(defaultBlade.DensityMultiplier / 5f);
+
+        for (int x = xStart; x < xEnd; x++)
+        {
+            float normalizedX = x * invWidth;
+            float baseWorldX = terrainPos.x + normalizedX * terrainSize.x;
+
+            for (int z = zStart; z < zEnd; z++)
+            {
+                float normalizedZ = z * invHeight;
+
+                if (!PassesNoiseFilter(normalizedX, normalizedZ))
+                    continue;
+
+                if (!_terrainProcessor.CanGenerateGrassNormalized(normalizedX, normalizedZ, _settings.MinTextureWeight))
+                    continue;
+
+                float baseWorldZ = terrainPos.z + normalizedZ * terrainSize.z;
+
+                int attemptsInCell;
+                if (isClumpMode)
+                {
+                    int wholeClumps = Mathf.FloorToInt(expectedClumpsPerCell);
+                    float fracClump = expectedClumpsPerCell - wholeClumps;
+                    float fracRoll = DeterministicHash01(_seedUInt, x, z, 0, AttrClumpFraction);
+                    attemptsInCell = wholeClumps + (fracRoll < fracClump ? 1 : 0);
+                }
+                else
+                {
+                    attemptsInCell = legacyDensity;
+                }
+
+                for (int attempt = 0; attempt < attemptsInCell; attempt++)
+                {
+                    TotalCandidatesEvaluated++;
+                    int bladeTypeIndex = SelectSpeciesIndexWeighted(x, z, attempt);
+                    BladeType species = _bladeTypes[bladeTypeIndex];
+
+                    if (!isClumpMode)
+                    {
+                        float plantChance = _bladeTypes.Count > 1
+                            ? Mathf.Clamp01(species.DensityMultiplier / 5f)
+                            : defaultPlantChance;
+                        float plantRoll = DeterministicHash01(_seedUInt, x, z, attempt, AttrPlantRoll);
+                        if (plantRoll > plantChance)
+                            continue;
+                    }
+
+                    float offsetX = (DeterministicHash01(_seedUInt, x, z, attempt, AttrOffsetX) * 2f - 1f) * dispersion;
+                    float offsetZ = (DeterministicHash01(_seedUInt, x, z, attempt, AttrOffsetZ) * 2f - 1f) * dispersion;
+
+                    Vector3 rootWorldPos = new Vector3(baseWorldX + offsetX, 0f, baseWorldZ + offsetZ);
+
+                    if (!_terrainProcessor.CanGenerateGrass(rootWorldPos, _settings.MinTextureWeight))
+                        continue;
+
+                    rootWorldPos.y = _terrainProcessor.GetSampledHeight(rootWorldPos);
+
+                    Vector3 terrainNormal = _terrainProcessor.GetInterpolatedNormalWorld(rootWorldPos);
+                    Quaternion slopeRotation = Quaternion.FromToRotation(Vector3.up, terrainNormal);
+                    Quaternion blendedRotation = Quaternion.Slerp(Quaternion.identity, slopeRotation, normalBlend);
+
+                    float yawRadians = DeterministicHash01(_seedUInt, x, z, attempt, AttrYaw) * (Mathf.PI * 2f);
+                    Quaternion yawRotation = Quaternion.Euler(0f, yawRadians * Mathf.Rad2Deg, 0f);
+                    Quaternion finalRotation = blendedRotation * yawRotation;
+
+                    float scaleRoll = DeterministicHash01(_seedUInt, x, z, attempt, AttrScale);
+                    float scale = Mathf.Lerp(minScale, maxScale, scaleRoll);
+                    float stableRandom = DeterministicHash01(_seedUInt, x, z, attempt, AttrBladeRandom);
+                    float lodPriority = DeterministicHash01(_seedUInt, x, z, attempt, AttrLodPriority);
+
+                    // Restringe raio do tufo em encostas íngremes para manter folhas ancoradas no solo
+                    float effectiveRadius = 0f;
+                    int clumpBlades = 1;
+                    if (isClumpMode)
+                    {
+                        GrassClumpSettings cs = species.ClumpSettings;
+                        clumpBlades = cs.BladesPerClump;
+                        float slopeDeg = Vector3.Angle(Vector3.up, terrainNormal);
+                        float slopeFactor = slopeDeg <= cs.MaxSlopeForFullRadius
+                            ? 1f
+                            : Mathf.Clamp01(1f - (slopeDeg - cs.MaxSlopeForFullRadius) / 35f);
+                        effectiveRadius = cs.ClumpRadius * Mathf.Lerp(0.35f, 1f, slopeFactor);
+                    }
+
+                    Color baseColor;
+                    if (hasColorMap)
+                    {
+                        float tintVariation = Mathf.Lerp(0.86f, 1.0f, stableRandom);
+                        baseColor = new Color(tintVariation, tintVariation, tintVariation, 1f);
+                    }
+                    else
+                    {
+                        baseColor = _terrainProcessor.SampleTerrainColor(rootWorldPos);
+                    }
+
+                    outputBatch.Add(new GrassBladeSample
+                    {
+                        RootWorldPosition = rootWorldPos,
+                        TerrainNormal = terrainNormal,
+                        FinalRotation = finalRotation,
+                        YawRadians = yawRadians,
+                        Scale = scale,
+                        BladeRandom01 = stableRandom,
+                        LodPriority01 = lodPriority,
+                        BaseColor = baseColor,
+                        BladeTypeIndex = bladeTypeIndex,
+                        ClumpBladeCount = clumpBlades,
+                        EffectiveClumpRadius = effectiveRadius,
+                        SourceCellX = x,
+                        SourceCellZ = z
+                    });
+
+                    if (!hasAnySample)
+                    {
+                        minPos = rootWorldPos;
+                        maxPos = rootWorldPos;
+                        hasAnySample = true;
+                    }
+                    else
+                    {
+                        minPos = Vector3.Min(minPos, rootWorldPos);
+                        maxPos = Vector3.Max(maxPos, rootWorldPos);
+                    }
+                }
+            }
+        }
+
+        return outputBatch.Count - startCount;
+    }
+
+    /// <summary>
+    /// Ordena um lote de amostras pela prioridade determinística de LOD (independente da cor),
+    /// garantindo que cada faixa distante seja subconjunto exato da faixa mais próxima.
+    /// </summary>
+    public static void SortSamplesByLodPriority(List<GrassBladeSample> batch)
+    {
+        if (batch == null || batch.Count <= 1)
+            return;
+
+        batch.Sort(_lodPriorityComparison);
+    }
+
+    /// <summary>
+    /// Ordena um lote agrupando por espécie (BladeTypeIndex) e, dentro de cada espécie,
+    /// pela prioridade determinística de LOD (LodPriority01). Permite renderização indireta
+    /// com geometria independente por espécie e subconjuntos aninhados proporcionais por espécie.
+    /// </summary>
+    public static void SortSamplesBySpeciesAndLodPriority(List<GrassBladeSample> batch)
+    {
+        if (batch == null || batch.Count <= 1)
+            return;
+
+        batch.Sort(_speciesAndLodComparison);
+    }
+
+    /// <summary>
+    /// Compacta in-place um lote já ordenado por (espécie, prioridade de LOD), preservando
+    /// o prefixo determinístico proporcional (densityFraction) de CADA espécie presente no chunk.
+    /// Retorna a quantidade total mantida após o recorte.
+    /// </summary>
+    public static int CompactSortedSpeciesByLodDensityInPlace(List<GrassBladeSample> sortedBatch, float densityFraction)
+    {
+        if (sortedBatch == null || sortedBatch.Count == 0)
+            return 0;
+
+        if (densityFraction >= 0.999f)
+            return sortedBatch.Count;
+
+        float frac = Mathf.Clamp(densityFraction, 0.01f, 1f);
+        int total = sortedBatch.Count;
+        int writeIdx = 0;
+        int readIdx = 0;
+
+        while (readIdx < total)
+        {
+            int speciesIdx = sortedBatch[readIdx].BladeTypeIndex;
+            int groupStart = readIdx;
+            while (readIdx < total && sortedBatch[readIdx].BladeTypeIndex == speciesIdx)
+            {
+                readIdx++;
+            }
+
+            int groupCount = readIdx - groupStart;
+            int keepCount = Mathf.Max(1, Mathf.CeilToInt(groupCount * frac));
+
+            if (writeIdx != groupStart)
+            {
+                for (int k = 0; k < keepCount; k++)
+                {
+                    sortedBatch[writeIdx + k] = sortedBatch[groupStart + k];
+                }
+            }
+            writeIdx += keepCount;
+        }
+
+        if (writeIdx < total)
+        {
+            sortedBatch.RemoveRange(writeIdx, total - writeIdx);
+        }
+
+        return writeIdx;
+    }
+
+    /// <summary>
+    /// Gera o arranjo local determinístico das folhas PRINCIPAIS dentro de um tufo (compartilhado entre MeshBuilder e ReferenceMesh).
+    /// A ordem preserva a silhueta: os primeiros índices são as folhas centrais/dominantes mantidas por mais tempo nos LODs distantes.
+    /// </summary>
+    public static ClumpBladeLayout[] ComputeClumpBladeLayouts(GrassClumpSettings clumpSettings, int variantSeed = 0, int primaryOverrideCount = -1)
+    {
+        int baseCount = clumpSettings != null ? clumpSettings.BladesPerClump : 1;
+        int targetCount = primaryOverrideCount > 0 ? Mathf.Clamp(primaryOverrideCount, 1, baseCount) : baseCount;
+        ClumpBladeLayout[] full = new ClumpBladeLayout[baseCount];
+
+        if (baseCount <= 1 || clumpSettings == null)
+        {
+            full[0] = new ClumpBladeLayout
+            {
+                LocalRootOffset = Vector3.zero,
+                LocalRotation = Quaternion.identity,
+                LocalScale = 1f,
+                WidthScale = 1f,
+                LocalRandom01 = 0.5f,
+                IsRootFill = false,
+                WindResponseScale = 1f
+            };
+            return full;
+        }
+
+        float radius = clumpSettings.ClumpRadius;
+        float openingDeg = clumpSettings.OpeningAngleDegrees;
+        float dominantDirRad = clumpSettings.DominantDirectionDegrees * Mathf.Deg2Rad;
+        float dispersion = clumpSettings.AngularDispersion;
+        float baseTiltDeg = clumpSettings.TiltDegrees;
+
+        for (int i = 0; i < baseCount; i++)
+        {
+            // Identidade da folha principal desacoplada da contagem total do tufo (baseCount)
+            float rAngle = DeterministicHash01((uint)(variantSeed + 101), i, 17, 1, 11u);
+            float rRadius = DeterministicHash01((uint)(variantSeed + 101), i, 17, 2, 12u);
+            float rScale = DeterministicHash01((uint)(variantSeed + 101), i, 17, 3, 13u);
+            float rLocal = DeterministicHash01((uint)(variantSeed + 101), i, 17, 4, 14u);
+
+            // Espiral dourada + raio baseado em sequência quase-aleatória independente do total do tufo
+            const float GoldenAngle = 2.39996323f;
+            float uniformAngle = i * GoldenAngle;
+            float angle = uniformAngle + (rAngle - 0.5f) * 0.45f;
+            float radialSequence = Mathf.Repeat(i * 0.61803398875f + rRadius * 0.25f, 1f);
+            float radialDist = (i == 0) ? 0f : radius * Mathf.Sqrt(Mathf.Lerp(0.30f, 1f, radialSequence));
+
+            Vector3 localOffset = new Vector3(Mathf.Cos(angle) * radialDist, 0f, Mathf.Sin(angle) * radialDist);
+
+            float randomYawRad = angle + (rAngle - 0.5f) * Mathf.PI * 0.5f;
+            float yawRad = Mathf.LerpAngle(dominantDirRad * Mathf.Rad2Deg, randomYawRad * Mathf.Rad2Deg, dispersion) * Mathf.Deg2Rad;
+
+            float radialNorm = radius > 0.0001f ? Mathf.Clamp01(radialDist / radius) : 0f;
+            float flarePitch = baseTiltDeg + openingDeg * radialNorm;
+
+            Quaternion radialYaw = Quaternion.Euler(0f, angle * Mathf.Rad2Deg + 90f, 0f);
+            Quaternion flareRot = radialYaw * Quaternion.Euler(flarePitch, 0f, 0f);
+            Quaternion bladeYaw = Quaternion.Euler(0f, (yawRad - angle) * Mathf.Rad2Deg * 0.35f, 0f);
+
+            // Folha central (i=0) recebe escala ligeiramente maior para sustentar a silhueta no LOD distante
+            float silhouetteScale = i == 0 ? Mathf.Lerp(0.95f, 1.12f, rScale) : Mathf.Lerp(0.82f, 1.10f, rScale);
+
+            full[i] = new ClumpBladeLayout
+            {
+                LocalRootOffset = localOffset,
+                LocalRotation = flareRot * bladeYaw,
+                LocalScale = silhouetteScale,
+                WidthScale = 1f,
+                LocalRandom01 = rLocal,
+                IsRootFill = false,
+                WindResponseScale = 1f
+            };
+        }
+
+        if (targetCount >= baseCount)
+            return full;
+
+        ClumpBladeLayout[] subset = new ClumpBladeLayout[targetCount];
+        Array.Copy(full, subset, targetCount);
+        return subset;
+    }
+
+    /// <summary>
+    /// Gera uma sequência estável e independente de folhas curtas de preenchimento de raiz (Etapa 1).
+    /// Usa sorteios independentes das folhas principais para que alternar o preenchimento nunca altere
+    /// as posições das hastes principais. Cada prefixo [0..fillBladeCount) é subconjunto exato do próximo.
+    /// </summary>
+    public static ClumpBladeLayout[] ComputeClumpFillBladeLayouts(
+        GrassClumpSettings clumpSettings,
+        int fillBladeCount,
+        int variantSeed = 0)
+    {
+        if (clumpSettings == null || fillBladeCount <= 0)
+            return Array.Empty<ClumpBladeLayout>();
+
+        GrassRootFillSettings rf = clumpSettings.RootFill;
+        int safeCount = Mathf.Clamp(fillBladeCount, 0, 16);
+        ClumpBladeLayout[] fills = new ClumpBladeLayout[safeCount];
+
+        float baseRadius = clumpSettings.ClumpRadius * rf.RadiusMultiplier;
+        float baseHeightFrac = rf.HeightFraction;
+        float baseWidthFrac = rf.WidthFraction;
+        float baseTilt = rf.TiltDegrees;
+        float windScale = rf.WindResponseScale;
+        const float GoldenAngle = 2.39996323f;
+
+        for (int i = 0; i < safeCount; i++)
+        {
+            uint seed = unchecked((uint)(variantSeed + 7919));
+            float rAngle = DeterministicHash01(seed, i, 37, 1, AttrFillAngle);
+            float rRadius = DeterministicHash01(seed, i, 37, 2, AttrFillRadius);
+            float rScale = DeterministicHash01(seed, i, 37, 3, AttrFillScale);
+            float rTilt = DeterministicHash01(seed, i, 37, 4, AttrFillTilt);
+            float rLocal = DeterministicHash01(seed, i, 37, 5, AttrFillRandom);
+            float rWidth = DeterministicHash01(seed, i, 37, 6, AttrFillWidth);
+
+            // Ângulo em espiral dourada com defasagem independente para evitar repetição em leque
+            float angle = 0.73f + i * GoldenAngle + (rAngle - 0.5f) * 0.85f;
+            float radialDist = baseRadius * Mathf.Sqrt(Mathf.Lerp(0.18f, 1.0f, rRadius));
+            Vector3 localOffset = new Vector3(Mathf.Cos(angle) * radialDist, 0f, Mathf.Sin(angle) * radialDist);
+
+            // Inclinação acentuada (35-65°) variada ao redor do valor base para fechar o solo entre hastes
+            float tiltDeg = Mathf.Clamp(baseTilt + (rTilt - 0.5f) * 18f, 25f, 70f);
+            float yawDeg = angle * Mathf.Rad2Deg + 90f + (rAngle - 0.5f) * 55f;
+            Quaternion rot = Quaternion.Euler(0f, yawDeg, 0f) * Quaternion.Euler(tiltDeg, 0f, 0f);
+
+            float heightScale = Mathf.Clamp(baseHeightFrac * Mathf.Lerp(0.80f, 1.20f, rScale), 0.12f, 0.50f);
+            float widthScale = Mathf.Clamp(baseWidthFrac * Mathf.Lerp(0.90f, 1.12f, rWidth), 1.05f, 1.75f);
+
+            fills[i] = new ClumpBladeLayout
+            {
+                LocalRootOffset = localOffset,
+                LocalRotation = rot,
+                LocalScale = heightScale,
+                WidthScale = widthScale,
+                LocalRandom01 = rLocal,
+                IsRootFill = true,
+                WindResponseScale = windScale
+            };
+        }
+
+        return fills;
+    }
+
+    /// <summary>
+    /// Estima a área projetada no plano XZ (m²) coberta por um tufo/folha de uma espécie,
+    /// usada pelo GrassCoverageMapGenerator para calibrar R sem saturar pela contagem bruta.
+    /// </summary>
+    public static float EstimateProjectedClumpCoverageAreaM2(BladeType species, GrassDistributionMode mode, float avgScale)
+    {
+        if (species == null)
+            return 0.01f;
+
+        float safeScale = Mathf.Max(0.1f, avgScale);
+        float bladeW = Mathf.Max(0.01f, species.BladeSize.x) * safeScale;
+        float bladeH = Mathf.Max(0.05f, species.BladeSize.y) * safeScale;
+        GrassClumpSettings cs = species.ClumpSettings;
+
+        if (mode != GrassDistributionMode.Clumps)
+        {
+            return bladeW * bladeH * 0.45f;
+        }
+
+        // Projeção horizontal das folhas principais inclinadas + contribuição das folhas curtas de preenchimento
+        float primarySin = Mathf.Sin(Mathf.Clamp(cs.TiltDegrees + cs.OpeningAngleDegrees * 0.5f, 12f, 75f) * Mathf.Deg2Rad);
+        float primaryArea = cs.BladesPerClump * bladeW * bladeH * primarySin * 0.65f;
+
+        float fillArea = 0f;
+        if (cs.RootFill.Enabled && cs.RootFill.MaxFillBlades > 0)
+        {
+            float fillSin = Mathf.Sin(cs.RootFill.TiltDegrees * Mathf.Deg2Rad);
+            float fw = bladeW * cs.RootFill.WidthFraction;
+            float fh = bladeH * cs.RootFill.HeightFraction;
+            fillArea = cs.RootFill.MaxFillBlades * fw * fh * fillSin * 0.70f;
+        }
+
+        // Área física limitada ao disco de alcance lateral para contabilizar auto-sobreposição dentro do tufo
+        float reach = Mathf.Max(0.08f, cs.MaxLateralReach * safeScale + bladeW);
+        float discArea = Mathf.PI * reach * reach;
+        float rawSum = primaryArea + fillArea;
+        return discArea * (1f - Mathf.Exp(-rawSum / Mathf.Max(0.005f, discArea)));
+    }
+
+    private int SelectSpeciesIndexWeighted(int x, int z, int attempt)
+    {
+        if (_bladeTypes.Count <= 1)
+            return 0;
+
+        float roll = DeterministicHash01(_seedUInt, x, z, attempt, AttrProfileRoll) * _totalSpeciesWeight;
+        float accum = 0f;
+        for (int i = 0; i < _bladeTypes.Count; i++)
+        {
+            if (_bladeTypes[i] == null) continue;
+            accum += Mathf.Max(0.05f, _bladeTypes[i].SpeciesWeight);
+            if (roll <= accum)
+                return i;
+        }
+        return _bladeTypes.Count - 1;
+    }
+
+    public bool PassesNoiseFilter(float normalizedX, float normalizedZ)
+    {
+        float baseNoise = Mathf.PerlinNoise(normalizedX * _settings.PerlinNoiseScale, normalizedZ * _settings.PerlinNoiseScale);
+        float clumpingNoise = VoronoiNoiseGenerator.CalculateGrassClumps(normalizedX, normalizedZ, _settings.ClumpingScale);
+        float finalNoiseScore = baseNoise * Mathf.Lerp(1.0f, clumpingNoise, 0.5f);
+        return finalNoiseScore > _settings.MinimumAcceptableNoise;
+    }
+
+    public int SelectSpeciesIndexForCell(int x, int z, int attempt = 0) => SelectSpeciesIndexWeighted(x, z, attempt);
+
+    private static int CompareByLodPriority(GrassBladeSample a, GrassBladeSample b)
+    {
+        int cmp = a.LodPriority01.CompareTo(b.LodPriority01);
+        if (cmp != 0) return cmp;
+        cmp = a.SourceCellX.CompareTo(b.SourceCellX);
+        if (cmp != 0) return cmp;
+        cmp = a.SourceCellZ.CompareTo(b.SourceCellZ);
+        if (cmp != 0) return cmp;
+        return a.BladeRandom01.CompareTo(b.BladeRandom01);
+    }
+
+    private static int CompareBySpeciesAndLodPriority(GrassBladeSample a, GrassBladeSample b)
+    {
+        int cmp = a.BladeTypeIndex.CompareTo(b.BladeTypeIndex);
+        if (cmp != 0) return cmp;
+        return CompareByLodPriority(a, b);
+    }
+
+    /// <summary>
+    /// Hash determinístico sem estado derivado de (seed, cellX, cellZ, attempt, attributeId) no intervalo [0, 1).
+    /// </summary>
+    public static float DeterministicHash01(uint seed, int cellX, int cellZ, int attempt, uint attributeId)
+    {
+        uint h = seed ^ 0x9E3779B9u;
+        h ^= unchecked((uint)cellX) * 0x85EBCA6Bu;
+        h = (h ^ (h >> 13)) * 0xC2B2AE35u;
+        h ^= unchecked((uint)cellZ) * 0x27D4EB2Du;
+        h = (h ^ (h >> 15)) * 0x165667B1u;
+        h ^= unchecked((uint)attempt) * 0x9E3779B1u;
+        h = (h ^ (h >> 13)) * 0x85EBCA77u;
+        h ^= attributeId * 0xC2B2AE3Du;
+        h ^= h >> 16;
+        h *= 0x7FEB352Du;
+        h ^= h >> 15;
+        h *= 0x846CA68Bu;
+        h ^= h >> 16;
+
+        return (h & 0x00FFFFFFu) * (1f / 16777216f);
+    }
+}

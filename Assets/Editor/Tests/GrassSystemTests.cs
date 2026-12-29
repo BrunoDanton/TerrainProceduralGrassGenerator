@@ -1,0 +1,3476 @@
+using System.Collections.Generic;
+using NUnit.Framework;
+using UnityEngine;
+
+/// <summary>
+/// Testes de unidade/EditMode cobrindo Distance/Frustum Culling, terrenos deslocados da origem,
+/// transformação de raízes UV1 local<->mundial, compatibilidade Mesh/ColorMap e fórmulas dos shaders.
+/// </summary>
+public class GrassSystemTests
+{
+    private static GrassGenerationController AddLegacyController(GameObject terrain)
+    {
+        var controller = terrain.AddComponent<GrassGenerationController>();
+        var settings = new UnityEditor.SerializedObject(controller);
+        settings.FindProperty("_renderingMode").intValue = (int)GrassRenderingMode.ChunkMeshes;
+        settings.FindProperty("_distributionVersion").intValue = (int)GrassDistributionVersion.LegacyV1;
+        settings.FindProperty("_distributionMode").intValue = (int)GrassDistributionMode.LegacyIndividual;
+        settings.FindProperty("_enableProximityStreaming").boolValue = false;
+        settings.ApplyModifiedPropertiesWithoutUndo();
+        return controller;
+    }
+
+    [Test]
+    public void NewEditorController_UsesStreamingOnSupportedPlatforms()
+    {
+        var go = new GameObject();
+        try
+        {
+            var controller = go.AddComponent<GrassGenerationController>();
+            Assert.AreEqual(GrassIndirectRenderer.IsPlatformSupported()
+                ? GrassRenderingMode.IndirectInstanced : GrassRenderingMode.ChunkMeshes, controller.RenderingMode);
+            Assert.IsFalse(controller.HasGeneratedField);
+        }
+        finally { Object.DestroyImmediate(go); }
+    }
+
+    [Test]
+    public void Phase1_DistanceCulling_KeepsChunkVisibleWhenCornerIsWithinMaxDistanceAndCenterIsOutside()
+    {
+        GameObject camGo = new GameObject("TestCamera");
+        Camera cam = camGo.AddComponent<Camera>();
+        // Chunk de 64x64 centrado em (100, 0, 100) -> quina mais próxima em (68, 0, 68)
+        // Câmera em (68, 0, -20): distância até quina = 88m (<= 95m), distância até centro ~= 124.2m (> 95m)
+        camGo.transform.position = new Vector3(68f, 0f, -20f);
+        camGo.transform.LookAt(new Vector3(100f, 0f, 100f));
+
+        GameObject chunkGo = new GameObject("TestChunk");
+        MeshRenderer renderer = chunkGo.AddComponent<MeshRenderer>();
+        Bounds chunkBounds = new Bounds(new Vector3(100f, 0f, 100f), new Vector3(64f, 2f, 64f));
+        GrassChunk chunk = new GrassChunk(chunkGo, renderer, chunkBounds, chunkBounds.center);
+        List<GrassChunk> chunks = new List<GrassChunk> { chunk };
+
+        try
+        {
+            GrassCullingSystem culling = new GrassCullingSystem();
+            culling.UpdateCulling(chunks, cam, useDistanceCulling: true, maxRenderDistance: 95f, useFrustumCulling: false, frustumPadding: 2f);
+
+            Assert.IsTrue(renderer.enabled, "Chunk de 64 m com quina a 88 m deve permanecer visível mesmo com o centro além de 95 m.");
+            Assert.LessOrEqual(chunk.SqrDistanceToCamera, 95f * 95f);
+            Assert.LessOrEqual(chunk.DistanceToCamera, 95f);
+
+            // Afasta a câmera para 96 m da quina mais próxima (z = -28 -> 68 - (-28) = 96 m)
+            camGo.transform.position = new Vector3(68f, 0f, -28f);
+            culling.UpdateCulling(chunks, cam, useDistanceCulling: true, maxRenderDistance: 95f, useFrustumCulling: false, frustumPadding: 2f);
+
+            Assert.IsFalse(renderer.enabled, "Chunk inteiro além de 95 m deve ser descartado.");
+            Assert.AreEqual(1, culling.LastStats.DistanceCulledChunks);
+        }
+        finally
+        {
+            Object.DestroyImmediate(chunkGo);
+            Object.DestroyImmediate(camGo);
+        }
+    }
+
+    [Test]
+    public void Phase1_CullingToggleOffAndOn_RestoresAndReappliesVisibility()
+    {
+        GameObject camGo = new GameObject("TestCameraToggle");
+        Camera cam = camGo.AddComponent<Camera>();
+        camGo.transform.position = Vector3.zero;
+        camGo.transform.rotation = Quaternion.identity; // olhando para +Z
+
+        GameObject nearBehindGo = new GameObject("ChunkBehind");
+        GameObject farFrontGo = new GameObject("ChunkFar");
+        GameObject nearFrontGo = new GameObject("ChunkVisible");
+
+        MeshRenderer rBehind = nearBehindGo.AddComponent<MeshRenderer>();
+        MeshRenderer rFar = farFrontGo.AddComponent<MeshRenderer>();
+        MeshRenderer rVisible = nearFrontGo.AddComponent<MeshRenderer>();
+
+        List<GrassChunk> chunks = new List<GrassChunk>
+        {
+            new GrassChunk(nearBehindGo, rBehind, new Bounds(new Vector3(0f, 0f, -30f), new Vector3(10f, 2f, 10f)), new Vector3(0f, 0f, -30f)),
+            new GrassChunk(farFrontGo, rFar, new Bounds(new Vector3(0f, 0f, 150f), new Vector3(10f, 2f, 10f)), new Vector3(0f, 0f, 150f)),
+            new GrassChunk(nearFrontGo, rVisible, new Bounds(new Vector3(0f, 0f, 30f), new Vector3(10f, 2f, 10f)), new Vector3(0f, 0f, 30f))
+        };
+
+        try
+        {
+            GrassCullingSystem culling = new GrassCullingSystem();
+
+            // 1. Ambos ligados
+            culling.UpdateCulling(chunks, cam, useDistanceCulling: true, maxRenderDistance: 95f, useFrustumCulling: true, frustumPadding: 2f);
+            Assert.IsFalse(rBehind.enabled, "Chunk atrás da câmera deve ser descartado pelo frustum.");
+            Assert.IsFalse(rFar.enabled, "Chunk a 150 m deve ser descartado por distância.");
+            Assert.IsTrue(rVisible.enabled, "Chunk a 30 m à frente deve estar visível.");
+            Assert.AreEqual(1, culling.LastStats.VisibleChunks);
+            Assert.AreEqual(1, culling.LastStats.DistanceCulledChunks);
+            Assert.AreEqual(1, culling.LastStats.FrustumCulledChunks);
+
+            // 2. Ambos desligados -> todos restaurados
+            culling.UpdateCulling(chunks, cam, useDistanceCulling: false, maxRenderDistance: 95f, useFrustumCulling: false, frustumPadding: 2f);
+            Assert.IsTrue(rBehind.enabled);
+            Assert.IsTrue(rFar.enabled);
+            Assert.IsTrue(rVisible.enabled);
+            Assert.AreEqual(3, culling.LastStats.VisibleChunks);
+
+            // 3. Reativa apenas Distance Culling
+            culling.UpdateCulling(chunks, cam, useDistanceCulling: true, maxRenderDistance: 95f, useFrustumCulling: false, frustumPadding: 2f);
+            Assert.IsTrue(rBehind.enabled, "Sem frustum culling, chunk próximo atrás deve permanecer ativo.");
+            Assert.IsFalse(rFar.enabled, "Com distance culling reativado, chunk distante deve voltar a ser descartado.");
+            Assert.IsTrue(rVisible.enabled);
+
+            // 4. Reativa ambos -> estado original de descarte retorna
+            culling.UpdateCulling(chunks, cam, useDistanceCulling: true, maxRenderDistance: 95f, useFrustumCulling: true, frustumPadding: 2f);
+            Assert.IsFalse(rBehind.enabled);
+            Assert.IsFalse(rFar.enabled);
+            Assert.IsTrue(rVisible.enabled);
+        }
+        finally
+        {
+            Object.DestroyImmediate(nearBehindGo);
+            Object.DestroyImmediate(farFrontGo);
+            Object.DestroyImmediate(nearFrontGo);
+            Object.DestroyImmediate(camGo);
+        }
+    }
+
+    [Test]
+    public void Phase1_RecoverChunksFromContainer_DetectsLegacyMeshesWithoutUV1()
+    {
+        GameObject container = new GameObject(GrassGenerationController.GrassContainerName);
+        GameObject legacyChunkGo = new GameObject("LegacyChunk");
+        legacyChunkGo.transform.SetParent(container.transform);
+
+        Mesh legacyMesh = new Mesh();
+        legacyMesh.SetVertices(new List<Vector3> { Vector3.zero, Vector3.right, Vector3.up });
+        legacyMesh.SetTriangles(new[] { 0, 1, 2 }, 0);
+        legacyMesh.RecalculateBounds();
+
+        MeshFilter mf = legacyChunkGo.AddComponent<MeshFilter>();
+        mf.sharedMesh = legacyMesh;
+        legacyChunkGo.AddComponent<MeshRenderer>();
+
+        try
+        {
+            GrassCullingSystem culling = new GrassCullingSystem();
+            List<GrassChunk> recovered = new List<GrassChunk>();
+            int count = culling.RecoverChunksFromContainer(container.transform, recovered, out bool hasLegacy);
+
+            Assert.AreEqual(1, count);
+            Assert.IsTrue(hasLegacy, "Mesh sem canal UV1 deve ser sinalizada como mesh antiga.");
+            Assert.IsFalse(recovered[0].HasRootUV1);
+        }
+        finally
+        {
+            Object.DestroyImmediate(legacyMesh);
+            Object.DestroyImmediate(container);
+        }
+    }
+
+    [Test]
+    public void Phase2_TerrainLayerUV_AppliesTileSizeAndOffsetCorrectly()
+    {
+        TerrainLayer layer = new TerrainLayer
+        {
+            tileSize = new Vector2(4f, 8f),
+            tileOffset = new Vector2(1f, 2f)
+        };
+
+        try
+        {
+            Vector2 uv = TerrainDataProcessor.ComputeLayerDiffuseUV(localX: 7f, localZ: 14f, layer);
+            Assert.AreEqual(2f, uv.x, 1e-4f);
+            Assert.AreEqual(2f, uv.y, 1e-4f);
+        }
+        finally
+        {
+            Object.DestroyImmediate(layer);
+        }
+    }
+
+    [Test]
+    public void Phase2_DisplacedTerrain_ConvertsWorldCoordinatesAndLayersAccurately()
+    {
+        Vector3 terrainOrigin = new Vector3(-120f, 35f, 240f);
+        CreateTestTerrain(terrainOrigin, new Vector3(32f, 20f, 32f), out GameObject terrainGo, out Terrain terrain, out TerrainData terrainData, out TerrainLayer grassLayer, out TerrainLayer roadLayer);
+
+        try
+        {
+            TerrainDataProcessor processor = new TerrainDataProcessor();
+            Assert.IsTrue(processor.TryInitialize(terrain));
+            processor.ConfigureAllowedLayers(new List<GrassLayerConfig>
+            {
+                new GrassLayerConfig(0, true),
+                new GrassLayerConfig(1, false)
+            });
+
+            // Metade X < 16 = camada 0 (grama autorizada); metade X >= 16 = camada 1 (estrada bloqueada)
+            Vector3 grassWorldPoint = terrainOrigin + new Vector3(6f, 0f, 16f);
+            Vector3 roadWorldPoint = terrainOrigin + new Vector3(26f, 0f, 16f);
+            Vector3 outsidePoint = terrainOrigin + new Vector3(-5f, 0f, 16f);
+
+            Vector2 normGrass = processor.WorldToNormalized(grassWorldPoint);
+            Assert.AreEqual(6f / 32f, normGrass.x, 1e-4f);
+            Assert.AreEqual(0.5f, normGrass.y, 1e-4f);
+
+            Assert.IsTrue(processor.IsInsideTerrainXZ(grassWorldPoint));
+            Assert.IsFalse(processor.IsInsideTerrainXZ(outsidePoint));
+
+            // Altura mundial deve incluir o deslocamento Y = 35
+            float sampledY = processor.GetSampledHeight(grassWorldPoint);
+            Assert.AreEqual(terrainOrigin.y, sampledY, 0.05f);
+
+            Assert.IsTrue(processor.CanGenerateGrass(grassWorldPoint, 0.5f), "Área de grama no terreno deslocado deve permitir geração.");
+            Assert.IsFalse(processor.CanGenerateGrass(roadWorldPoint, 0.5f), "Área de estrada não autorizada deve bloquear geração.");
+            Assert.IsFalse(processor.CanGenerateGrass(outsidePoint, 0.5f), "Posição fora dos limites do Terrain deve retornar false.");
+
+            TerrainColorMapGenerator.GetTerrainWorldParams(terrain, out Vector4 worldPos, out Vector4 worldSize);
+            Assert.AreEqual(terrainOrigin.x, worldPos.x, 1e-4f);
+            Assert.AreEqual(terrainOrigin.y, worldPos.y, 1e-4f);
+            Assert.AreEqual(terrainOrigin.z, worldPos.z, 1e-4f);
+            Assert.AreEqual(32f, worldSize.x, 1e-4f);
+            Assert.AreEqual(32f, worldSize.z, 1e-4f);
+        }
+        finally
+        {
+            CleanupTestTerrain(terrainGo, terrainData, grassLayer, roadLayer);
+        }
+    }
+
+    [Test]
+    public void Phase3_ColorMapMemoryEstimate_MatchesPlanTable()
+    {
+        const long MiB = 1024L * 1024L;
+        Assert.AreEqual(1L * MiB, TerrainColorMapGenerator.EstimateMemoryBytes(512, includeMipmaps: false));
+        Assert.AreEqual(4L * MiB, TerrainColorMapGenerator.EstimateMemoryBytes(1024, includeMipmaps: false));
+        Assert.AreEqual(16L * MiB, TerrainColorMapGenerator.EstimateMemoryBytes(2048, includeMipmaps: false));
+        Assert.AreEqual(64L * MiB, TerrainColorMapGenerator.EstimateMemoryBytes(4096, includeMipmaps: false));
+    }
+
+    [Test]
+    public void Phase4_MeshBuilder_RootsInUV1TransformToWorldSurfaceOnDisplacedTerrain()
+    {
+        Vector3 terrainOrigin = new Vector3(-80f, 12f, 150f);
+        CreateTestTerrain(terrainOrigin, new Vector3(32f, 10f, 32f), out GameObject terrainGo, out Terrain terrain, out TerrainData terrainData, out TerrainLayer grassLayer, out TerrainLayer roadLayer);
+        GameObject container = new GameObject("TestGrassContainer");
+        container.transform.SetParent(terrainGo.transform, false);
+
+        try
+        {
+            TerrainDataProcessor processor = new TerrainDataProcessor();
+            Assert.IsTrue(processor.TryInitialize(terrain));
+
+            List<GrassLayerConfig> layers = new List<GrassLayerConfig>
+            {
+                new GrassLayerConfig(0, true),
+                new GrassLayerConfig(1, false)
+            };
+
+            List<BladeSegment> segments = new List<BladeSegment>
+            {
+                new BladeSegment(0.03f, 0.5f),
+                new BladeSegment(0.01f, 0.3f)
+            };
+            List<BladeType> bladeTypes = new List<BladeType>
+            {
+                new BladeType("TestBlade", new Vector2(0.06f, 0.8f), 5f, segments)
+            };
+
+            GrassMeshBuilder builder = new GrassMeshBuilder(processor, container.transform, null);
+            List<GrassChunk> chunks = builder.BuildGrassChunksList(
+                chunkSize: 32,
+                grassDensity: 2,
+                leafDispersion: 0.4f,
+                grassLayersList: layers,
+                bladeTypesList: bladeTypes,
+                minTextureWeight: 0.5f,
+                perlinNoiseScale: 0.1f,
+                clumpingScale: 10f,
+                minimumAcceptableNoise: 0f,
+                maxVerticesPerChunk: 60000,
+                terrainNormalBlend: 0.5f,
+                minScaleMultiplier: 1f,
+                maxScaleMultiplier: 1f,
+                hasTerrainColorMap: true,
+                deformationBoundsPadding: 1f,
+                out GrassGenerationMetrics metrics
+            );
+
+            Assert.Greater(chunks.Count, 0, "Deve gerar ao menos um chunk na metade autorizada.");
+            Assert.AreEqual((long)metrics.TotalVertices * 16L, metrics.EstimatedUV1MemoryBytes, "UV1 deve contabilizar exatamente 16 bytes por vértice.");
+
+            // Cada lâmina com 2 segmentos possui 4*2 + 3 = 11 vértices
+            const int verticesPerBlade = 11;
+            List<Vector4> uv1 = new List<Vector4>();
+            List<Color> colors = new List<Color>();
+
+            foreach (GrassChunk chunk in chunks)
+            {
+                Mesh mesh = chunk.ChunkMeshFilter.sharedMesh;
+                mesh.GetUVs(1, uv1);
+                mesh.GetColors(colors);
+
+                Assert.AreEqual(mesh.vertexCount, uv1.Count);
+                Assert.AreEqual(0, mesh.vertexCount % verticesPerBlade);
+
+                for (int b = 0; b < mesh.vertexCount; b += verticesPerBlade)
+                {
+                    Vector4 firstRoot = uv1[b];
+                    Assert.GreaterOrEqual(firstRoot.w, 0f);
+                    Assert.LessOrEqual(firstRoot.w, 1f);
+
+                    // Todos os vértices da lâmina (inclusive a ponta) devem ter exatamente a mesma raiz e valor aleatório
+                    for (int v = 1; v < verticesPerBlade; v++)
+                    {
+                        Assert.AreEqual(firstRoot.x, uv1[b + v].x, 1e-5f);
+                        Assert.AreEqual(firstRoot.y, uv1[b + v].y, 1e-5f);
+                        Assert.AreEqual(firstRoot.z, uv1[b + v].z, 1e-5f);
+                        Assert.AreEqual(firstRoot.w, uv1[b + v].w, 1e-5f);
+                    }
+
+                    // A ponta deve ter Color.a == 1 e a base Color.a == 0
+                    Assert.AreEqual(0f, colors[b].a, 1e-4f);
+                    Assert.AreEqual(1f, colors[b + verticesPerBlade - 1].a, 1e-4f);
+
+                    // Converter UV1.xyz (local do chunk) para mundo deve cair exatamente sobre a superfície da metade autorizada
+                    Vector3 rootWorld = chunk.ChunkGameObject.transform.TransformPoint(new Vector3(firstRoot.x, firstRoot.y, firstRoot.z));
+                    float expectedY = processor.GetSampledHeight(rootWorld);
+                    Assert.AreEqual(expectedY, rootWorld.y, 0.02f, "Raiz reconstruída de UV1 deve coincidir com a altura mundial do terreno deslocado.");
+                    Assert.IsTrue(processor.CanGenerateGrass(rootWorld, 0.5f), "Nenhuma lâmina pós-dispersão pode invadir a faixa de estrada.");
+                }
+            }
+        }
+        finally
+        {
+            Object.DestroyImmediate(container);
+            CleanupTestTerrain(terrainGo, terrainData, grassLayer, roadLayer);
+        }
+    }
+
+    [Test]
+    public void Phase5And6_ShaderMath_MatchesReferenceTableVariationAndNormals()
+    {
+        float Smoothstep(float a, float b, float x)
+        {
+            float t = Mathf.Clamp01((x - a) / (b - a));
+            return t * t * (3f - 2f * t);
+        }
+
+        // 1. Curvas de referência (tabela de docs/plano-grama.md, variação = 0)
+        Assert.AreEqual(1.00f, 1f - Smoothstep(50f, 90f, 30f), 0.01f);
+        Assert.AreEqual(0.84f, 1f - Smoothstep(50f, 90f, 60f), 0.01f);
+        Assert.AreEqual(0.50f, 1f - Smoothstep(50f, 90f, 70f), 0.01f);
+        Assert.AreEqual(0.16f, 1f - Smoothstep(50f, 90f, 80f), 0.01f);
+        Assert.AreEqual(0.00f, 1f - Smoothstep(50f, 90f, 90f), 0.01f);
+
+        Assert.AreEqual(0.00f, Smoothstep(30f, 90f, 30f), 0.01f);
+        Assert.AreEqual(0.07f, Smoothstep(30f, 90f, 40f), 0.01f);
+        Assert.AreEqual(0.26f, Smoothstep(30f, 90f, 50f), 0.01f);
+        Assert.AreEqual(0.50f, Smoothstep(30f, 90f, 60f), 0.01f);
+        Assert.AreEqual(0.74f, Smoothstep(30f, 90f, 70f), 0.01f);
+        Assert.AreEqual(0.93f, Smoothstep(30f, 90f, 80f), 0.01f);
+        Assert.AreEqual(1.00f, Smoothstep(30f, 90f, 90f), 0.01f);
+
+        // 2. Variação individual (4 m) antecipa o fade sem nunca ultrapassar FadeEnd = 90 m
+        float scaleAt86MaxVar = 1f - Smoothstep(50f, 90f, 86f + 1.0f * 4f);
+        float scaleAt90MinVar = 1f - Smoothstep(50f, 90f, 90f + 0.0f * 4f);
+        Assert.AreEqual(0f, scaleAt86MaxVar, 1e-5f, "Folha com random=1 e variação=4 m deve zerar em 86 m.");
+        Assert.AreEqual(0f, scaleAt90MinVar, 1e-5f, "Folha com random=0 deve zerar no máximo em 90 m.");
+
+        // 3. Normal blending separado: raiz = 0.6 perto, distância = 1.0 a 90 m (100% terreno)
+        Vector3 bladeNormal = new Vector3(1f, 0f, 0f);
+        Vector3 terrainNormal = Vector3.up;
+
+        float nearRootMask = 1f - Smoothstep(0f, 0.4f, 0f);
+        float nearNormalT = Mathf.Clamp01(Mathf.Max(nearRootMask * 0.6f, 0f * 1f));
+        Assert.AreEqual(0.6f, nearNormalT, 1e-4f, "Perto da câmera na raiz, influência da normal deve ser 0,6.");
+
+        float farMaskAt90 = Smoothstep(30f, 90f, 90f);
+        float farNormalT = Mathf.Clamp01(Mathf.Max(0f * 0.6f, farMaskAt90 * 1f));
+        Vector3 farNormal = Vector3.Lerp(bladeNormal, terrainNormal, farNormalT).normalized;
+        Assert.AreEqual(1f, farNormalT, 1e-4f, "A 90 m, influência da normal deve alcançar 100% do terreno.");
+        Assert.AreEqual(0f, Vector3.Distance(terrainNormal, farNormal), 1e-4f);
+    }
+
+    [Test]
+    public void Phase6_ColorModeCompatibility_PreventsDoubleDarkeningAndGrayFallback()
+    {
+        float Smoothstep(float a, float b, float x)
+        {
+            float t = Mathf.Clamp01((x - a) / (b - a));
+            return t * t * (3f - 2f * t);
+        }
+
+        // Espelha exatamente a tabela 2x2 e as curvas smoothstep de EvaluateGrassTerrainBlend no GrassTerrainBlend.shadersubgraph
+        Color EvaluateBlend(Color mapColor, bool hasMap, Color vcol, bool meshHasBakedColor, Color fallbackColor, float height01, float distance)
+        {
+            float hasColorMap = hasMap ? 1f : 0f;
+            float baked = meshHasBakedColor ? 1f : 0f;
+
+            Color fallbackTerrain = Color.Lerp(fallbackColor, vcol, baked);
+            Color terrainColor = Color.Lerp(fallbackTerrain, mapColor, hasColorMap);
+            Color bladeColor = Color.Lerp(terrainColor * vcol, vcol, baked);
+
+            float rootMask = 1f - Smoothstep(0f, 0.4f, height01);
+            float farMask = Smoothstep(30f, 90f, distance);
+
+            Color nearColor = Color.Lerp(bladeColor, terrainColor, rootMask);
+            return Color.Lerp(nearColor, terrainColor, farMask);
+        }
+
+        Color terrainGreen = new Color(0.3f, 0.6f, 0.2f, 1f);
+        Color fallbackGreen = new Color(0.28f, 0.48f, 0.18f, 1f);
+        Color neutralTipVCol = new Color(0.95f, 0.95f, 0.95f, 1f);
+        Color bakedTipVCol = terrainGreen * 0.95f;
+
+        // Caso 1: Mapa presente + mesh neutra -> ponta perto = terrain * neutralVCol
+        Color c1 = EvaluateBlend(terrainGreen, true, neutralTipVCol, false, fallbackGreen, height01: 1f, distance: 10f);
+        Assert.AreEqual(terrainGreen.g * 0.95f, c1.g, 1e-4f);
+
+        // Verifica que a máscara da raiz é suavizada (smoothstep), não linear, em altura intermediária (0.1 -> t=0.25 -> 1 - 0.15625 = 0.84375)
+        Color c1MidRoot = EvaluateBlend(terrainGreen, true, new Color(0.5f, 0.5f, 0.5f, 1f), false, fallbackGreen, height01: 0.1f, distance: 10f);
+        float expectedMidRootG = Mathf.Lerp(terrainGreen.g * 0.5f, terrainGreen.g, 1f - Smoothstep(0f, 0.4f, 0.1f));
+        Assert.AreEqual(expectedMidRootG, c1MidRoot.g, 1e-4f);
+
+        // Caso 2: Mapa presente + mesh antiga com cor assada -> NÃO escurece duplamente (não faz terrainGreen * terrainGreen!)
+        Color c2 = EvaluateBlend(terrainGreen, true, bakedTipVCol, true, fallbackGreen, height01: 1f, distance: 10f);
+        Assert.AreEqual(bakedTipVCol.g, c2.g, 1e-4f, "Atribuir Color Map sobre mesh gerada sem mapa não deve multiplicar a cor duas vezes.");
+        Color c2Far = EvaluateBlend(terrainGreen, true, bakedTipVCol, true, fallbackGreen, height01: 1f, distance: 90f);
+        Assert.AreEqual(terrainGreen.g, c2Far.g, 1e-4f, "A 90 m deve convergir para a cor do Color Map mesmo em mesh gerada sem mapa.");
+
+        // Caso 3: Mapa ausente + mesh com cor assada -> fallback exato para Vertex Color
+        Color c3 = EvaluateBlend(Color.black, false, bakedTipVCol, true, fallbackGreen, height01: 1f, distance: 10f);
+        Assert.AreEqual(bakedTipVCol.g, c3.g, 1e-4f);
+
+        // Caso 4: Mapa ausente + mesh neutra -> usa FallbackGrassColor (nunca fica cinza/branco)
+        Color c4 = EvaluateBlend(Color.black, false, neutralTipVCol, false, fallbackGreen, height01: 1f, distance: 10f);
+        Assert.AreEqual(fallbackGreen.g * 0.95f, c4.g, 1e-4f);
+        Assert.Greater(c4.g, c4.r, "Fallback de mesh neutra sem mapa deve manter tom de vegetação e não cinza neutro.");
+    }
+
+    [Test]
+    public void Phase7_LegacyMeshWithoutUV1_AutomaticallyDisablesShaderDistanceFade()
+    {
+        CreateTestTerrain(Vector3.zero, new Vector3(32f, 10f, 32f), out GameObject terrainGo, out Terrain terrain, out TerrainData terrainData, out TerrainLayer grassLayer, out TerrainLayer roadLayer);
+        Shader grassShader = UnityEditor.AssetDatabase.LoadAssetAtPath<Shader>("Assets/Shaders/GrassShaderGraph.shadergraph");
+        Material testMat = grassShader != null ? new Material(grassShader) : new Material(Shader.Find("Universal Render Pipeline/Lit"));
+
+        GameObject container = new GameObject(GrassGenerationController.GrassContainerName);
+        container.transform.SetParent(terrainGo.transform, false);
+
+        GameObject legacyChunkGo = new GameObject("LegacyChunk");
+        legacyChunkGo.transform.SetParent(container.transform, false);
+
+        Mesh legacyMesh = new Mesh();
+        legacyMesh.SetVertices(new List<Vector3> { Vector3.zero, Vector3.right, Vector3.up });
+        legacyMesh.SetTriangles(new[] { 0, 1, 2 }, 0);
+        legacyMesh.RecalculateBounds();
+        legacyChunkGo.AddComponent<MeshFilter>().sharedMesh = legacyMesh;
+        legacyChunkGo.AddComponent<MeshRenderer>().sharedMaterial = testMat;
+
+        try
+        {
+            GrassGenerationController controller = terrainGo.AddComponent<GrassGenerationController>();
+            UnityEditor.SerializedObject so = new UnityEditor.SerializedObject(controller);
+            so.FindProperty("_grassMaterial").objectReferenceValue = testMat;
+            so.FindProperty("_isDistanceFadeEnabled").boolValue = true;
+            so.ApplyModifiedPropertiesWithoutUndo();
+
+            controller.RecoverExistingChunksIfNeeded();
+            controller.SyncShaderProperties();
+
+            Assert.IsTrue(controller.HasLegacyMeshesWithoutUV1, "Controller deve detectar mesh sem UV1.");
+            if (grassShader != null)
+            {
+                Assert.AreEqual(0f, testMat.GetFloat("_DistanceFadeEnabled"), 1e-4f, "Com mesh antiga sem UV1, _DistanceFadeEnabled deve ser forçado a 0 no material.");
+                Assert.IsTrue(grassShader.FindPropertyIndex("_RootNormalBlendStrength") >= 0);
+                Assert.IsTrue(grassShader.FindPropertyIndex("_DistanceNormalBlendStrength") >= 0);
+                Assert.IsTrue(grassShader.FindPropertyIndex("_MeshHasBakedTerrainColor") >= 0);
+                Assert.IsTrue(grassShader.FindPropertyIndex("_FallbackGrassColor") >= 0);
+                Assert.IsTrue(grassShader.FindPropertyIndex("_DistanceFadeVariation") >= 0);
+            }
+        }
+        finally
+        {
+            Object.DestroyImmediate(legacyMesh);
+            Object.DestroyImmediate(testMat);
+            CleanupTestTerrain(terrainGo, terrainData, grassLayer, roadLayer);
+        }
+    }
+
+    [Test]
+    public void MemoryStage2_UV1AttributeDescriptor_DistinguishesMissingDim2Dim4AndNonReadableMesh()
+    {
+        Mesh meshNoUV1 = new Mesh();
+        meshNoUV1.SetVertices(new List<Vector3> { Vector3.zero, Vector3.right, Vector3.up });
+        meshNoUV1.SetTriangles(new[] { 0, 1, 2 }, 0);
+
+        Mesh meshUV1Dim2 = new Mesh();
+        meshUV1Dim2.SetVertices(new List<Vector3> { Vector3.zero, Vector3.right, Vector3.up });
+        meshUV1Dim2.SetTriangles(new[] { 0, 1, 2 }, 0);
+        meshUV1Dim2.SetUVs(1, new List<Vector2> { Vector2.zero, Vector2.one, Vector2.up });
+
+        Mesh meshUV1Dim4 = new Mesh();
+        meshUV1Dim4.SetVertices(new List<Vector3> { Vector3.zero, Vector3.right, Vector3.up });
+        meshUV1Dim4.SetTriangles(new[] { 0, 1, 2 }, 0);
+        meshUV1Dim4.SetUVs(1, new List<Vector4> { Vector4.zero, Vector4.one, Vector4.one });
+
+        try
+        {
+            Assert.IsFalse(GrassCullingSystem.HasValidRootUV1Layout(meshNoUV1), "Mesh sem UV1 não deve passar.");
+            Assert.IsFalse(GrassCullingSystem.HasValidRootUV1Layout(meshUV1Dim2), "Mesh com UV1 de 2 componentes não deve passar.");
+            Assert.IsTrue(GrassCullingSystem.HasValidRootUV1Layout(meshUV1Dim4), "Mesh com UV1 de 4 componentes deve passar.");
+
+            // Mesmo após UploadMeshData(true) (sem cópia legível na CPU), a consulta ao atributo deve continuar funcionando
+            meshUV1Dim4.UploadMeshData(markNoLongerReadable: true);
+            Assert.IsFalse(meshUV1Dim4.isReadable);
+            Assert.IsTrue(GrassCullingSystem.HasValidRootUV1Layout(meshUV1Dim4), "Detecção de UV1 via VertexAttribute deve funcionar sem leitura na CPU.");
+        }
+        finally
+        {
+            Object.DestroyImmediate(meshNoUV1);
+            Object.DestroyImmediate(meshUV1Dim2);
+            Object.DestroyImmediate(meshUV1Dim4);
+        }
+    }
+
+    [Test]
+    public void MemoryStage2_ClearAndRegenerate_DestroysOwnedMeshesAndPreservesSharedMeshes()
+    {
+        CreateTestTerrain(Vector3.zero, new Vector3(16f, 10f, 16f), out GameObject terrainGo, out Terrain terrain, out TerrainData terrainData, out TerrainLayer grassLayer, out TerrainLayer roadLayer);
+        GameObject externalHolder = new GameObject("ExternalSharedMeshHolder");
+        Mesh sharedExternalMesh = new Mesh { name = "SharedExternalMesh" };
+        sharedExternalMesh.SetVertices(new List<Vector3> { Vector3.zero, Vector3.right, Vector3.up });
+        sharedExternalMesh.SetTriangles(new[] { 0, 1, 2 }, 0);
+        externalHolder.AddComponent<MeshFilter>().sharedMesh = sharedExternalMesh;
+
+        try
+        {
+            GrassGenerationController controller = AddLegacyController(terrainGo);
+            controller.InjectDefaultTestData();
+
+            // 5 ciclos consecutivos de regeneração (critério da Etapa 2)
+            Mesh previousChunkMesh = null;
+            for (int cycle = 0; cycle < 5; cycle++)
+            {
+                controller.GenerateGrass();
+                Assert.Greater(controller.ActiveChunks.Count, 0);
+                if (previousChunkMesh != null)
+                {
+                    Assert.IsTrue(previousChunkMesh == null, "Mesh própria da geração anterior deve ser destruída após regenerar.");
+                }
+                previousChunkMesh = controller.ActiveChunks[0].ChunkMeshFilter.sharedMesh;
+                Assert.IsNotNull(controller.ActiveChunks[0].OwnershipTag);
+                Assert.IsTrue(controller.ActiveChunks[0].OwnershipTag.OwnsMeshInstance);
+            }
+
+            // Injeta um filho usando uma mesh compartilhada externa (não deve ser destruída pelo ClearOldGrass)
+            Transform container = terrainGo.transform.Find(GrassGenerationController.GrassContainerName);
+            GameObject sharedChild = new GameObject("SharedChild");
+            sharedChild.transform.SetParent(container, false);
+            sharedChild.AddComponent<MeshFilter>().sharedMesh = sharedExternalMesh;
+            sharedChild.AddComponent<GrassChunkOwnedMeshTag>().Initialize(true, 2, 0, 1, false);
+
+            controller.ClearOldGrass();
+
+            Assert.AreEqual(0, controller.ActiveChunks.Count);
+            Assert.IsTrue(previousChunkMesh == null, "Mesh própria deve ser destruída ao limpar.");
+            Assert.IsTrue(sharedExternalMesh != null, "Mesh compartilhada com outro objeto fora do container deve ser preservada.");
+        }
+        finally
+        {
+            Object.DestroyImmediate(externalHolder);
+            if (sharedExternalMesh != null) Object.DestroyImmediate(sharedExternalMesh);
+            CleanupTestTerrain(terrainGo, terrainData, grassLayer, roadLayer);
+        }
+    }
+
+    [Test]
+    public void MemoryStage3_DeterministicSampler_IsIndependentOfOrderChunkSizeAndPartialReload()
+    {
+        Vector3 terrainOrigin = new Vector3(45f, 10f, -60f);
+        CreateTestTerrain(terrainOrigin, new Vector3(32f, 10f, 32f), out GameObject terrainGo, out Terrain terrain, out TerrainData terrainData, out TerrainLayer grassLayer, out TerrainLayer roadLayer);
+
+        try
+        {
+            TerrainDataProcessor processor = new TerrainDataProcessor();
+            Assert.IsTrue(processor.TryInitialize(terrain));
+
+            List<GrassLayerConfig> layers = new List<GrassLayerConfig> { new GrassLayerConfig(0, true), new GrassLayerConfig(1, false) };
+            List<BladeType> bladeTypes = new List<BladeType>
+            {
+                new BladeType("DetBlade", new Vector2(0.06f, 0.8f), 5f, new List<BladeSegment> { new BladeSegment(0.02f, 0.5f) })
+            };
+
+            GrassDistributionSettings settings = new GrassDistributionSettings
+            {
+                ChunkSize = 16,
+                GrassDensity = 3,
+                LeafDispersion = 0.5f,
+                MinTextureWeight = 0.5f,
+                PerlinNoiseScale = 0.1f,
+                ClumpingScale = 10f,
+                MinimumAcceptableNoise = 0f,
+                TerrainNormalBlend = 0.7f,
+                MinScaleMultiplier = 0.8f,
+                MaxScaleMultiplier = 1.3f,
+                HasTerrainColorMap = true,
+                Seed = 4242
+            };
+
+            GrassDistributionSampler sampler = new GrassDistributionSampler(processor, layers, bladeTypes, settings);
+
+            // Ordem direta: chunk (0,0) depois (0,1)
+            List<GrassBladeSample> forward00 = new List<GrassBladeSample>();
+            List<GrassBladeSample> forward01 = new List<GrassBladeSample>();
+            sampler.SampleChunk(0, 0, 16, forward00, out _);
+            sampler.SampleChunk(0, 1, 16, forward01, out _);
+
+            // Ordem inversa: chunk (0,1) depois (0,0)
+            List<GrassBladeSample> reverse01 = new List<GrassBladeSample>();
+            List<GrassBladeSample> reverse00 = new List<GrassBladeSample>();
+            sampler.SampleChunk(0, 1, 16, reverse01, out _);
+            sampler.SampleChunk(0, 0, 16, reverse00, out _);
+
+            Assert.Greater(forward00.Count, 0);
+            Assert.AreEqual(forward00.Count, reverse00.Count);
+            Assert.AreEqual(forward01.Count, reverse01.Count);
+
+            for (int i = 0; i < forward00.Count; i++)
+            {
+                Assert.AreEqual(forward00[i].RootWorldPosition, reverse00[i].RootWorldPosition);
+                Assert.AreEqual(forward00[i].Scale, reverse00[i].Scale);
+                Assert.AreEqual(forward00[i].YawRadians, reverse00[i].YawRadians);
+                Assert.AreEqual(forward00[i].BladeRandom01, reverse00[i].BladeRandom01);
+            }
+
+            // Tamanho de lote diferente: 1 chunk de 32m deve produzir a união exata dos 4 subchunks de 16m
+            List<GrassBladeSample> forward10 = new List<GrassBladeSample>();
+            List<GrassBladeSample> forward11 = new List<GrassBladeSample>();
+            sampler.SampleChunk(1, 0, 16, forward10, out _);
+            sampler.SampleChunk(1, 1, 16, forward11, out _);
+
+            List<GrassBladeSample> chunk32 = new List<GrassBladeSample>();
+            sampler.SampleChunk(0, 0, 32, chunk32, out _);
+            Assert.AreEqual(
+                forward00.Count + forward01.Count + forward10.Count + forward11.Count,
+                chunk32.Count,
+                "A distribuição deve ser independente do tamanho do chunk."
+            );
+        }
+        finally
+        {
+            CleanupTestTerrain(terrainGo, terrainData, grassLayer, roadLayer);
+        }
+    }
+
+    [Test]
+    public void MemoryStage4_GrassInstanceData_IsExactly32BytesAndRoundTripsAllFields()
+    {
+        Assert.AreEqual(32, System.Runtime.InteropServices.Marshal.SizeOf<GrassInstanceData>(), "GrassInstanceData deve ocupar exatamente 32 bytes.");
+        Assert.AreEqual(0, (int)System.Runtime.InteropServices.Marshal.OffsetOf<GrassInstanceData>(nameof(GrassInstanceData.RootX)));
+        Assert.AreEqual(12, (int)System.Runtime.InteropServices.Marshal.OffsetOf<GrassInstanceData>(nameof(GrassInstanceData.YawAndRandomPacked)));
+        Assert.AreEqual(16, (int)System.Runtime.InteropServices.Marshal.OffsetOf<GrassInstanceData>(nameof(GrassInstanceData.Scale)));
+        Assert.AreEqual(20, (int)System.Runtime.InteropServices.Marshal.OffsetOf<GrassInstanceData>(nameof(GrassInstanceData.ColorRGBA8)));
+        Assert.AreEqual(24, (int)System.Runtime.InteropServices.Marshal.OffsetOf<GrassInstanceData>(nameof(GrassInstanceData.NormalOct16x2)));
+        Assert.AreEqual(28, (int)System.Runtime.InteropServices.Marshal.OffsetOf<GrassInstanceData>(nameof(GrassInstanceData.ProfileAndFlags)));
+
+        // 10 milhões de instâncias * 32 bytes ~= 305.18 MiB (dentro do orçamento < 500 MiB)
+        double tenMillionMiB = (10_000_000d * GrassInstanceData.StrideBytes) / (1024d * 1024d);
+        Assert.AreEqual(305.18d, tenMillionMiB, 0.05d);
+
+        Vector3 terrainOrigin = new Vector3(-50f, 12f, 80f);
+        GrassBladeSample sample = new GrassBladeSample
+        {
+            RootWorldPosition = terrainOrigin + new Vector3(123.45f, 4.5f, 67.89f),
+            TerrainNormal = new Vector3(0.32f, 0.89f, -0.325f).normalized,
+            YawRadians = 4.123f,
+            Scale = 1.18f,
+            BladeRandom01 = 0.731f,
+            BaseColor = new Color(0.92f, 0.88f, 0.84f, 1f),
+            BladeTypeIndex = 3
+        };
+
+        GrassInstanceData packed = GrassInstanceData.Pack(sample, terrainOrigin, terrainNormalBlend: 0.7f, hasBakedTerrainColor: true);
+
+        Assert.AreEqual(123.45f, packed.RootX, 1e-4f);
+        Assert.AreEqual(4.5f, packed.RootY, 1e-4f);
+        Assert.AreEqual(67.89f, packed.RootZ, 1e-4f);
+        Assert.AreEqual(1.18f, packed.Scale, 1e-5f);
+
+        GrassInstanceData.UnpackYawAndRandom(packed.YawAndRandomPacked, out float yaw, out float rand01);
+        Assert.AreEqual(sample.YawRadians, yaw, 1e-3f);
+        Assert.AreEqual(sample.BladeRandom01, rand01, 1e-4f);
+
+        Color unpackedCol = GrassInstanceData.UnpackColorRGBA8(packed.ColorRGBA8);
+        Assert.AreEqual(sample.BaseColor.r, unpackedCol.r, 1f / 255f);
+        Assert.AreEqual(sample.BaseColor.g, unpackedCol.g, 1f / 255f);
+        Assert.AreEqual(sample.BaseColor.b, unpackedCol.b, 1f / 255f);
+
+        Vector3 unpackedNormal = GrassInstanceData.UnpackNormalOctahedral(packed.NormalOct16x2);
+        Assert.Less(Vector3.Angle(sample.TerrainNormal, unpackedNormal), 0.1f, "Codificação octaédrica de normal deve ter erro < 0.1 grau.");
+
+        GrassInstanceData.UnpackProfileAndFlags(packed.ProfileAndFlags, out int profileIdx, out float nBlend, out bool baked);
+        Assert.AreEqual(3, profileIdx);
+        Assert.AreEqual(0.7f, nBlend, 1f / 255f);
+        Assert.IsTrue(baked);
+    }
+
+    [Test]
+    public void MemoryStage5_StreamingManager_HandlesHysteresisTeleportAndRegionInvalidation()
+    {
+        if (!GrassIndirectRenderer.IsPlatformSupported())
+        {
+            Assert.Ignore("Plataforma sem suporte a RenderMeshIndirect.");
+            return;
+        }
+
+        CreateTestTerrain(Vector3.zero, new Vector3(128f, 10f, 128f), out GameObject terrainGo, out Terrain terrain, out TerrainData terrainData, out TerrainLayer grassLayer, out TerrainLayer roadLayer);
+        GrassIndirectRenderer renderer = new GrassIndirectRenderer();
+        GrassStreamingManager streaming = new GrassStreamingManager();
+
+        try
+        {
+            TerrainDataProcessor processor = new TerrainDataProcessor();
+            Assert.IsTrue(processor.TryInitialize(terrain));
+
+            List<GrassLayerConfig> layers = new List<GrassLayerConfig> { new GrassLayerConfig(0, true), new GrassLayerConfig(1, false) };
+            BladeType blade = new BladeType("StreamBlade", new Vector2(0.06f, 0.8f), 5f, new List<BladeSegment> { new BladeSegment(0.02f, 0.5f) });
+            List<BladeType> bladeTypes = new List<BladeType> { blade };
+
+            GrassDistributionSettings settings = new GrassDistributionSettings
+            {
+                ChunkSize = 32,
+                GrassDensity = 1,
+                LeafDispersion = 0.25f,
+                MinTextureWeight = 0.5f,
+                PerlinNoiseScale = 0.1f,
+                ClumpingScale = 10f,
+                MinimumAcceptableNoise = 0f,
+                TerrainNormalBlend = 0.7f,
+                MinScaleMultiplier = 1f,
+                MaxScaleMultiplier = 1f,
+                HasTerrainColorMap = true,
+                Seed = 777
+            };
+
+            GrassDistributionSampler sampler = new GrassDistributionSampler(processor, layers, bladeTypes, settings);
+            Assert.IsTrue(renderer.Initialize(blade, null, maxPoolBudgetBytes: 64L * 1024L * 1024L));
+            streaming.Initialize(sampler, renderer, chunkSize: 32, maxBladeHeight: 1f, deformationMargin: 1f);
+
+            // Carrega ao redor de (16, 0, 16)
+            for (int f = 0; f < 16; f++)
+            {
+                streaming.UpdateStreaming(new Vector3(16f, 0f, 16f), drawDistance: 40f, preloadRadius: 50f, unloadRadius: 70f,
+                    maxBuildMsPerFrame: 16f, maxUploadBytesPerFrame: 16L * 1024L * 1024L, terrainNormalBlend: 0.7f, hasBakedTerrainColor: false);
+            }
+
+            int initialResident = streaming.ResidentChunkCount;
+            int initialInstances = renderer.ResidentInstanceCount;
+            Assert.Greater(initialResident, 0, "Streaming deve carregar chunks próximos.");
+            Assert.Greater(initialInstances, 0);
+
+            // Teleporta para longe (> unloadRadius) -> todos os chunks residentes devem ser descarregados
+            streaming.UpdateStreaming(new Vector3(500f, 0f, 500f), drawDistance: 40f, preloadRadius: 50f, unloadRadius: 70f,
+                maxBuildMsPerFrame: 16f, maxUploadBytesPerFrame: 16L * 1024L * 1024L, terrainNormalBlend: 0.7f, hasBakedTerrainColor: false);
+
+            Assert.AreEqual(0, streaming.ResidentChunkCount, "Após teleporte além do raio de unload, chunks antigos devem ser liberados.");
+            Assert.AreEqual(0, renderer.ResidentInstanceCount, "Pool GPU deve retornar a zero instâncias usadas sem vazamentos.");
+
+            // Retorna à mesma região -> mesma contagem exata, sem duplicatas
+            for (int f = 0; f < 16; f++)
+            {
+                streaming.UpdateStreaming(new Vector3(16f, 0f, 16f), drawDistance: 40f, preloadRadius: 50f, unloadRadius: 70f,
+                    maxBuildMsPerFrame: 16f, maxUploadBytesPerFrame: 16L * 1024L * 1024L, terrainNormalBlend: 0.7f, hasBakedTerrainColor: false);
+            }
+
+            Assert.AreEqual(initialResident, streaming.ResidentChunkCount, "Retornar à região deve reproduzir a mesma residência sem duplicatas.");
+            Assert.AreEqual(initialInstances, renderer.ResidentInstanceCount, "Retornar à região deve reproduzir exatamente a mesma contagem de folhas.");
+
+            // Invalidação regional libera somente chunks afetados
+            int invalidated = streaming.InvalidateRegion(new Bounds(new Vector3(16f, 0f, 16f), new Vector3(10f, 20f, 10f)));
+            Assert.Greater(invalidated, 0, "InvalidateRegion deve marcar/descarregar chunks atingidos.");
+        }
+        finally
+        {
+            streaming.Reset();
+            renderer.Dispose();
+            CleanupTestTerrain(terrainGo, terrainData, grassLayer, roadLayer);
+        }
+    }
+
+    [Test]
+    public void MemoryStage4_IndirectCommandResize_PreservesAllPreviousCommandsBeyond64()
+    {
+        if (!GrassIndirectRenderer.IsPlatformSupported())
+        {
+            Assert.Ignore("Plataforma sem suporte a RenderMeshIndirect.");
+            return;
+        }
+
+        BladeType blade = new BladeType("ResizeBlade", new Vector2(0.06f, 0.8f), 1f, new List<BladeSegment> { new BladeSegment(0.02f, 0.5f) });
+        GrassIndirectRenderer renderer = new GrassIndirectRenderer();
+
+        try
+        {
+            Assert.IsTrue(renderer.Initialize(blade, null, maxPoolBudgetBytes: 32L * 1024L * 1024L, blockCapacityInstances: 16384));
+
+            // Aloca 70 pequenos chunks no mesmo bloco (> capacidade inicial de 64 comandos!)
+            const int chunkCount = 70;
+            const int instancesPerChunk = 10;
+            List<GrassBladeSample> samples = new List<GrassBladeSample>(instancesPerChunk);
+            for (int i = 0; i < instancesPerChunk; i++)
+            {
+                samples.Add(new GrassBladeSample
+                {
+                    RootWorldPosition = new Vector3(i * 0.2f, 0f, 0f),
+                    TerrainNormal = Vector3.up,
+                    Scale = 1f,
+                    BladeRandom01 = 0.5f,
+                    BaseColor = Color.white
+                });
+            }
+
+            for (int c = 0; c < chunkCount; c++)
+            {
+                Bounds b = new Bounds(new Vector3(c * 2f, 0f, 0f), Vector3.one);
+                Assert.IsTrue(renderer.TryAllocateAndUploadChunk(samples, b, Vector3.zero, 0.7f, false, out _));
+            }
+
+            Assert.AreEqual(1, renderer.BlockCount, "Todos os 70 chunks devem caber no mesmo bloco.");
+
+            GrassCullingStats stats = default;
+            renderer.RenderVisibleChunks(
+                targetCamera: null,
+                useDistanceCulling: false,
+                maxRenderDistance: 95f,
+                useFrustumCulling: false,
+                frustumPadding: 2f,
+                worldRenderBounds: new Bounds(Vector3.zero, Vector3.one * 500f),
+                ref stats
+            );
+
+            Assert.AreEqual(chunkCount, renderer.LastVisibleChunkCount);
+            Assert.AreEqual(chunkCount * instancesPerChunk, renderer.LastDrawnInstanceCount);
+
+            GraphicsBuffer.IndirectDrawIndexedArgs[] cmds = new GraphicsBuffer.IndirectDrawIndexedArgs[chunkCount];
+            int copied = renderer.CopyLastBlockCommands(0, cmds);
+            Assert.AreEqual(chunkCount, copied, "Todos os 70 comandos devem estar presentes após o redimensionamento de 64 para 128.");
+
+            // Verifica que os 64 primeiros comandos NÃO foram perdidos no resize
+            for (int c = 0; c < chunkCount; c++)
+            {
+                Assert.AreEqual((uint)instancesPerChunk, cmds[c].instanceCount, $"Comando {c} perdeu instanceCount após resize.");
+                Assert.AreEqual((uint)(c * instancesPerChunk), cmds[c].startInstance, $"Comando {c} perdeu startInstance após resize.");
+            }
+        }
+        finally
+        {
+            renderer.Dispose();
+        }
+    }
+
+    [Test]
+    public void MemoryStage4_BlockPoolCoalescing_ReusesFreedSlotsWithoutNewBlockOrFragmentation()
+    {
+        if (!GrassIndirectRenderer.IsPlatformSupported())
+        {
+            Assert.Ignore("Plataforma sem suporte a RenderMeshIndirect.");
+            return;
+        }
+
+        BladeType blade = new BladeType("PoolBlade", new Vector2(0.06f, 0.8f), 1f, new List<BladeSegment> { new BladeSegment(0.02f, 0.5f) });
+        GrassIndirectRenderer renderer = new GrassIndirectRenderer();
+
+        try
+        {
+            Assert.IsTrue(renderer.Initialize(blade, null, maxPoolBudgetBytes: 16L * 1024L * 1024L, blockCapacityInstances: 4096));
+
+            List<GrassBladeSample> batch1000 = CreateDummySamples(1000);
+            List<GrassBladeSample> batch2000 = CreateDummySamples(2000);
+
+            Assert.IsTrue(renderer.TryAllocateAndUploadChunk(batch1000, new Bounds(Vector3.zero, Vector3.one), Vector3.zero, 0.7f, false, out var hA));
+            Assert.IsTrue(renderer.TryAllocateAndUploadChunk(batch1000, new Bounds(Vector3.right * 10f, Vector3.one), Vector3.zero, 0.7f, false, out var hB));
+            Assert.IsTrue(renderer.TryAllocateAndUploadChunk(batch1000, new Bounds(Vector3.right * 20f, Vector3.one), Vector3.zero, 0.7f, false, out var hC));
+            Assert.AreEqual(1, renderer.BlockCount);
+
+            // Libera B e depois A -> faixas livres [0..1000) e [1000..2000) devem coalescer em [0..2000)
+            renderer.ReleaseChunk(ref hB);
+            renderer.ReleaseChunk(ref hA);
+
+            Assert.AreEqual(2, renderer.GetBlockFreeRangeCount(0), "Deve haver apenas duas faixas livres: [0..2000) coalescida e [3000..4096).");
+
+            // Alocar 2000 instâncias deve reutilizar [0..2000) no mesmo bloco, sem alocar bloco novo
+            Assert.IsTrue(renderer.TryAllocateAndUploadChunk(batch2000, new Bounds(Vector3.forward * 10f, Vector3.one), Vector3.zero, 0.7f, false, out var hMerged));
+            Assert.AreEqual(1, renderer.BlockCount, "Coalescência deve evitar alocação de novo bloco GPU.");
+            Assert.AreEqual(0, hMerged.StartIndex, "Faixa coalescida [0..2000) deve ser reutilizada.");
+            Assert.AreEqual(3000, renderer.ResidentInstanceCount);
+
+            renderer.ReleaseChunk(ref hC);
+            renderer.ReleaseChunk(ref hMerged);
+            Assert.AreEqual(1, renderer.GetBlockFreeRangeCount(0), "Após liberar tudo, o bloco deve coalescer em 1 única faixa livre integral.");
+            Assert.AreEqual(0, renderer.ResidentInstanceCount);
+        }
+        finally
+        {
+            renderer.Dispose();
+        }
+    }
+
+    [Test]
+    public void MemoryStage4_GlobalBudgetExhaustion_RespectsTotalMemoryCapIncludingOverhead()
+    {
+        if (!GrassIndirectRenderer.IsPlatformSupported())
+        {
+            Assert.Ignore("Plataforma sem suporte a RenderMeshIndirect.");
+            return;
+        }
+
+        BladeType blade = new BladeType("BudgetBlade", new Vector2(0.06f, 0.8f), 1f, new List<BladeSegment> { new BladeSegment(0.02f, 0.5f) });
+        GrassIndirectRenderer renderer = new GrassIndirectRenderer();
+
+        try
+        {
+            // Orçamento apertado de 2 MiB totais (inclui staging CPU + overhead externo + blocos GPU)
+            const long tightBudgetBytes = 2L * 1024L * 1024L;
+            Assert.IsTrue(renderer.Initialize(blade, null, maxPoolBudgetBytes: tightBudgetBytes, blockCapacityInstances: 16384));
+
+            // Simula overhead externo de 1 MiB (ex.: grade de streaming + listas temporárias)
+            renderer.ExternalOverheadBytes = 1024L * 1024L;
+
+            List<GrassBladeSample> batch8k = CreateDummySamples(8192); // 256 KiB em GPU
+            int succeeded = 0;
+            for (int i = 0; i < 16; i++)
+            {
+                if (renderer.TryAllocateAndUploadChunk(batch8k, new Bounds(Vector3.right * i, Vector3.one), Vector3.zero, 0.7f, false, out _))
+                {
+                    succeeded++;
+                }
+                else
+                {
+                    break;
+                }
+            }
+
+            Assert.Greater(succeeded, 0, "Deve alocar enquanto houver folga no orçamento global.");
+            Assert.IsTrue(renderer.BudgetExceeded, "Ao esgotar o orçamento global, BudgetExceeded deve ser sinalizado.");
+            Assert.LessOrEqual(renderer.TotalTrackedBudgetBytes, tightBudgetBytes, "Alocação total contabilizada não pode exceder o orçamento global.");
+        }
+        finally
+        {
+            renderer.Dispose();
+        }
+    }
+
+    [Test]
+    public void MemoryStage5_StrictPerFrameUploadBudget_SplitsLargeChunkAcrossFramesWithoutExceedingCap()
+    {
+        if (!GrassIndirectRenderer.IsPlatformSupported())
+        {
+            Assert.Ignore("Plataforma sem suporte a RenderMeshIndirect.");
+            return;
+        }
+
+        CreateTestTerrain(Vector3.zero, new Vector3(64f, 10f, 64f), out GameObject terrainGo, out Terrain terrain, out TerrainData terrainData, out TerrainLayer grassLayer, out TerrainLayer roadLayer);
+        GrassIndirectRenderer renderer = new GrassIndirectRenderer();
+        GrassStreamingManager streaming = new GrassStreamingManager();
+
+        try
+        {
+            TerrainDataProcessor processor = new TerrainDataProcessor();
+            Assert.IsTrue(processor.TryInitialize(terrain));
+
+            List<GrassLayerConfig> layers = new List<GrassLayerConfig> { new GrassLayerConfig(0, true), new GrassLayerConfig(1, false) };
+            BladeType blade = new BladeType("SliceBlade", new Vector2(0.06f, 0.8f), 5f, new List<BladeSegment> { new BladeSegment(0.02f, 0.5f) });
+            List<BladeType> bladeTypes = new List<BladeType> { blade };
+
+            GrassDistributionSettings settings = new GrassDistributionSettings
+            {
+                ChunkSize = 32,
+                GrassDensity = 2,
+                LeafDispersion = 0.25f,
+                MinTextureWeight = 0.5f,
+                PerlinNoiseScale = 0.1f,
+                ClumpingScale = 10f,
+                MinimumAcceptableNoise = 0f,
+                TerrainNormalBlend = 0.7f,
+                MinScaleMultiplier = 1f,
+                MaxScaleMultiplier = 1f,
+                HasTerrainColorMap = true,
+                Seed = 909
+            };
+
+            GrassDistributionSampler sampler = new GrassDistributionSampler(processor, layers, bladeTypes, settings);
+            Assert.IsTrue(renderer.Initialize(blade, null, maxPoolBudgetBytes: 64L * 1024L * 1024L));
+            streaming.Initialize(sampler, renderer, chunkSize: 32, maxBladeHeight: 1f, deformationMargin: 1f);
+
+            // Limite estrito de 4 KiB/frame (= 128 instâncias/frame), muito menor que um chunk (~2000 instâncias = ~64 KiB)
+            const long strictCapBytes = 4096L;
+            bool sawMultiFrameUpload = false;
+            int safetyFrames = 0;
+
+            while (streaming.ResidentChunkCount == 0 && safetyFrames < 64)
+            {
+                streaming.UpdateStreaming(
+                    new Vector3(16f, 0f, 16f),
+                    drawDistance: 40f,
+                    preloadRadius: 45f,
+                    unloadRadius: 70f,
+                    maxBuildMsPerFrame: 16f,
+                    maxUploadBytesPerFrame: strictCapBytes,
+                    terrainNormalBlend: 0.7f,
+                    hasBakedTerrainColor: false
+                );
+
+                Assert.LessOrEqual(
+                    streaming.LastFrameUploadedBytes,
+                    strictCapBytes,
+                    $"Frame {safetyFrames} ultrapassou o limite estrito de upload ({streaming.LastFrameUploadedBytes} > {strictCapBytes})."
+                );
+
+                if (streaming.ResidentChunkCount == 0 && streaming.HasInProgressUpload)
+                {
+                    sawMultiFrameUpload = true;
+                    Assert.AreEqual(0, renderer.ResidentInstanceCount, "Chunk em upload parcial não pode ser publicado/desenhado antes de concluir.");
+                }
+
+                safetyFrames++;
+            }
+
+            Assert.IsTrue(sawMultiFrameUpload, "Chunk grande deve ser dividido em múltiplos frames sob limite de 4 KiB/frame.");
+            Assert.Greater(streaming.ResidentChunkCount, 0, "Chunk deve finalizar e ser commitado após todas as fatias.");
+            Assert.Greater(renderer.ResidentInstanceCount, 128);
+
+            // Testa cancelamento no meio do upload após teleporte (sem vazamento de slots reservados)
+            streaming.UpdateStreaming(new Vector3(16f, 0f, 16f), 40f, 45f, 70f, 16f, strictCapBytes, 0.7f, false);
+            streaming.UpdateStreaming(new Vector3(500f, 0f, 500f), 40f, 45f, 70f, 16f, strictCapBytes, 0.7f, false);
+            Assert.IsFalse(streaming.HasInProgressUpload);
+            Assert.AreEqual(0, streaming.ResidentChunkCount);
+            Assert.AreEqual(0, renderer.ResidentInstanceCount);
+            Assert.AreEqual(1, renderer.GetBlockFreeRangeCount(0), "Reserva cancelada no teleporte deve coalescer de volta sem vazamento.");
+        }
+        finally
+        {
+            streaming.Reset();
+            renderer.Dispose();
+            CleanupTestTerrain(terrainGo, terrainData, grassLayer, roadLayer);
+        }
+    }
+
+    [Test]
+    public void MemoryStage4_CommandBufferGrowth_RespectsGlobalMemoryCap()
+    {
+        if (!GrassIndirectRenderer.IsPlatformSupported())
+        {
+            Assert.Ignore("Plataforma sem suporte a RenderMeshIndirect.");
+            return;
+        }
+
+        BladeType blade = new BladeType("CmdBudgetBlade", new Vector2(0.06f, 0.8f), 1f, new List<BladeSegment> { new BladeSegment(0.02f, 0.5f) });
+        GrassIndirectRenderer renderer = new GrassIndirectRenderer();
+
+        try
+        {
+            const long capBytes = 2L * 1024L * 1024L;
+            Assert.IsTrue(renderer.Initialize(blade, null, maxPoolBudgetBytes: capBytes, blockCapacityInstances: 8192));
+
+            List<GrassBladeSample> batch10 = CreateDummySamples(10);
+            int admitted = 0;
+            // Admite exatamente 64 chunks (capacidade inicial do buffer de comandos)
+            for (int i = 0; i < 64; i++)
+            {
+                if (renderer.TryAllocateAndUploadChunk(batch10, new Bounds(Vector3.right * i, Vector3.one), Vector3.zero, 0.7f, false, out _))
+                    admitted++;
+            }
+            Assert.AreEqual(64, admitted, "Os 64 primeiros chunks devem ser admitidos na capacidade inicial de comandos.");
+
+            // Pressiona o overhead externo até deixar quase zero de folga antes da expansão do 65º comando
+            long remainingBefore65th = System.Math.Max(0L, capBytes - renderer.TotalTrackedBudgetBytes);
+            renderer.ExternalOverheadBytes = remainingBefore65th;
+
+            // 65º chunk exigiria expandir o buffer de comandos além do teto -> deve ser recusado na admissão
+            bool admitted65th = renderer.TryAllocateAndUploadChunk(batch10, new Bounds(Vector3.right * 100f, Vector3.one), Vector3.zero, 0.7f, false, out _);
+            Assert.IsFalse(admitted65th, "65º chunk deve ser recusado na admissão quando expansão de comandos exceder o orçamento global.");
+
+            GrassCullingStats stats = default;
+            renderer.RenderVisibleChunks(null, false, 95f, false, 2f, new Bounds(Vector3.zero, Vector3.one * 200f), ref stats);
+
+            Assert.LessOrEqual(renderer.TotalTrackedBudgetBytes, capBytes, "Crescimento do buffer de comandos não deve ultrapassar o orçamento global.");
+            Assert.AreEqual(64, renderer.LastVisibleChunkCount, "Todos os 64 chunks admitidos devem permanecer visíveis e desenhados.");
+            Assert.AreEqual(
+                renderer.ResidentInstanceCount,
+                renderer.LastDrawnInstanceCount,
+                "Todos os chunks admitidos como residentes devem possuir comando garantido e ser desenhados (sem sumiço silencioso)."
+            );
+        }
+        finally
+        {
+            renderer.Dispose();
+        }
+    }
+
+    [Test]
+    public void MemoryStage5_InvalidateRegion_RefreshesAlphamapCacheAfterDynamicTerrainPaint()
+    {
+        if (!GrassIndirectRenderer.IsPlatformSupported())
+        {
+            Assert.Ignore("Plataforma sem suporte a RenderMeshIndirect.");
+            return;
+        }
+
+        CreateTestTerrain(Vector3.zero, new Vector3(64f, 10f, 64f), out GameObject terrainGo, out Terrain terrain, out TerrainData terrainData, out TerrainLayer grassLayer, out TerrainLayer roadLayer);
+        GrassIndirectRenderer renderer = new GrassIndirectRenderer();
+        GrassStreamingManager streaming = new GrassStreamingManager();
+
+        try
+        {
+            TerrainDataProcessor processor = new TerrainDataProcessor();
+            Assert.IsTrue(processor.TryInitialize(terrain));
+
+            List<GrassLayerConfig> layers = new List<GrassLayerConfig> { new GrassLayerConfig(0, true), new GrassLayerConfig(1, false) };
+            BladeType blade = new BladeType("PaintBlade", new Vector2(0.06f, 0.8f), 5f, new List<BladeSegment> { new BladeSegment(0.02f, 0.5f) });
+            List<BladeType> bladeTypes = new List<BladeType> { blade };
+
+            GrassDistributionSettings settings = new GrassDistributionSettings
+            {
+                ChunkSize = 32,
+                GrassDensity = 1,
+                LeafDispersion = 0.25f,
+                MinTextureWeight = 0.5f,
+                PerlinNoiseScale = 0.1f,
+                ClumpingScale = 10f,
+                MinimumAcceptableNoise = 0f,
+                TerrainNormalBlend = 0.7f,
+                MinScaleMultiplier = 1f,
+                MaxScaleMultiplier = 1f,
+                HasTerrainColorMap = true,
+                Seed = 321
+            };
+
+            GrassDistributionSampler sampler = new GrassDistributionSampler(processor, layers, bladeTypes, settings);
+            Assert.IsTrue(renderer.Initialize(blade, null, maxPoolBudgetBytes: 32L * 1024L * 1024L));
+            streaming.Initialize(sampler, renderer, chunkSize: 32, maxBladeHeight: 1f, deformationMargin: 1f);
+
+            // Carrega chunk (0,0) (X em [0..32) = camada 0 grama autorizada)
+            for (int f = 0; f < 10; f++)
+            {
+                streaming.UpdateStreaming(new Vector3(16f, 0f, 16f), 40f, 45f, 70f, 16f, 4L * 1024L * 1024L, 0.7f, false);
+            }
+
+            Assert.Greater(renderer.ResidentInstanceCount, 0);
+            Assert.Greater(streaming.LastFrameTimings.TotalMs, 0f, "Telemetria de tempo total do streaming deve registrar o custo completo.");
+
+            // Pinta TODA a metade com grama [0..16) em X e [0..32) em Z do alphamap como camada 1 (estrada bloqueada) em tempo de execução
+            float[,,] paintedPatch = new float[32, 16, 2];
+            for (int z = 0; z < 32; z++)
+            {
+                for (int x = 0; x < 16; x++)
+                {
+                    paintedPatch[z, x, 0] = 0f;
+                    paintedPatch[z, x, 1] = 1f;
+                }
+            }
+            terrainData.SetAlphamaps(0, 0, paintedPatch);
+
+            // Invalida toda a metade repintada -> deve atualizar o cache de alphamaps e recarregar sem grama
+            int invalidated = streaming.InvalidateRegion(new Bounds(new Vector3(16f, 0f, 32f), new Vector3(32f, 20f, 64f)));
+            Assert.Greater(invalidated, 0);
+
+            for (int f = 0; f < 10; f++)
+            {
+                streaming.UpdateStreaming(new Vector3(16f, 0f, 16f), 40f, 45f, 70f, 16f, 4L * 1024L * 1024L, 0.7f, false);
+            }
+
+            Assert.IsFalse(processor.CanGenerateGrass(new Vector3(10f, 0f, 10f), 0.5f), "Cache regional de alphamap deve refletir a estrada pintada dinamicamente.");
+            Assert.AreEqual(0, renderer.ResidentInstanceCount, "Chunks repintados como estrada devem recarregar sem grama.");
+        }
+        finally
+        {
+            streaming.Reset();
+            renderer.Dispose();
+            CleanupTestTerrain(terrainGo, terrainData, grassLayer, roadLayer);
+        }
+    }
+
+    [Test]
+    public void VegetationStage0_InvalidateRegion_PaintingEmptyHalfOfPartiallyOccupiedChunkInvalidatesOnlyThatChunk()
+    {
+        if (!GrassIndirectRenderer.IsPlatformSupported())
+        {
+            Assert.Ignore("Plataforma sem suporte a RenderMeshIndirect.");
+            return;
+        }
+
+        CreateTestTerrain(Vector3.zero, new Vector3(64f, 10f, 64f), out GameObject terrainGo, out Terrain terrain, out TerrainData terrainData, out TerrainLayer grassLayer, out TerrainLayer roadLayer);
+        GrassIndirectRenderer renderer = new GrassIndirectRenderer();
+        GrassStreamingManager streaming = new GrassStreamingManager();
+
+        try
+        {
+            // Configura chunk (0,0) [X:0..32, Z:0..32] com grama APENAS em X em [0..16), deixando X em [16..32) vazio;
+            // e chunk (0,1) [X:0..32, Z:32..64] com grama em X em [0..28) (longe da fronteira X=32 dos chunks (1,*)).
+            float[,,] alphamaps = new float[32, 32, 2];
+            for (int z = 0; z < 32; z++)
+            {
+                for (int x = 0; x < 32; x++)
+                {
+                    bool allow = (z < 16) ? (x < 8) : (x < 14);
+                    alphamaps[z, x, 0] = allow ? 1f : 0f;
+                    alphamaps[z, x, 1] = allow ? 0f : 1f;
+                }
+            }
+            terrainData.SetAlphamaps(0, 0, alphamaps);
+
+            TerrainDataProcessor processor = new TerrainDataProcessor();
+            Assert.IsTrue(processor.TryInitialize(terrain));
+
+            List<GrassLayerConfig> layers = new List<GrassLayerConfig> { new GrassLayerConfig(0, true), new GrassLayerConfig(1, false) };
+            BladeType blade = new BladeType("BoundsBlade", new Vector2(0.06f, 0.8f), 5f, new List<BladeSegment> { new BladeSegment(0.02f, 0.5f) });
+            List<BladeType> bladeTypes = new List<BladeType> { blade };
+
+            GrassDistributionSettings settings = new GrassDistributionSettings
+            {
+                ChunkSize = 32,
+                GrassDensity = 1,
+                LeafDispersion = 0.25f,
+                MinTextureWeight = 0.5f,
+                PerlinNoiseScale = 0.1f,
+                ClumpingScale = 10f,
+                MinimumAcceptableNoise = 0f,
+                TerrainNormalBlend = 0.7f,
+                MinScaleMultiplier = 1f,
+                MaxScaleMultiplier = 1f,
+                HasTerrainColorMap = true,
+                Seed = 777
+            };
+
+            GrassDistributionSampler sampler = new GrassDistributionSampler(processor, layers, bladeTypes, settings);
+            Assert.IsTrue(renderer.Initialize(blade, null, maxPoolBudgetBytes: 32L * 1024L * 1024L));
+            streaming.Initialize(sampler, renderer, chunkSize: 32, maxBladeHeight: 1f, deformationMargin: 1f);
+
+            for (int f = 0; f < 16; f++)
+            {
+                streaming.UpdateStreaming(new Vector3(16f, 0f, 32f), 80f, 90f, 120f, 16f, 4L * 1024L * 1024L, 0.7f, false);
+            }
+
+            int beforeInstances = renderer.ResidentInstanceCount;
+            Assert.AreEqual(2, streaming.ResidentChunkCount, "Dois chunks (0,0) e (0,1) devem estar residentes.");
+            Assert.Greater(beforeInstances, 0);
+
+            // Pinta grama na metade VAZIA do chunk (0,0): X em [20..30], Z em [4..12] (fora dos RenderBounds apertados, mas dentro dos PermanentCellBounds!)
+            float[,,] newGrassPatch = new float[8, 8, 2];
+            for (int z = 0; z < 8; z++)
+                for (int x = 0; x < 8; x++)
+                {
+                    newGrassPatch[z, x, 0] = 1f;
+                    newGrassPatch[z, x, 1] = 0f;
+                }
+            terrainData.SetAlphamaps(8, 0, newGrassPatch);
+
+            int invalidated = streaming.InvalidateRegion(new Bounds(new Vector3(24f, 0f, 8f), new Vector3(8f, 10f, 8f)));
+            Assert.AreEqual(1, invalidated, "Apenas o chunk (0,0) cujo PermanentCellBounds intercepta a região pintada deve ser invalidado.");
+            Assert.AreEqual(1, streaming.ResidentChunkCount, "O chunk vizinho (0,1) deve permanecer residente sem recarga desnecessária.");
+
+            for (int f = 0; f < 16; f++)
+            {
+                streaming.UpdateStreaming(new Vector3(16f, 0f, 32f), 80f, 90f, 120f, 16f, 4L * 1024L * 1024L, 0.7f, false);
+            }
+
+            Assert.AreEqual(2, streaming.ResidentChunkCount);
+            Assert.Greater(renderer.ResidentInstanceCount, beforeInstances, "Chunk (0,0) recarregado deve incluir a grama pintada na área antes vazia.");
+        }
+        finally
+        {
+            streaming.Reset();
+            renderer.Dispose();
+            CleanupTestTerrain(terrainGo, terrainData, grassLayer, roadLayer);
+        }
+    }
+
+    [Test]
+    public void VegetationStage1_InspectorCoversAllSerializedControllerFields()
+    {
+        HashSet<string> covered = new HashSet<string>(TerrainGrassGeneratorEditor.CoveredSerializedFields);
+        HashSet<string> excluded = new HashSet<string>(TerrainGrassGeneratorEditor.ExcludedInternalSerializedFields);
+
+        Assert.AreEqual(
+            TerrainGrassGeneratorEditor.CoveredSerializedFields.Length,
+            covered.Count,
+            "Não deve haver campos duplicados em CoveredSerializedFields."
+        );
+
+        System.Reflection.FieldInfo[] fields = typeof(GrassGenerationController).GetFields(
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic
+        );
+
+        List<string> missing = new List<string>();
+        foreach (System.Reflection.FieldInfo fi in fields)
+        {
+            bool isSerialized = fi.IsPublic
+                ? !System.Attribute.IsDefined(fi, typeof(System.NonSerializedAttribute))
+                : System.Attribute.IsDefined(fi, typeof(SerializeField));
+
+            if (!isSerialized) continue;
+
+            if (!covered.Contains(fi.Name) && !excluded.Contains(fi.Name))
+            {
+                missing.Add(fi.Name);
+            }
+        }
+
+        Assert.IsEmpty(
+            missing,
+            "Todos os campos serializados de GrassGenerationController devem estar cobertos no Inspector ou explicitamente excluídos: " + string.Join(", ", missing)
+        );
+    }
+
+    [Test]
+    public void VegetationStage1_LocalPreview_UsesSameSeedHidesOverlappingChunksAndCleansUp()
+    {
+        CreateTestTerrain(Vector3.zero, new Vector3(64f, 10f, 64f), out GameObject terrainGo, out Terrain terrain, out TerrainData terrainData, out TerrainLayer grassLayer, out TerrainLayer roadLayer);
+
+        try
+        {
+            GrassGenerationController controller = AddLegacyController(terrainGo);
+            controller.GrassLayersList.Clear();
+            controller.GrassLayersList.Add(new GrassLayerConfig(0, true));
+            controller.GrassLayersList.Add(new GrassLayerConfig(1, false));
+            controller.BladeTypesList.Clear();
+            controller.BladeTypesList.Add(new BladeType("PreviewBlade", new Vector2(0.06f, 0.8f), 5f, new List<BladeSegment> { new BladeSegment(0.02f, 0.5f) }));
+
+            // Gera campo completo convencional (ChunkMeshes) primeiro
+            controller.GenerateGrass();
+            Assert.Greater(controller.ActiveChunks.Count, 0, "Campo completo deve gerar ao menos um chunk.");
+
+            // Garante que todos os chunks estão inicialmente visíveis
+            foreach (GrassChunk ch in controller.ActiveChunks)
+            {
+                if (ch.ChunkRenderer != null) ch.ChunkRenderer.enabled = true;
+            }
+
+            // Gera prévia local de 24×24 m sobre o centro da área com grama (X=16, Z=16)
+            bool ok = controller.BuildLocalPreview(new Vector3(16f, 0f, 16f), 24f);
+            Assert.IsTrue(ok, "Prévia local deve ser construída com sucesso.");
+            Assert.IsTrue(controller.HasLocalPreview);
+            Assert.Greater(controller.LocalPreviewBladeCount, 0);
+
+            Transform previewTransform = terrainGo.transform.Find(GrassGenerationController.GrassPreviewContainerName);
+            Assert.IsNotNull(previewTransform);
+            Assert.AreNotEqual(0, (int)(previewTransform.gameObject.hideFlags & HideFlags.DontSave), "Prévia local nunca deve ser marcada para gravação na cena.");
+
+            // Verifica se ao menos um chunk sobreposto foi ocultado para evitar desenho duplicado
+            bool anyHidden = false;
+            foreach (GrassChunk ch in controller.ActiveChunks)
+            {
+                if (ch.ChunkRenderer != null && !ch.ChunkRenderer.enabled)
+                {
+                    anyHidden = true;
+                    break;
+                }
+            }
+            Assert.IsTrue(anyHidden, "Chunks do campo completo sobrepostos à prévia local devem ser ocultados durante a prévia.");
+
+            // Limpeza da prévia deve restaurar visibilidade dos chunks e destruir o container temporário
+            controller.ClearLocalPreview();
+            Assert.IsFalse(controller.HasLocalPreview);
+            Assert.IsNull(terrainGo.transform.Find(GrassGenerationController.GrassPreviewContainerName));
+
+            foreach (GrassChunk ch in controller.ActiveChunks)
+            {
+                if (ch.ChunkRenderer != null)
+                {
+                    Assert.IsTrue(ch.ChunkRenderer.enabled, "Limpar a prévia local deve restaurar a visibilidade dos chunks do campo completo.");
+                }
+            }
+        }
+        finally
+        {
+            CleanupTestTerrain(terrainGo, terrainData, grassLayer, roadLayer);
+        }
+    }
+
+    [Test]
+    public void VegetationStage1_LiveColorChange_DoesNotInvalidateGenerationHash()
+    {
+        CreateTestTerrain(Vector3.zero, new Vector3(64f, 10f, 64f), out GameObject terrainGo, out Terrain terrain, out TerrainData terrainData, out TerrainLayer grassLayer, out TerrainLayer roadLayer);
+
+        try
+        {
+            GrassGenerationController controller = terrainGo.AddComponent<GrassGenerationController>();
+            controller.GrassLayersList.Clear();
+            controller.GrassLayersList.Add(new GrassLayerConfig(0, true));
+            controller.BladeTypesList.Clear();
+            BladeType sp = new BladeType("LiveBlade", new Vector2(0.06f, 0.8f), 5f, new List<BladeSegment> { new BladeSegment(0.02f, 0.5f) });
+            controller.BladeTypesList.Add(sp);
+
+            controller.GenerateGrass();
+            Assert.IsTrue(controller.IsFieldUpToDate, "Logo após gerar, o campo deve constar como Atualizado.");
+
+            // Alteração puramente visual (paleta / preset de cor) não altera hash estrutural de geração
+            sp.Appearance.ApplyPreset(GrassAppearancePreset.Autumn);
+            controller.RebuildPaletteLut();
+            controller.SyncShaderProperties();
+            Assert.IsTrue(controller.IsFieldUpToDate, "Mudanças de cor/paleta ao vivo não devem marcar o campo como Desatualizado.");
+
+            // Alteração estrutural (seed) deve marcar imediatamente como Desatualizado
+            UnityEditor.SerializedObject so = new UnityEditor.SerializedObject(controller);
+            so.FindProperty("_randomSeed").intValue = 9999;
+            so.ApplyModifiedPropertiesWithoutUndo();
+            Assert.IsFalse(controller.IsFieldUpToDate, "Alteração de seed estrutural deve marcar o campo como Desatualizado.");
+        }
+        finally
+        {
+            CleanupTestTerrain(terrainGo, terrainData, grassLayer, roadLayer);
+        }
+    }
+
+    [Test]
+    public void VegetationStage2_PaletteLut_SamplesExactRowCentersWithoutCrossSpeciesBleeding()
+    {
+        BladeType spRed = new BladeType("RedSpecies", new Vector2(0.06f, 0.8f), 1f, new List<BladeSegment> { new BladeSegment(0.02f, 0.5f) });
+        BladeType spGreen = new BladeType("GreenSpecies", new Vector2(0.06f, 0.8f), 1f, new List<BladeSegment> { new BladeSegment(0.02f, 0.5f) });
+        BladeType spBlue = new BladeType("BlueSpecies", new Vector2(0.06f, 0.8f), 1f, new List<BladeSegment> { new BladeSegment(0.02f, 0.5f) });
+
+        Gradient gRed = new Gradient();
+        gRed.SetKeys(new[] { new GradientColorKey(Color.red, 0f), new GradientColorKey(Color.red, 1f) }, new[] { new GradientAlphaKey(1f, 0f), new GradientAlphaKey(1f, 1f) });
+        spRed.Appearance.HeightGradient = gRed;
+
+        Gradient gGreen = new Gradient();
+        gGreen.SetKeys(new[] { new GradientColorKey(Color.green, 0f), new GradientColorKey(Color.green, 1f) }, new[] { new GradientAlphaKey(1f, 0f), new GradientAlphaKey(1f, 1f) });
+        spGreen.Appearance.HeightGradient = gGreen;
+
+        Gradient gBlue = new Gradient();
+        gBlue.SetKeys(new[] { new GradientColorKey(Color.blue, 0f), new GradientColorKey(Color.blue, 1f) }, new[] { new GradientAlphaKey(1f, 0f), new GradientAlphaKey(1f, 1f) });
+        spBlue.Appearance.HeightGradient = gBlue;
+
+        Texture2D lut = null;
+        Vector4[] colorParams = new Vector4[GrassPaletteLutBuilder.MaxSupportedSpecies];
+        Vector4[] varParams = new Vector4[GrassPaletteLutBuilder.MaxSupportedSpecies];
+
+        try
+        {
+            GrassPaletteLutBuilder.BuildOrUpdateLut(new List<BladeType> { spRed, spGreen, spBlue }, ref lut, colorParams, varParams);
+
+            Assert.IsNotNull(lut);
+            Assert.AreEqual(256, lut.width);
+            Assert.AreEqual(3, lut.height);
+
+            // Verifica que cada linha contém exatamente a cor da espécie correspondente (sem vazamento)
+            // e que a coordenada vertical usada na GPU v = (row + 0.5)/height mapeia para o texel inteiro exato (v * height - 0.5 == row)
+            Color[] expected = { Color.red, Color.green, Color.blue };
+            for (int row = 0; row < 3; row++)
+            {
+                float gpuV = (row + 0.5f) / lut.height;
+                float gpuTexelY = gpuV * lut.height - 0.5f;
+                Assert.AreEqual(row, gpuTexelY, 1e-5f, "Coordenada V da GPU deve cair no centro exato da linha (peso zero das linhas adjacentes).");
+
+                Color cStart = lut.GetPixel(0, row);
+                Color cMid = lut.GetPixel(128, row);
+                Color cEnd = lut.GetPixel(255, row);
+
+                Assert.AreEqual(expected[row].r, cStart.r, 0.01f);
+                Assert.AreEqual(expected[row].g, cStart.g, 0.01f);
+                Assert.AreEqual(expected[row].b, cStart.b, 0.01f);
+                Assert.AreEqual(expected[row].r, cMid.r, 0.01f);
+                Assert.AreEqual(expected[row].g, cMid.g, 0.01f);
+                Assert.AreEqual(expected[row].b, cMid.b, 0.01f);
+                Assert.AreEqual(expected[row].r, cEnd.r, 0.01f);
+                Assert.AreEqual(expected[row].g, cEnd.g, 0.01f);
+                Assert.AreEqual(expected[row].b, cEnd.b, 0.01f);
+            }
+        }
+        finally
+        {
+            if (lut != null) Object.DestroyImmediate(lut);
+        }
+    }
+
+    [Test]
+    public void VegetationStage3_ClumpDistribution_MatchesTargetDensityWithin5PercentAndReducesRecords()
+    {
+        CreateTestTerrain(Vector3.zero, new Vector3(100f, 10f, 100f), out GameObject terrainGo, out Terrain terrain, out TerrainData terrainData, out TerrainLayer grassLayer, out TerrainLayer roadLayer);
+
+        try
+        {
+            // Terreno 100×100 m 100% autorizado para grama (10.000 m²)
+            float[,,] fullGrass = new float[32, 32, 2];
+            for (int z = 0; z < 32; z++)
+                for (int x = 0; x < 32; x++)
+                    fullGrass[z, x, 0] = 1f;
+            terrainData.SetAlphamaps(0, 0, fullGrass);
+
+            TerrainDataProcessor processor = new TerrainDataProcessor();
+            Assert.IsTrue(processor.TryInitialize(terrain));
+
+            BladeType sp5 = new BladeType("Clump5", new Vector2(0.06f, 0.8f), 1f, new List<BladeSegment> { new BladeSegment(0.02f, 0.5f) });
+            sp5.ClumpSettings.BladesPerClump = 5;
+            sp5.ClumpSettings.ClumpRadius = 0.22f;
+
+            GrassDistributionSettings settings = new GrassDistributionSettings
+            {
+                ChunkSize = 25,
+                GrassDensity = 1,
+                TargetBladesPerSquareMeter = 12f,
+                DistributionMode = GrassDistributionMode.Clumps,
+                LeafDispersion = 0.25f,
+                MinTextureWeight = 0.5f,
+                PerlinNoiseScale = 0.1f,
+                ClumpingScale = 10f,
+                MinimumAcceptableNoise = 0f,
+                TerrainNormalBlend = 0.7f,
+                MinScaleMultiplier = 0.8f,
+                MaxScaleMultiplier = 1.2f,
+                HasTerrainColorMap = true,
+                Seed = 2026
+            };
+
+            GrassDistributionSampler sampler = new GrassDistributionSampler(
+                processor,
+                new List<GrassLayerConfig> { new GrassLayerConfig(0, true) },
+                new List<BladeType> { sp5 },
+                settings
+            );
+
+            List<GrassBladeSample> forward = new List<GrassBladeSample>();
+            sampler.SampleCellRange(0, 100, 0, 100, forward, out _);
+
+            // 10.000 m² × 12 folhas/m² = 120.000 folhas esperadas; com 5 folhas/tufo = ~24.000 registros de tufo
+            long totalBlades = 0;
+            for (int i = 0; i < forward.Count; i++) totalBlades += forward[i].ClumpBladeCount;
+
+            Assert.That(totalBlades, Is.InRange(114000L, 126000L), $"Densidade em folhas/m² deve ficar dentro de ±5% de 120.000 (obtido: {totalBlades}).");
+            Assert.That(forward.Count, Is.InRange(22800, 25200), $"Número de registros de instância deve cair ~5× (~24.000, obtido: {forward.Count}).");
+
+            // Verifica determinismo em chunks de tamanho diferente e ordem inversa
+            List<GrassBladeSample> reverseA = new List<GrassBladeSample>();
+            List<GrassBladeSample> reverseB = new List<GrassBladeSample>();
+            sampler.SampleCellRange(50, 100, 0, 100, reverseB, out _);
+            sampler.SampleCellRange(0, 50, 0, 100, reverseA, out _);
+            Assert.AreEqual(forward.Count, reverseA.Count + reverseB.Count, "Particionamento em chunks não pode alterar a contagem determinística de tufos.");
+        }
+        finally
+        {
+            CleanupTestTerrain(terrainGo, terrainData, grassLayer, roadLayer);
+        }
+    }
+
+    [Test]
+    public void VegetationStage4_Compact16ByteInstance_SizeOffsetsAndHalfStepQuantizationAccuracy()
+    {
+        Assert.AreEqual(16, System.Runtime.InteropServices.Marshal.SizeOf<GrassCompactInstanceData>(), "GrassCompactInstanceData deve ter exatamente 16 bytes.");
+        Assert.AreEqual(32, System.Runtime.InteropServices.Marshal.SizeOf<GrassChunkQuantizationTransform>(), "GrassChunkQuantizationTransform deve ter exatamente 32 bytes.");
+
+        // Caso 1: terreno deslocado com extensão 3D real
+        Vector3 terrainOrigin = new Vector3(-250f, 12.5f, 400f);
+        Bounds chunkBounds = new Bounds(terrainOrigin + new Vector3(16f, 25f, 48f), new Vector3(32f, 50f, 32f));
+        GrassChunkQuantizationTransform tx = GrassChunkQuantizationTransform.FromWorldBounds(chunkBounds, terrainOrigin, 0.8f, 1.3f);
+
+        GrassBladeSample sample = new GrassBladeSample
+        {
+            RootWorldPosition = terrainOrigin + new Vector3(11.3456f, 19.8765f, 39.1234f),
+            TerrainNormal = new Vector3(0.25f, 0.92f, -0.3f).normalized,
+            YawRadians = 2.41f,
+            Scale = 1.07f,
+            BladeRandom01 = 0.63f,
+            BladeTypeIndex = 3
+        };
+
+        GrassCompactInstanceData packed = GrassCompactInstanceData.Pack(sample, terrainOrigin, tx, 0.7f);
+        GrassCompactInstanceData.Unpack(
+            packed,
+            terrainOrigin,
+            tx,
+            out Vector3 decodedPos,
+            out float decodedYaw,
+            out float decodedScale,
+            out float decodedVar,
+            out int decodedProfile,
+            out float decodedNormalBlend,
+            out Vector3 decodedNormal
+        );
+
+        // Erro máximo teórico = meio passo de quantização (extent / 65535 * 0.5) + folga de float
+        Assert.AreEqual(sample.RootWorldPosition.x, decodedPos.x, 0.5f * (32f / 65535f) + 1e-4f);
+        Assert.AreEqual(sample.RootWorldPosition.y, decodedPos.y, 0.5f * (50f / 65535f) + 1e-4f);
+        Assert.AreEqual(sample.RootWorldPosition.z, decodedPos.z, 0.5f * (32f / 65535f) + 1e-4f);
+        Assert.AreEqual(sample.YawRadians, decodedYaw, 0.002f);
+        Assert.AreEqual(sample.Scale, decodedScale, 0.004f);
+        Assert.AreEqual(sample.BladeRandom01, decodedVar, 0.005f);
+        Assert.AreEqual(3, decodedProfile);
+        Assert.AreEqual(0.7f, decodedNormalBlend, 0.005f);
+        Assert.Greater(Vector3.Dot(sample.TerrainNormal, decodedNormal), 0.9999f);
+
+        // Caso 2: extensão vertical zero (terreno perfeitamente plano) não deve gerar NaN/Infinity
+        Bounds flatBounds = new Bounds(terrainOrigin + new Vector3(16f, 0f, 16f), new Vector3(32f, 0f, 32f));
+        GrassChunkQuantizationTransform flatTx = GrassChunkQuantizationTransform.FromWorldBounds(flatBounds, terrainOrigin, 1f, 1f);
+        GrassBladeSample flatSample = sample;
+        flatSample.RootWorldPosition = terrainOrigin + new Vector3(10f, 0f, 20f);
+        flatSample.Scale = 1f;
+        GrassCompactInstanceData flatPacked = GrassCompactInstanceData.Pack(flatSample, terrainOrigin, flatTx, 0.5f);
+        GrassCompactInstanceData.Unpack(flatPacked, terrainOrigin, flatTx, out Vector3 flatPos, out _, out float flatScale, out _, out _, out _, out _);
+        Assert.IsFalse(float.IsNaN(flatPos.y) || float.IsInfinity(flatPos.y));
+        Assert.AreEqual(flatSample.RootWorldPosition.y, flatPos.y, 1e-3f);
+        Assert.AreEqual(1f, flatScale, 1e-3f);
+
+        // Caso 3: GrassIndirectRenderer em modo Compact16Bytes com múltiplos chunks no mesmo bloco
+        if (GrassIndirectRenderer.IsPlatformSupported())
+        {
+            BladeType blade = new BladeType("CompactBlade", new Vector2(0.06f, 0.8f), 1f, new List<BladeSegment> { new BladeSegment(0.02f, 0.5f) });
+            GrassIndirectRenderer renderer = new GrassIndirectRenderer();
+            try
+            {
+                GrassInstanceLayoutInfo layout = GrassInstanceLayoutInfo.Create(GrassInstanceFormat.Compact16Bytes, requiresPerInstanceBakedColor: false);
+                Assert.IsTrue(layout.IsCompact16);
+                Assert.AreEqual(16, layout.StrideBytes);
+
+                Assert.IsTrue(renderer.Initialize(
+                    blade,
+                    null,
+                    maxPoolBudgetBytes: 16L * 1024L * 1024L,
+                    blockCapacityInstances: 4096,
+                    requestedFormat: GrassInstanceFormat.Compact16Bytes,
+                    requiresPerInstanceBakedColor: false));
+                Assert.AreEqual(16, renderer.ActiveLayout.StrideBytes);
+
+                List<GrassBladeSample> batch = CreateDummySamples(200);
+                Assert.IsTrue(renderer.TryAllocateAndUploadChunk(batch, new Bounds(Vector3.zero, new Vector3(32f, 4f, 32f)), Vector3.zero, 0.7f, false, out var h0));
+                Assert.IsTrue(renderer.TryAllocateAndUploadChunk(batch, new Bounds(new Vector3(32f, 0f, 0f), new Vector3(32f, 4f, 32f)), Vector3.zero, 0.7f, false, out var h1));
+
+                GrassCullingStats stats = default;
+                renderer.RenderVisibleChunks(null, false, 95f, false, 2f, new Bounds(Vector3.zero, Vector3.one * 200f), ref stats);
+                Assert.AreEqual(400, renderer.LastDrawnInstanceCount);
+                Assert.Greater(renderer.TotalChunkTransformTableBytes, 0);
+
+                renderer.ReleaseChunk(ref h0);
+                renderer.ReleaseChunk(ref h1);
+                Assert.AreEqual(0, renderer.ResidentInstanceCount);
+            }
+            finally
+            {
+                renderer.Dispose();
+            }
+        }
+    }
+
+    [Test]
+    public void VegetationStage5_LodNestedSubsetsAndGeometryTiers_ReduceTrianglesAndPreserveStability()
+    {
+        // 1. Verifica subconjuntos aninhados (prefixo) por LodPriority01
+        List<GrassBladeSample> samples = new List<GrassBladeSample>(100);
+        for (int i = 0; i < 100; i++)
+        {
+            samples.Add(new GrassBladeSample
+            {
+                RootWorldPosition = new Vector3(i, 0f, 0f),
+                SourceCellX = i,
+                SourceCellZ = 0,
+                LodPriority01 = ((i * 37) % 100) / 100f,
+                ClumpBladeCount = 5
+            });
+        }
+
+        GrassDistributionSampler.SortSamplesByLodPriority(samples);
+        GrassLodSettings lod = new GrassLodSettings();
+
+        int countBand0 = Mathf.CeilToInt(samples.Count * lod.GetBand(0).DensityFraction); // 100%
+        int countBand1 = Mathf.CeilToInt(samples.Count * lod.GetBand(1).DensityFraction); // 60%
+        int countBand2 = Mathf.CeilToInt(samples.Count * lod.GetBand(2).DensityFraction); // 30%
+        int countBand3 = Mathf.CeilToInt(samples.Count * lod.GetBand(3).DensityFraction); // 15%
+        int countBand4 = Mathf.CeilToInt(samples.Count * lod.GetBand(4).DensityFraction); // 5%
+
+        Assert.Greater(countBand0, countBand1);
+        Assert.Greater(countBand1, countBand2);
+        Assert.Greater(countBand2, countBand3);
+        Assert.Greater(countBand3, countBand4);
+
+        // Todo elemento mantido numa faixa distante deve estar no prefixo exato da faixa mais próxima
+        for (int i = 0; i < countBand4; i++)
+        {
+            Assert.LessOrEqual(samples[i].LodPriority01, samples[countBand3 - 1].LodPriority01);
+        }
+
+        // 2. Verifica geometria por tier (5, 3 e 1 triângulo por folha × 5 folhas por tufo)
+        BladeType blade = new BladeType(
+            "LodBlade",
+            new Vector2(0.06f, 0.8f),
+            1f,
+            new List<BladeSegment>
+            {
+                new BladeSegment(0.04f, 0.35f),
+                new BladeSegment(0.02f, 0.35f)
+            });
+        blade.ClumpSettings.ClumpRadius = 0.22f;
+        Mesh tier0 = GrassMeshBuilder.BuildSharedLodReferenceMesh(blade, geometryTier: 0, clumpBladeCount: 5, variantSeed: 1);
+        Mesh tier1 = GrassMeshBuilder.BuildSharedLodReferenceMesh(blade, geometryTier: 1, clumpBladeCount: 5, variantSeed: 1);
+        Mesh tier2 = GrassMeshBuilder.BuildSharedLodReferenceMesh(blade, geometryTier: 2, clumpBladeCount: 5, variantSeed: 1);
+
+        try
+        {
+            Assert.AreEqual(5 * 5, tier0.triangles.Length / 3, "Tier 0 deve gerar 5 triângulos por folha × 5 folhas = 25 triângulos.");
+            Assert.AreEqual(3 * 5, tier1.triangles.Length / 3, "Tier 1 deve gerar 3 triângulos por folha × 5 folhas = 15 triângulos.");
+            Assert.AreEqual(1 * 5, tier2.triangles.Length / 3, "Tier 2 deve gerar 1 triângulo por folha × 5 folhas = 5 triângulos.");
+        }
+        finally
+        {
+            Object.DestroyImmediate(tier0);
+            Object.DestroyImmediate(tier1);
+            Object.DestroyImmediate(tier2);
+        }
+
+        // 3. Verifica histerese de troca de faixa (evita cintilação em fronteira de 20 m com histerese de 4 m)
+        int bandAt19 = lod.EvaluateBandIndex(19f, previousBandIndex: -1);
+        Assert.AreEqual(0, bandAt19);
+        Assert.AreEqual(0, lod.EvaluateBandIndex(22f, previousBandIndex: 0), "Dentro da margem de histerese (+4 m), deve permanecer na faixa 0.");
+        Assert.AreEqual(1, lod.EvaluateBandIndex(25f, previousBandIndex: 0), "Além da margem de histerese (> 24 m), deve migrar para faixa 1.");
+        Assert.AreEqual(1, lod.EvaluateBandIndex(18f, previousBandIndex: 1), "Ao voltar dentro da histerese (-4 m), deve permanecer na faixa 1.");
+        Assert.AreEqual(0, lod.EvaluateBandIndex(15f, previousBandIndex: 1), "Ao cruzar abaixo da histerese (< 16 m), deve retornar à faixa 0.");
+
+        // 4. Verifica liberação de blocos finais vazios (TrimTrailingEmptyBlocks)
+        if (GrassIndirectRenderer.IsPlatformSupported())
+        {
+            GrassIndirectRenderer renderer = new GrassIndirectRenderer();
+            try
+            {
+                Assert.IsTrue(renderer.Initialize(blade, null, maxPoolBudgetBytes: 32L * 1024L * 1024L, blockCapacityInstances: 4096));
+                List<GrassBladeSample> batch3000 = CreateDummySamples(3000);
+                Assert.IsTrue(renderer.TryAllocateAndUploadChunk(batch3000, new Bounds(Vector3.zero, Vector3.one), Vector3.zero, 0.7f, false, out var h0));
+                Assert.IsTrue(renderer.TryAllocateAndUploadChunk(batch3000, new Bounds(Vector3.right * 10f, Vector3.one), Vector3.zero, 0.7f, false, out var h1));
+                Assert.AreEqual(2, renderer.BlockCount);
+
+                long bytesBeforeTrim = renderer.TotalAllocatedInstanceBufferBytes;
+                renderer.ReleaseChunk(ref h1);
+                int trimmed = renderer.TrimTrailingEmptyBlocks(maxRetainedEmptyBlocks: 0);
+                Assert.AreEqual(1, trimmed, "Bloco final vazio deve ser desalocado por TrimTrailingEmptyBlocks.");
+                Assert.AreEqual(1, renderer.BlockCount);
+                Assert.Less(renderer.TotalAllocatedInstanceBufferBytes, bytesBeforeTrim);
+
+                renderer.ReleaseChunk(ref h0);
+            }
+            finally
+            {
+                renderer.Dispose();
+            }
+        }
+    }
+
+    [Test]
+    public void VegetationStage2_Shaders_CompileWithoutErrors()
+    {
+        Shader graphShader = UnityEditor.AssetDatabase.LoadAssetAtPath<Shader>("Assets/Shaders/GrassShaderGraph.shadergraph");
+        Assert.IsNotNull(graphShader, "GrassShaderGraph.shadergraph deve estar presente e carregável como Shader.");
+        Assert.IsFalse(UnityEditor.ShaderUtil.ShaderHasError(graphShader), "GrassShaderGraph.shadergraph não deve conter erros de compilação.");
+
+        Shader indirectShader = UnityEditor.AssetDatabase.LoadAssetAtPath<Shader>("Assets/Shaders/GrassIndirectURP.shader");
+        Assert.IsNotNull(indirectShader, "GrassIndirectURP.shader deve estar presente e carregável como Shader.");
+        Assert.IsFalse(UnityEditor.ShaderUtil.ShaderHasError(indirectShader), "GrassIndirectURP.shader não deve conter erros de compilação.");
+    }
+
+    [Test]
+    public void VegetationStage3_MultiSpeciesIndirect_GeneratesIndependentMeshesExactBladesAndDistinctCommands()
+    {
+        if (!GrassIndirectRenderer.IsPlatformSupported())
+        {
+            Assert.Ignore("Plataforma sem suporte a RenderMeshIndirect.");
+            return;
+        }
+
+        List<BladeSegment> twoSegs = new List<BladeSegment>
+        {
+            new BladeSegment(0.04f, 0.35f),
+            new BladeSegment(0.02f, 0.35f)
+        };
+
+        BladeType shortGrass = new BladeType("Rasteira", new Vector2(0.04f, 0.15f), 1f, twoSegs);
+        shortGrass.ClumpSettings.BladesPerClump = 8;
+
+        BladeType mediumGrass = new BladeType("Comum", new Vector2(0.06f, 0.50f), 1f, twoSegs);
+        mediumGrass.ClumpSettings.BladesPerClump = 5;
+
+        BladeType tallGrass = new BladeType("Alta", new Vector2(0.08f, 1.20f), 1f, twoSegs);
+        tallGrass.ClumpSettings.BladesPerClump = 3;
+
+        List<BladeType> species = new List<BladeType> { shortGrass, mediumGrass, tallGrass };
+        GrassIndirectRenderer renderer = new GrassIndirectRenderer();
+
+        try
+        {
+            Assert.IsTrue(renderer.Initialize(
+                species,
+                null,
+                maxPoolBudgetBytes: 32L * 1024L * 1024L,
+                blockCapacityInstances: 4096,
+                requestedFormat: GrassInstanceFormat.Compact16Bytes,
+                requiresPerInstanceBakedColor: false,
+                distributionMode: GrassDistributionMode.Clumps));
+
+            Assert.AreEqual(3, renderer.SpeciesCount);
+
+            // Verifica geometrias e alturas independentes por espécie em todos os 3 níveis geométricos
+            Assert.AreEqual(8 * 5, renderer.GetLodReferenceMesh(0, 0).triangles.Length / 3);
+            Assert.AreEqual(5 * 5, renderer.GetLodReferenceMesh(1, 0).triangles.Length / 3);
+            Assert.AreEqual(3 * 5, renderer.GetLodReferenceMesh(2, 0).triangles.Length / 3);
+
+            Assert.AreEqual(8 * 3, renderer.GetLodReferenceMesh(0, 1).triangles.Length / 3);
+            Assert.AreEqual(5 * 3, renderer.GetLodReferenceMesh(1, 1).triangles.Length / 3);
+            Assert.AreEqual(3 * 3, renderer.GetLodReferenceMesh(2, 1).triangles.Length / 3);
+
+            Assert.AreEqual(8 * 1, renderer.GetLodReferenceMesh(0, 2).triangles.Length / 3);
+            Assert.AreEqual(5 * 1, renderer.GetLodReferenceMesh(1, 2).triangles.Length / 3);
+            Assert.AreEqual(3 * 1, renderer.GetLodReferenceMesh(2, 2).triangles.Length / 3);
+
+            Assert.Less(renderer.GetLodReferenceMesh(0, 0).bounds.size.y, renderer.GetLodReferenceMesh(1, 0).bounds.size.y);
+            Assert.Less(renderer.GetLodReferenceMesh(1, 0).bounds.size.y, renderer.GetLodReferenceMesh(2, 0).bounds.size.y);
+
+            // Mistura fora de ordem: 10 tufos da espécie 0 (80 folhas), 20 da espécie 1 (100 folhas), 30 da espécie 2 (90 folhas) = 270 folhas
+            List<GrassBladeSample> mixed = new List<GrassBladeSample>(60);
+            for (int i = 0; i < 30; i++)
+                mixed.Add(new GrassBladeSample { RootWorldPosition = new Vector3(i * 0.2f, 0f, 0f), TerrainNormal = Vector3.up, Scale = 1f, BladeTypeIndex = 2, ClumpBladeCount = 3, LodPriority01 = i / 30f });
+            for (int i = 0; i < 10; i++)
+                mixed.Add(new GrassBladeSample { RootWorldPosition = new Vector3(i * 0.2f, 0f, 2f), TerrainNormal = Vector3.up, Scale = 1f, BladeTypeIndex = 0, ClumpBladeCount = 8, LodPriority01 = i / 10f });
+            for (int i = 0; i < 20; i++)
+                mixed.Add(new GrassBladeSample { RootWorldPosition = new Vector3(i * 0.2f, 0f, 4f), TerrainNormal = Vector3.up, Scale = 1f, BladeTypeIndex = 1, ClumpBladeCount = 5, LodPriority01 = i / 20f });
+
+            Assert.IsTrue(renderer.TryAllocateAndUploadChunk(mixed, new Bounds(Vector3.zero, new Vector3(32f, 4f, 32f)), Vector3.zero, 0.7f, false, out var handle));
+            Assert.AreEqual(60, renderer.ResidentInstanceCount);
+            Assert.AreEqual(270, renderer.ResidentBladesCount, "Contagem residente de folhas deve somar 10×8 + 20×5 + 30×3 = 270.");
+
+            GrassCullingStats stats = default;
+            renderer.RenderVisibleChunks(null, false, 95f, false, 2f, new Bounds(Vector3.zero, Vector3.one * 200f), ref stats);
+
+            Assert.AreEqual(3, renderer.LastDrawCallCount, "Cada espécie presente deve emitir sua própria chamada indireta com sua mesh independente.");
+            Assert.AreEqual(60, renderer.LastDrawnInstanceCount);
+            Assert.AreEqual(270, renderer.LastDrawnBladesCount);
+            Assert.AreEqual(10L * 40L + 20L * 25L + 30L * 15L, renderer.LastEstimatedDrawnTriangles);
+
+            GraphicsBuffer.IndirectDrawIndexedArgs[] cmds = new GraphicsBuffer.IndirectDrawIndexedArgs[8];
+            int cmdCount = renderer.CopyLastBlockCommands(0, cmds);
+            Assert.AreEqual(3, cmdCount);
+            Assert.AreEqual(8u * 5u * 3u, cmds[0].indexCountPerInstance);
+            Assert.AreEqual(10u, cmds[0].instanceCount);
+            Assert.AreEqual(5u * 5u * 3u, cmds[1].indexCountPerInstance);
+            Assert.AreEqual(20u, cmds[1].instanceCount);
+            Assert.AreEqual(3u * 5u * 3u, cmds[2].indexCountPerInstance);
+            Assert.AreEqual(30u, cmds[2].instanceCount);
+
+            renderer.ReleaseChunk(ref handle);
+            Assert.AreEqual(0, renderer.ResidentInstanceCount);
+            Assert.AreEqual(0, renderer.ResidentBladesCount);
+        }
+        finally
+        {
+            renderer.Dispose();
+        }
+    }
+
+    [Test]
+    public void VegetationStage4_Compact16ByteMultiCommand_TransformsMatchEveryCommandOffsetAndGpuRender()
+    {
+        if (!GrassIndirectRenderer.IsPlatformSupported())
+        {
+            Assert.Ignore("Plataforma sem suporte a RenderMeshIndirect.");
+            return;
+        }
+
+        List<BladeSegment> segs = new List<BladeSegment> { new BladeSegment(0.25f, 0.5f) };
+        BladeType sp0 = new BladeType("SpLeftCenter", new Vector2(0.8f, 1.5f), 1f, segs);
+        BladeType sp1 = new BladeType("SpRight", new Vector2(0.8f, 1.5f), 1f, segs);
+
+        GrassIndirectRenderer renderer = new GrassIndirectRenderer();
+        GameObject camGo = new GameObject("GpuCompactVerifyCam");
+        RenderTexture rt = null;
+        Texture2D readback = null;
+
+        try
+        {
+            Assert.IsTrue(renderer.Initialize(
+                new[] { sp0, sp1 },
+                null,
+                maxPoolBudgetBytes: 16L * 1024L * 1024L,
+                blockCapacityInstances: 4096,
+                requestedFormat: GrassInstanceFormat.Compact16Bytes,
+                requiresPerInstanceBakedColor: false,
+                distributionMode: GrassDistributionMode.LegacyIndividual));
+
+            // 3 chunks no MESMO bloco GPU em posições mundiais completamente separadas:
+            // Chunk A (X = -10, espécie 0 -> cmd 0, startCommand 0)
+            // Chunk B (X =   0, espécie 0 -> cmd 1, 2º comando da mesma chamada RenderMeshIndirect)
+            // Chunk C (X = +10, espécie 1 -> cmd 2, startCommand = 2 > 0)
+            List<GrassBladeSample> batchA = new List<GrassBladeSample>();
+            List<GrassBladeSample> batchB = new List<GrassBladeSample>();
+            List<GrassBladeSample> batchC = new List<GrassBladeSample>();
+            for (int ix = -2; ix <= 2; ix++)
+            {
+                for (int iz = -2; iz <= 2; iz++)
+                {
+                    batchA.Add(new GrassBladeSample { RootWorldPosition = new Vector3(-10f + ix * 0.4f, 0f, iz * 0.4f), TerrainNormal = Vector3.up, Scale = 1f, BladeTypeIndex = 0, ClumpBladeCount = 1, YawRadians = 0f });
+                    batchB.Add(new GrassBladeSample { RootWorldPosition = new Vector3(0f + ix * 0.4f, 0f, iz * 0.4f), TerrainNormal = Vector3.up, Scale = 1f, BladeTypeIndex = 0, ClumpBladeCount = 1, YawRadians = 0f });
+                    batchC.Add(new GrassBladeSample { RootWorldPosition = new Vector3(10f + ix * 0.4f, 0f, iz * 0.4f), TerrainNormal = Vector3.up, Scale = 1f, BladeTypeIndex = 1, ClumpBladeCount = 1, YawRadians = 0f });
+                }
+            }
+
+            Bounds boundsA = new Bounds(new Vector3(-10f, 1f, 0f), new Vector3(4f, 4f, 4f));
+            Bounds boundsB = new Bounds(new Vector3(0f, 1f, 0f), new Vector3(4f, 4f, 4f));
+            Bounds boundsC = new Bounds(new Vector3(10f, 1f, 0f), new Vector3(4f, 4f, 4f));
+
+            Assert.IsTrue(renderer.TryAllocateAndUploadChunk(batchA, boundsA, Vector3.zero, 0.7f, false, out var hA));
+            Assert.IsTrue(renderer.TryAllocateAndUploadChunk(batchB, boundsB, Vector3.zero, 0.7f, false, out var hB));
+            Assert.IsTrue(renderer.TryAllocateAndUploadChunk(batchC, boundsC, Vector3.zero, 0.7f, false, out var hC));
+            Assert.AreEqual(1, renderer.BlockCount);
+
+            // Configura câmera ortográfica olhando para os 3 chunks (esquerda = -10, centro = 0, direita = +10)
+            Camera cam = camGo.AddComponent<Camera>();
+            cam.orthographic = true;
+            cam.orthographicSize = 8f;
+            cam.aspect = 2f; // largura mundial = 32 m (X em [-16, +16])
+            cam.transform.position = new Vector3(0f, 0.75f, -15f);
+            cam.transform.rotation = Quaternion.identity;
+            cam.clearFlags = CameraClearFlags.SolidColor;
+            cam.backgroundColor = Color.black;
+            cam.nearClipPlane = 0.1f;
+            cam.farClipPlane = 50f;
+
+            rt = new RenderTexture(128, 64, 16, RenderTextureFormat.ARGB32);
+            cam.targetTexture = rt;
+
+            // Configura material para renderizar cor viva constante (modo debug FadeFactor ou fallback branco, sem vento/fade)
+            renderer.IndirectMaterial.SetFloat("_DistanceFadeEnabled", 0f);
+            renderer.IndirectMaterial.SetFloat("_WindStrength", 0f);
+            renderer.IndirectMaterial.SetFloat("_ColorSourceMode", 0f);
+            renderer.IndirectMaterial.SetFloat("_HasTerrainColorMap", 0f);
+            renderer.IndirectMaterial.SetFloat("_MeshHasBakedTerrainColor", 0f);
+            renderer.IndirectMaterial.SetColor("_FallbackGrassColor", Color.white);
+            renderer.IndirectMaterial.SetFloat("_DebugVisualizationMode", 1f); // TerrainColor -> branco sólido independente da luz
+
+            GrassCullingStats stats = default;
+            renderer.RenderVisibleChunks(cam, false, 95f, false, 2f, new Bounds(Vector3.zero, Vector3.one * 100f), ref stats);
+
+            // Valida correspondência 1:1 entre CommandStaging[i] e TransformStaging[i] em múltiplos comandos e offsets > 0
+            GraphicsBuffer.IndirectDrawIndexedArgs[] cmds = new GraphicsBuffer.IndirectDrawIndexedArgs[8];
+            GrassChunkQuantizationTransform[] xfs = new GrassChunkQuantizationTransform[8];
+            int count = renderer.CopyLastBlockCommands(0, cmds);
+            int xfCount = renderer.CopyLastBlockTransforms(0, xfs);
+            Assert.AreEqual(3, count);
+            Assert.AreEqual(3, xfCount);
+            Assert.AreEqual(boundsA.min.x, xfs[0].OriginAndScaleMin.x, 1e-4f, "Transform do comando 0 deve corresponder ao Chunk A (X=-10).");
+            Assert.AreEqual(boundsB.min.x, xfs[1].OriginAndScaleMin.x, 1e-4f, "Transform do comando 1 deve corresponder ao Chunk B (X=0).");
+            Assert.AreEqual(boundsC.min.x, xfs[2].OriginAndScaleMin.x, 1e-4f, "Transform do comando 2 (startCommand=2) deve corresponder ao Chunk C (X=+10).");
+
+            // Renderiza na GPU real (quando dispositivo gráfico não for Null) e confirma os 3 clusters nas regiões esquerda/centro/direita
+            if (SystemInfo.graphicsDeviceType != UnityEngine.Rendering.GraphicsDeviceType.Null)
+            {
+                cam.Render();
+                RenderTexture prev = RenderTexture.active;
+                RenderTexture.active = rt;
+                readback = new Texture2D(128, 64, TextureFormat.RGBA32, false);
+                readback.ReadPixels(new Rect(0, 0, 128, 64), 0, 0);
+                readback.Apply();
+                RenderTexture.active = prev;
+
+                int totalLit = CountLitPixels(readback, 0, 128, 0, 64, out int minX, out int maxX, out int minY, out int maxY);
+                bool hitLeft = HasLitPixelInRect(readback, 8, 40, 16, 48);     // X ~ -10 (u ~ 0.1875 -> px ~ 24)
+                bool hitCenter = HasLitPixelInRect(readback, 48, 80, 16, 48);  // X ~   0 (u ~ 0.5000 -> px ~ 64)
+                bool hitRight = HasLitPixelInRect(readback, 88, 120, 16, 48);  // X ~ +10 (u ~ 0.8125 -> px ~ 104)
+
+                string diag = $"[API={SystemInfo.graphicsDeviceType}, totalLit16={totalLit}, litBBox=({minX}..{maxX}, {minY}..{maxY}), L={hitLeft}, C={hitCenter}, R={hitRight}]";
+                Assert.IsTrue(hitLeft, "GPU deve reconstruir e renderizar o Chunk A compactado em X=-10 (cmdId=0). " + diag);
+                Assert.IsTrue(hitCenter, "GPU deve reconstruir e renderizar o Chunk B compactado em X=0 (cmdId=1). " + diag);
+                Assert.IsTrue(hitRight, "GPU deve reconstruir e renderizar o Chunk C compactado em X=+10 (cmdId=2 com startCommand=2). " + diag);
+            }
+
+            renderer.ReleaseChunk(ref hA);
+            renderer.ReleaseChunk(ref hB);
+            renderer.ReleaseChunk(ref hC);
+        }
+        finally
+        {
+            renderer.Dispose();
+            if (camGo != null) Object.DestroyImmediate(camGo);
+            if (rt != null) Object.DestroyImmediate(rt);
+            if (readback != null) Object.DestroyImmediate(readback);
+        }
+    }
+
+    [Test]
+    public void VegetationStage5_RenderVisibleChunks_ZeroSteadyStateHeapAllocations()
+    {
+        if (!GrassIndirectRenderer.IsPlatformSupported())
+        {
+            Assert.Ignore("Plataforma sem suporte a RenderMeshIndirect.");
+            return;
+        }
+
+        List<BladeSegment> segs = new List<BladeSegment> { new BladeSegment(0.03f, 0.5f) };
+        BladeType sp0 = new BladeType("ZeroAlloc0", new Vector2(0.06f, 0.8f), 1f, segs);
+        BladeType sp1 = new BladeType("ZeroAlloc1", new Vector2(0.06f, 1.0f), 1f, segs);
+        GrassIndirectRenderer renderer = new GrassIndirectRenderer();
+        GrassLodSettings lod = new GrassLodSettings();
+
+        try
+        {
+            Assert.IsTrue(renderer.Initialize(
+                new[] { sp0, sp1 },
+                null,
+                maxPoolBudgetBytes: 16L * 1024L * 1024L,
+                blockCapacityInstances: 4096,
+                requestedFormat: GrassInstanceFormat.Compact16Bytes,
+                distributionMode: GrassDistributionMode.Clumps));
+
+            List<GrassBladeSample> batch = CreateDummySamples(40);
+            for (int i = 20; i < 40; i++)
+            {
+                GrassBladeSample s = batch[i];
+                s.BladeTypeIndex = 1;
+                batch[i] = s;
+            }
+
+            Assert.IsTrue(renderer.TryAllocateAndUploadChunk(batch, new Bounds(Vector3.zero, new Vector3(16f, 4f, 16f)), Vector3.zero, 0.7f, false, out var h0));
+            Assert.IsTrue(renderer.TryAllocateAndUploadChunk(batch, new Bounds(new Vector3(45f, 0f, 0f), new Vector3(16f, 4f, 16f)), Vector3.zero, 0.7f, false, out var h1));
+
+            GrassCullingStats stats = default;
+            Bounds renderBounds = new Bounds(Vector3.zero, Vector3.one * 200f);
+
+            // Warm-up (garante JIT e buffers internos prontos)
+            renderer.RenderVisibleChunks(null, false, 95f, false, 2f, renderBounds, ref stats, lod, true);
+            renderer.RenderVisibleChunks(null, false, 95f, false, 2f, renderBounds, ref stats, lod, true);
+
+            long beforeBytes = System.GC.GetAllocatedBytesForCurrentThread();
+            for (int f = 0; f < 20; f++)
+            {
+                renderer.RenderVisibleChunks(null, false, 95f, false, 2f, renderBounds, ref stats, lod, true);
+            }
+            long allocatedBytes = System.GC.GetAllocatedBytesForCurrentThread() - beforeBytes;
+
+            Assert.AreEqual(0L, allocatedBytes, $"RenderVisibleChunks não deve gerar alocações de heap por frame (alocou {allocatedBytes} B em 20 frames).");
+
+            renderer.ReleaseChunk(ref h0);
+            renderer.ReleaseChunk(ref h1);
+        }
+        finally
+        {
+            renderer.Dispose();
+        }
+    }
+
+    [Test]
+    public void VegetationStage5_LodTransitionUnderTightMemory_PreservesResidentChunkWithoutHole()
+    {
+        if (!GrassIndirectRenderer.IsPlatformSupported())
+        {
+            Assert.Ignore("Plataforma sem suporte a RenderMeshIndirect.");
+            return;
+        }
+
+        CreateTestTerrain(Vector3.zero, new Vector3(64f, 10f, 64f), out GameObject terrainGo, out Terrain terrain, out TerrainData terrainData, out TerrainLayer grassLayer, out TerrainLayer roadLayer);
+        GrassIndirectRenderer renderer = new GrassIndirectRenderer();
+        GrassStreamingManager streaming = new GrassStreamingManager();
+
+        try
+        {
+            TerrainDataProcessor processor = new TerrainDataProcessor();
+            Assert.IsTrue(processor.TryInitialize(terrain));
+
+            List<GrassLayerConfig> layers = new List<GrassLayerConfig> { new GrassLayerConfig(0, true), new GrassLayerConfig(1, false) };
+            BladeType blade = new BladeType("LodSwapBlade", new Vector2(0.06f, 0.8f), 5f, new List<BladeSegment> { new BladeSegment(0.02f, 0.5f) });
+            GrassDistributionSettings settings = new GrassDistributionSettings
+            {
+                ChunkSize = 32,
+                GrassDensity = 2,
+                LeafDispersion = 0.25f,
+                MinTextureWeight = 0.5f,
+                PerlinNoiseScale = 0.1f,
+                ClumpingScale = 10f,
+                MinimumAcceptableNoise = 0f,
+                TerrainNormalBlend = 0.7f,
+                MinScaleMultiplier = 1f,
+                MaxScaleMultiplier = 1f,
+                HasTerrainColorMap = true,
+                Seed = 5150
+            };
+
+            GrassDistributionSampler sampler = new GrassDistributionSampler(processor, layers, new List<BladeType> { blade }, settings);
+            const long budgetBytes = 4L * 1024L * 1024L;
+            Assert.IsTrue(renderer.Initialize(
+                new[] { blade },
+                null,
+                maxPoolBudgetBytes: budgetBytes,
+                blockCapacityInstances: 8192,
+                requestedFormat: GrassInstanceFormat.Compact16Bytes));
+            streaming.Initialize(sampler, renderer, chunkSize: 32, maxBladeHeight: 1f, deformationMargin: 1f);
+
+            GrassLodSettings lod = new GrassLodSettings();
+
+            // 1. Câmera a ~50 m de distância do chunk (0,0) -> carrega em faixa distante (LOD Band 2 = 30%)
+            for (int f = 0; f < 10; f++)
+            {
+                streaming.UpdateStreaming(new Vector3(16f, 0f, -50f), 95f, 110f, 140f, 16f, 4L * 1024L * 1024L, 0.7f, false, lod);
+            }
+
+            int distantResidentChunks = streaming.ResidentChunkCount;
+            int distantInstances = renderer.ResidentInstanceCount;
+            Assert.Greater(distantResidentChunks, 0);
+            Assert.Greater(distantInstances, 0);
+
+            // 2. Satura completamente o orçamento global antes da transição para Band 0 (100%)
+            renderer.ExternalOverheadBytes = budgetBytes;
+
+            // Câmera aproxima para 5 m (pede upgrade para Band 0 = 100%) com upload fatiado
+            for (int f = 0; f < 6; f++)
+            {
+                streaming.UpdateStreaming(new Vector3(16f, 0f, 16f), 95f, 110f, 140f, 16f, 4096L, 0.7f, false, lod);
+                Assert.GreaterOrEqual(streaming.ResidentChunkCount, distantResidentChunks, "Transição de LOD sem memória nunca pode descarregar o nível anterior deixando buraco.");
+                Assert.GreaterOrEqual(renderer.ResidentInstanceCount, distantInstances, "Instâncias do nível anterior devem permanecer visíveis durante falta de orçamento.");
+            }
+
+            // 3. Libera o overhead externo e verifica troca atômica (sem cair a zero em nenhum frame) até Band 0 (100%)
+            renderer.ExternalOverheadBytes = 0L;
+            for (int f = 0; f < 40; f++)
+            {
+                streaming.UpdateStreaming(new Vector3(16f, 0f, 16f), 95f, 110f, 140f, 16f, 4096L, 0.7f, false, lod);
+                Assert.Greater(renderer.ResidentInstanceCount, 0, "Em nenhum frame da troca atômica de LOD o chunk pode desaparecer.");
+            }
+
+            Assert.Greater(renderer.ResidentInstanceCount, distantInstances, "Após liberar memória, a transição atômica deve elevar a densidade residente para Band 0.");
+        }
+        finally
+        {
+            streaming.Reset();
+            renderer.Dispose();
+            CleanupTestTerrain(terrainGo, terrainData, grassLayer, roadLayer);
+        }
+    }
+
+    [Test]
+    public void ContinuousStage1_RootFillBlades_PreservePrimaryPositionsAndInstanceCountWithoutExpandingGpuStruct()
+    {
+        Assert.AreEqual(16, System.Runtime.InteropServices.Marshal.SizeOf<GrassCompactInstanceData>());
+        Assert.AreEqual(32, System.Runtime.InteropServices.Marshal.SizeOf<GrassInstanceData>());
+
+        CreateTestTerrain(Vector3.zero, new Vector3(32f, 10f, 32f), out GameObject terrainGo, out Terrain terrain, out TerrainData terrainData, out TerrainLayer grassLayer, out TerrainLayer roadLayer);
+
+        try
+        {
+            TerrainDataProcessor processor = new TerrainDataProcessor();
+            Assert.IsTrue(processor.TryInitialize(terrain));
+
+            List<BladeSegment> twoSegs = new List<BladeSegment>
+            {
+                new BladeSegment(0.04f, 0.35f),
+                new BladeSegment(0.02f, 0.35f)
+            };
+            BladeType sp = new BladeType("ContinuousBlade", new Vector2(0.06f, 0.8f), 1f, twoSegs);
+            sp.ClumpSettings.BladesPerClump = 5;
+
+            GrassDistributionSettings settings = new GrassDistributionSettings
+            {
+                ChunkSize = 32,
+                GrassDensity = 1,
+                TargetBladesPerSquareMeter = 12f,
+                DistributionMode = GrassDistributionMode.Clumps,
+                LeafDispersion = 0.25f,
+                MinTextureWeight = 0.5f,
+                PerlinNoiseScale = 0.1f,
+                ClumpingScale = 10f,
+                MinimumAcceptableNoise = 0f,
+                TerrainNormalBlend = 0.7f,
+                MinScaleMultiplier = 0.8f,
+                MaxScaleMultiplier = 1.2f,
+                HasTerrainColorMap = true,
+                Seed = 2027
+            };
+
+            // 1. Sem preenchimento de raiz
+            sp.ClumpSettings.RootFill.Enabled = false;
+            GrassDistributionSampler samplerOff = new GrassDistributionSampler(processor, new List<GrassLayerConfig> { new GrassLayerConfig(0, true) }, new List<BladeType> { sp }, settings);
+            List<GrassBladeSample> batchOff = new List<GrassBladeSample>();
+            samplerOff.SampleChunk(0, 0, 32, batchOff, out _);
+
+            // 2. Com preenchimento de raiz (7 folhas curtas) -> população de tufos e posições principais DEVEM ser idênticas
+            sp.ClumpSettings.RootFill.Enabled = true;
+            sp.ClumpSettings.RootFill.MaxFillBlades = 7;
+            GrassDistributionSampler samplerOn = new GrassDistributionSampler(processor, new List<GrassLayerConfig> { new GrassLayerConfig(0, true) }, new List<BladeType> { sp }, settings);
+            List<GrassBladeSample> batchOn = new List<GrassBladeSample>();
+            samplerOn.SampleChunk(0, 0, 32, batchOn, out _);
+
+            Assert.Greater(batchOff.Count, 0);
+            Assert.AreEqual(batchOff.Count, batchOn.Count, "Ativar preenchimento de raízes não pode reduzir ou alterar a população de tufos.");
+            for (int i = 0; i < batchOff.Count; i++)
+            {
+                Assert.AreEqual(batchOff[i].RootWorldPosition, batchOn[i].RootWorldPosition);
+                Assert.AreEqual(batchOff[i].YawRadians, batchOn[i].YawRadians);
+            }
+
+            // 3. Mesh de referência: 5 principais (5 tri) + 7 preenchimento (1 tri) = 32 triângulos, com UV2.x separando preenchimento
+            Mesh meshNoFill = GrassMeshBuilder.BuildSharedLodReferenceMesh(sp, geometryTier: 0, clumpBladeCount: 5, variantSeed: 1, fillBladeCount: 0);
+            Mesh meshWithFill = GrassMeshBuilder.BuildSharedLodReferenceMesh(sp, geometryTier: 0, clumpBladeCount: 5, variantSeed: 1, fillBladeCount: 7, nextBandPrimaryCount: 5, nextBandFillCount: 3, shrinkStartDist: 7.5f, shrinkEndDist: 10.5f);
+            try
+            {
+                Assert.AreEqual(25, meshNoFill.triangles.Length / 3);
+                Assert.AreEqual(32, meshWithFill.triangles.Length / 3, "5 principais (5 tri) + 7 preenchimento (1 tri) = 32 triângulos.");
+
+                List<Vector4> uv2 = new List<Vector4>();
+                meshWithFill.GetUVs(2, uv2);
+                Assert.AreEqual(meshWithFill.vertexCount, uv2.Count);
+
+                int primaryVerts = 0;
+                int fillVerts = 0;
+                int shrinkingFillVerts = 0;
+                for (int i = 0; i < uv2.Count; i++)
+                {
+                    if (uv2[i].x > 0.5f)
+                    {
+                        fillVerts++;
+                        Assert.Less(uv2[i].y, 0.99f, "Folhas de preenchimento devem ter resposta ao vento reduzida.");
+                        if (uv2[i].z < 100f) shrinkingFillVerts++;
+                    }
+                    else
+                    {
+                        primaryVerts++;
+                    }
+                }
+                Assert.Greater(primaryVerts, 0);
+                Assert.AreEqual(7 * 3, fillVerts, "7 folhas de preenchimento × 3 vértices (1 triângulo) = 21 vértices.");
+                Assert.AreEqual(4 * 3, shrinkingFillVerts, "Apenas as 4 folhas extras que saem (7 -> 3) devem receber janela de encolhimento.");
+            }
+            finally
+            {
+                Object.DestroyImmediate(meshNoFill);
+                Object.DestroyImmediate(meshWithFill);
+            }
+        }
+        finally
+        {
+            CleanupTestTerrain(terrainGo, terrainData, grassLayer, roadLayer);
+        }
+    }
+
+    [Test]
+    public void ContinuousStage2_SevenBandLodPreset_PreservesBladeSubsetsAndDeduplicatesReferenceMeshes()
+    {
+        List<BladeSegment> twoSegs = new List<BladeSegment>
+        {
+            new BladeSegment(0.04f, 0.35f),
+            new BladeSegment(0.02f, 0.35f)
+        };
+        BladeType sp = new BladeType("Preset7Blade", new Vector2(0.06f, 0.8f), 1f, twoSegs);
+        sp.ClumpSettings.BladesPerClump = 5;
+        sp.ClumpSettings.RootFill.Enabled = true;
+        sp.ClumpSettings.RootFill.MaxFillBlades = 7;
+
+        GrassLodSettings lod = new GrassLodSettings();
+        lod.ApplyPreset(GrassLodPreset.ContinuousField7Bands, targetFadeEnd: 200f);
+        Assert.AreEqual(7, lod.ActiveBandCount);
+
+        // Confirma tabela experimental exata de triângulos por tufo: 32, 28, 15, 12, 3, 2, 1
+        int[] expectedTris = { 32, 28, 15, 12, 3, 2, 1 };
+        for (int b = 0; b < 7; b++)
+        {
+            int actual = lod.GetBand(b).EstimateTrianglesPerClump(5, 7, true);
+            Assert.AreEqual(expectedTris[b], actual, $"Faixa {b} deve estimar exatamente {expectedTris[b]} triângulos/tufo.");
+        }
+
+        // Subconjuntos exatos de folhas principais (5 -> 4 -> 3 -> 2 -> 1) e preenchimento (7 -> 3)
+        ClumpBladeLayout[] prim5 = GrassDistributionSampler.ComputeClumpBladeLayouts(sp.ClumpSettings, variantSeed: 42, primaryOverrideCount: 5);
+        ClumpBladeLayout[] prim3 = GrassDistributionSampler.ComputeClumpBladeLayouts(sp.ClumpSettings, variantSeed: 42, primaryOverrideCount: 3);
+        for (int i = 0; i < 3; i++)
+        {
+            Assert.AreEqual(prim5[i].LocalRootOffset, prim3[i].LocalRootOffset, "Folhas principais mantidas no LOD distante devem ser prefixo exato.");
+        }
+
+        ClumpBladeLayout[] fill7 = GrassDistributionSampler.ComputeClumpFillBladeLayouts(sp.ClumpSettings, 7, variantSeed: 42);
+        ClumpBladeLayout[] fill3 = GrassDistributionSampler.ComputeClumpFillBladeLayouts(sp.ClumpSettings, 3, variantSeed: 42);
+        for (int i = 0; i < 3; i++)
+        {
+            Assert.AreEqual(fill7[i].LocalRootOffset, fill3[i].LocalRootOffset, "Folhas de preenchimento mantidas (7 -> 3) devem ser prefixo exato.");
+        }
+
+        // Verifica deduplicação de meshes no GrassIndirectRenderer quando duas faixas compartilham geometria idêntica
+        if (GrassIndirectRenderer.IsPlatformSupported())
+        {
+            GrassLodSettings dedupeLod = new GrassLodSettings();
+            dedupeLod.Bands = new[]
+            {
+                new GrassLodBand(20f, 1.0f, 0, 1.0f, 0.0f),
+                new GrassLodBand(40f, 0.6f, 0, 1.0f, 0.0f), // Mesma geometria e sem saída de folhas -> compartilha o mesmo Mesh da faixa 0!
+                new GrassLodBand(60f, 0.3f, 1, 1.0f, 0.0f),
+                new GrassLodBand(80f, 0.15f, 2, 0.4f, 0.0f)
+            };
+
+            GrassIndirectRenderer renderer = new GrassIndirectRenderer();
+            try
+            {
+                sp.ClumpSettings.RootFill.Enabled = false;
+                Assert.IsTrue(renderer.Initialize(
+                    new[] { sp },
+                    null,
+                    maxPoolBudgetBytes: 16L * 1024L * 1024L,
+                    blockCapacityInstances: 4096,
+                    requestedFormat: GrassInstanceFormat.Compact16Bytes,
+                    distributionMode: GrassDistributionMode.Clumps,
+                    lodSettings: dedupeLod));
+
+                Assert.AreEqual(4, renderer.ActiveBandCount);
+                Assert.AreSame(
+                    renderer.GetBandReferenceMesh(0, 0),
+                    renderer.GetBandReferenceMesh(0, 1),
+                    "Faixas com mesma configuração geométrica devem compartilhar exatamente a mesma instância de Mesh."
+                );
+                Assert.Less(renderer.UniqueReferenceMeshCount, renderer.ActiveBandCount, "Deduplicação deve criar menos meshes únicas do que o número total de faixas.");
+
+                // Valida também o preset de 7 faixas com 0 alocações por frame
+                sp.ClumpSettings.RootFill.Enabled = true;
+                Assert.IsTrue(renderer.Initialize(
+                    new[] { sp },
+                    null,
+                    maxPoolBudgetBytes: 16L * 1024L * 1024L,
+                    blockCapacityInstances: 4096,
+                    requestedFormat: GrassInstanceFormat.Compact16Bytes,
+                    distributionMode: GrassDistributionMode.Clumps,
+                    lodSettings: lod));
+
+                Assert.AreEqual(7, renderer.ActiveBandCount);
+                Assert.AreEqual(32, renderer.GetBandReferenceMesh(0, 0).triangles.Length / 3);
+                Assert.AreEqual(28, renderer.GetBandReferenceMesh(0, 1).triangles.Length / 3);
+                Assert.AreEqual(15, renderer.GetBandReferenceMesh(0, 2).triangles.Length / 3);
+                Assert.AreEqual(12, renderer.GetBandReferenceMesh(0, 3).triangles.Length / 3);
+                Assert.AreEqual(3, renderer.GetBandReferenceMesh(0, 4).triangles.Length / 3);
+                Assert.AreEqual(2, renderer.GetBandReferenceMesh(0, 5).triangles.Length / 3);
+                Assert.AreEqual(1, renderer.GetBandReferenceMesh(0, 6).triangles.Length / 3);
+            }
+            finally
+            {
+                renderer.Dispose();
+            }
+        }
+    }
+
+    [Test]
+    public void ContinuousStage3_CoverageMap_IsCameraIndependentExcludesNarrowRoadsAndUpdatesRegionally()
+    {
+        CreateTestTerrain(Vector3.zero, new Vector3(64f, 10f, 64f), out GameObject terrainGo, out Terrain terrain, out TerrainData terrainData, out TerrainLayer grassLayer, out TerrainLayer roadLayer);
+        Texture2D covA = null;
+        Texture2D meanA = null;
+        Texture2D covB = null;
+        Texture2D meanB = null;
+
+        try
+        {
+            // Terreno todo grama EXCETO uma estrada estreita na coluna central x = 16 do alphamap
+            float[,,] alphamaps = new float[32, 32, 2];
+            for (int z = 0; z < 32; z++)
+            {
+                for (int x = 0; x < 32; x++)
+                {
+                    bool isRoad = (x == 15 || x == 16);
+                    alphamaps[z, x, 0] = isRoad ? 0f : 1f;
+                    alphamaps[z, x, 1] = isRoad ? 1f : 0f;
+                }
+            }
+            terrainData.SetAlphamaps(0, 0, alphamaps);
+
+            TerrainDataProcessor processor = new TerrainDataProcessor();
+            Assert.IsTrue(processor.TryInitialize(terrain));
+
+            List<GrassLayerConfig> layers = new List<GrassLayerConfig> { new GrassLayerConfig(0, true), new GrassLayerConfig(1, false) };
+            BladeType sp = new BladeType("CovBlade", new Vector2(0.06f, 0.8f), 1f, new List<BladeSegment> { new BladeSegment(0.02f, 0.5f) }, GrassAppearancePreset.GreenMeadow);
+            sp.ClumpSettings.BladesPerClump = 5;
+            sp.ClumpSettings.RootFill.Enabled = true;
+
+            GrassDistributionSettings settings = new GrassDistributionSettings
+            {
+                ChunkSize = 32,
+                GrassDensity = 1,
+                TargetBladesPerSquareMeter = 12f,
+                DistributionMode = GrassDistributionMode.Clumps,
+                LeafDispersion = 0.25f,
+                MinTextureWeight = 0.5f,
+                PerlinNoiseScale = 0.1f,
+                ClumpingScale = 10f,
+                MinimumAcceptableNoise = 0f,
+                TerrainNormalBlend = 0.7f,
+                MinScaleMultiplier = 1f,
+                MaxScaleMultiplier = 1f,
+                HasTerrainColorMap = true,
+                Seed = 8080
+            };
+
+            var resA = GrassCoverageMapGenerator.GenerateFullMaps(processor, layers, new List<BladeType> { sp }, settings, resolution: 64, generateMeanColorMap: true);
+            var resB = GrassCoverageMapGenerator.GenerateFullMaps(processor, layers, new List<BladeType> { sp }, settings, resolution: 64, generateMeanColorMap: true);
+            covA = resA.CoverageMap;
+            meanA = resA.MeanColorMap;
+            covB = resB.CoverageMap;
+            meanB = resB.MeanColorMap;
+
+            Assert.IsNotNull(covA);
+            Assert.AreEqual(64, covA.width);
+            Assert.IsNotNull(meanA);
+
+            // 1. Determinismo total (independente de câmera/streaming)
+            Color32[] pixA = covA.GetPixels32();
+            Color32[] pixB = covB.GetPixels32();
+            for (int i = 0; i < pixA.Length; i++)
+            {
+                Assert.AreEqual(pixA[i], pixB[i], "Mapa de cobertura deve ser determinístico e independente de câmera/streaming.");
+            }
+
+            // 2. Calibração Beer-Lambert em área apta (0 < R < 255) e exclusão estrita na estrada (A == 0, R == 0)
+            Color32 grassPixel = covA.GetPixel(8, 8);
+            Assert.AreEqual(255, grassPixel.a);
+            Assert.Greater(grassPixel.r, 10, "Área apta deve registrar cobertura positiva calibrada pela área projetada.");
+            Assert.Less(grassPixel.r, 255, "Calibração Beer-Lambert não deve saturar em 100% com densidade moderada.");
+
+            Color32 roadPixel = covA.GetPixel(32, 32); // Centro da estrada estreita
+            Assert.AreEqual(0, roadPixel.a, "Camada excluída (estrada) deve ter permissão A == 0 após filtragem.");
+            Assert.AreEqual(0, roadPixel.r, "Camada excluída (estrada) não pode receber vazamento de cobertura R.");
+
+            // 3. Atualização regional após pintura local preserva pixel distante bit-a-bit
+            Color32 farPixelBefore = covA.GetPixel(58, 58);
+            float[,,] newRoad = new float[8, 8, 2];
+            for (int z = 0; z < 8; z++)
+                for (int x = 0; x < 8; x++)
+                    newRoad[z, x, 1] = 1f;
+            terrainData.SetAlphamaps(0, 0, newRoad);
+            Bounds paintedBounds = new Bounds(new Vector3(8f, 0f, 8f), new Vector3(16f, 10f, 16f));
+            processor.RefreshAlphamapRegion(paintedBounds);
+
+            Assert.IsTrue(GrassCoverageMapGenerator.UpdateCoverageRegion(covA, meanA, paintedBounds, processor, layers, new List<BladeType> { sp }, settings));
+
+            Color32 paintedPixelAfter = covA.GetPixel(4, 4);
+            Color32 farPixelAfter = covA.GetPixel(58, 58);
+            Assert.AreEqual(0, paintedPixelAfter.a, "Região pintada como estrada deve atualizar para excluída.");
+            Assert.AreEqual(farPixelBefore, farPixelAfter, "Atualização regional não pode alterar regiões distantes.");
+
+            // 4. Recalcular apenas a cor média após troca de paleta preserva CoverageMap intacto
+            Color32 meanBefore = meanA.GetPixel(8, 8);
+            sp.Appearance.ApplyPreset(GrassAppearancePreset.Autumn);
+            meanA = GrassCoverageMapGenerator.RebuildMeanColorMapOnly(processor, layers, new List<BladeType> { sp }, settings, 64, meanA);
+            Color32 meanAfter = meanA.GetPixel(8, 8);
+            Assert.AreNotEqual(meanBefore, meanAfter, "Recálculo só de cor média deve refletir o novo gradiente da paleta.");
+        }
+        finally
+        {
+            if (covA != null) Object.DestroyImmediate(covA);
+            if (meanA != null) Object.DestroyImmediate(meanA);
+            if (covB != null) Object.DestroyImmediate(covB);
+            if (meanB != null) Object.DestroyImmediate(meanB);
+            CleanupTestTerrain(terrainGo, terrainData, grassLayer, roadLayer);
+        }
+    }
+
+    [Test]
+    public void ContinuousStage4_TerrainAndGrassContinuousShaders_CompileWithoutErrors()
+    {
+        Shader terrainCont = UnityEditor.AssetDatabase.LoadAssetAtPath<Shader>("Assets/Shaders/GrassTerrainContinuousLit.shader");
+        Assert.IsNotNull(terrainCont, "GrassTerrainContinuousLit.shader deve estar presente.");
+        Assert.IsFalse(UnityEditor.ShaderUtil.ShaderHasError(terrainCont), "GrassTerrainContinuousLit.shader não deve conter erros de compilação.");
+
+        Shader terrainBase = UnityEditor.AssetDatabase.LoadAssetAtPath<Shader>("Assets/Shaders/GrassTerrainContinuousLitBase.shader");
+        Assert.IsNotNull(terrainBase, "GrassTerrainContinuousLitBase.shader deve estar presente.");
+        Assert.IsFalse(UnityEditor.ShaderUtil.ShaderHasError(terrainBase), "GrassTerrainContinuousLitBase.shader não deve conter erros de compilação.");
+    }
+
+    [Test]
+    public void ContinuousStage5_ContinuousFieldPreset_IsReversibleScalesRangesAndValidatesOrdering()
+    {
+        CreateTestTerrain(Vector3.zero, new Vector3(64f, 10f, 64f), out GameObject terrainGo, out Terrain terrain, out TerrainData terrainData, out TerrainLayer grassLayer, out TerrainLayer roadLayer);
+
+        try
+        {
+            GrassGenerationController controller = terrainGo.AddComponent<GrassGenerationController>();
+            controller.BladeTypesList.Clear();
+            controller.BladeTypesList.Add(new BladeType("ReversibleBlade", new Vector2(0.06f, 0.8f), 1f, new List<BladeSegment> { new BladeSegment(0.02f, 0.5f) }));
+
+            GrassRenderingMode origMode = controller.RenderingMode;
+            float origRange = controller.MaxRenderDistance;
+            bool origCont = controller.ContinuousFieldEnabled;
+
+            // Aplica preset Campo Contínuo (205 m)
+            controller.ApplyContinuousFieldPreset(205f);
+            Assert.IsTrue(controller.ContinuousFieldEnabled);
+            Assert.IsTrue(controller.HasSavedPresetSnapshot);
+            Assert.AreEqual(7, controller.LodSettings.ActiveBandCount);
+            Assert.IsTrue(controller.BladeTypesList[0].ClumpSettings.RootFill.Enabled);
+
+            // Testa os 4 passos de alcance (95, 130, 160, 205 m) e invariantes de ordenação
+            float[] steps = { 95f, 130f, 160f, 205f };
+            foreach (float step in steps)
+            {
+                controller.ScaleRangeToStep(step);
+                Assert.LessOrEqual(controller.ColorBlendEnd, controller.DistanceFadeEnd, $"Passo {step}m: ColorBlendEnd <= DistanceFadeEnd.");
+                Assert.LessOrEqual(controller.DistanceFadeEnd, controller.MaxRenderDistance, $"Passo {step}m: DistanceFadeEnd <= MaxRenderDistance.");
+                Assert.LessOrEqual(controller.MaxRenderDistance, controller.StreamingPreloadRadius, $"Passo {step}m: MaxRenderDistance <= Preload.");
+                Assert.Less(controller.StreamingPreloadRadius, controller.StreamingUnloadRadius, $"Passo {step}m: Preload < Unload.");
+            }
+
+            // Reverte completamente ao estado anterior
+            Assert.IsTrue(controller.RestorePreviousPreset());
+            Assert.AreEqual(origMode, controller.RenderingMode);
+            Assert.AreEqual(origRange, controller.MaxRenderDistance, 0.01f);
+            Assert.AreEqual(origCont, controller.ContinuousFieldEnabled);
+            Assert.IsFalse(controller.BladeTypesList[0].ClumpSettings.RootFill.Enabled);
+        }
+        finally
+        {
+            CleanupTestTerrain(terrainGo, terrainData, grassLayer, roadLayer);
+        }
+    }
+
+    [Test]
+    public void ContinuousStage6_RegionalCoverageUpdate_AvoidsFullTextureAllocations()
+    {
+        CreateTestTerrain(Vector3.zero, new Vector3(128f, 10f, 128f), out GameObject terrainGo, out Terrain terrain, out TerrainData terrainData, out TerrainLayer grassLayer, out TerrainLayer roadLayer);
+        Texture2D cov = null;
+        Texture2D mean = null;
+
+        try
+        {
+            TerrainDataProcessor processor = new TerrainDataProcessor();
+            Assert.IsTrue(processor.TryInitialize(terrain));
+
+            List<GrassLayerConfig> layers = new List<GrassLayerConfig> { new GrassLayerConfig(0, true), new GrassLayerConfig(1, false) };
+            BladeType sp0 = new BladeType("AllocSp0", new Vector2(0.06f, 0.8f), 1f, new List<BladeSegment> { new BladeSegment(0.02f, 0.5f) }, GrassAppearancePreset.GreenMeadow);
+            BladeType sp1 = new BladeType("AllocSp1", new Vector2(0.06f, 0.8f), 1f, new List<BladeSegment> { new BladeSegment(0.02f, 0.5f) }, GrassAppearancePreset.DryVegetation);
+            List<BladeType> species = new List<BladeType> { sp0, sp1 };
+
+            GrassDistributionSettings settings = new GrassDistributionSettings
+            {
+                ChunkSize = 32,
+                GrassDensity = 1,
+                TargetBladesPerSquareMeter = 12f,
+                DistributionMode = GrassDistributionMode.Clumps,
+                LeafDispersion = 0.25f,
+                MinTextureWeight = 0.5f,
+                PerlinNoiseScale = 0.1f,
+                ClumpingScale = 10f,
+                MinimumAcceptableNoise = 0f,
+                TerrainNormalBlend = 0.7f,
+                MinScaleMultiplier = 1f,
+                MaxScaleMultiplier = 1f,
+                HasTerrainColorMap = true,
+                Seed = 7070
+            };
+
+            // Mapa 512×512 (1 MiB cada textura -> cópias integrais anteriores alocariam >= 3 MiB!)
+            var res = GrassCoverageMapGenerator.GenerateFullMaps(processor, layers, species, settings, resolution: 512, generateMeanColorMap: true);
+            cov = res.CoverageMap;
+            mean = res.MeanColorMap;
+            Assert.AreEqual(512, cov.width);
+
+            Bounds smallPatch = new Bounds(new Vector3(16f, 0f, 16f), new Vector3(8f, 10f, 8f));
+            Color32 farBefore = cov.GetPixel(480, 480);
+
+            // Warm-up do buffer regional reutilizável
+            Assert.IsTrue(GrassCoverageMapGenerator.UpdateCoverageRegion(cov, mean, smallPatch, processor, layers, species, settings));
+
+            // Medição real de heap durante atualização regional repetida (nunca deve alocar cópia integral de 1+ MiB!)
+            long beforeAlloc = System.GC.GetAllocatedBytesForCurrentThread();
+            Assert.IsTrue(GrassCoverageMapGenerator.UpdateCoverageRegion(cov, mean, smallPatch, processor, layers, species, settings));
+            long allocatedBytes = System.GC.GetAllocatedBytesForCurrentThread() - beforeAlloc;
+
+            Assert.Less(allocatedBytes, 64L * 1024L, $"Atualização regional não deve alocar cópias integrais da textura (alocou {allocatedBytes:N0} B).");
+            Assert.AreEqual(farBefore, (Color32)cov.GetPixel(480, 480), "Pixel distante deve permanecer bit-a-bit idêntico após atualização regional.");
+        }
+        finally
+        {
+            if (cov != null) Object.DestroyImmediate(cov);
+            if (mean != null) Object.DestroyImmediate(mean);
+            CleanupTestTerrain(terrainGo, terrainData, grassLayer, roadLayer);
+        }
+    }
+
+    [Test]
+    public void ContinuousStage6_UnifiedDistanceMetric_ConsistentAcrossCullingStreamingLodAndElevatedCamera()
+    {
+        // Chunk no solo em (0, 0, 0) [tamanho 10×2×10], câmera elevada a 150 m de altura diretamente acima (X=0, Y=150, Z=0)
+        Bounds chunkBounds = new Bounds(new Vector3(0f, 1f, 0f), new Vector3(10f, 2f, 10f));
+        Vector3 elevatedCamPos = new Vector3(0f, 150f, 0f);
+
+        float dist3D = Mathf.Sqrt(GrassDistanceMetricUtility.ComputeBoundsSqrDistance(in chunkBounds, elevatedCamPos, GrassDistanceMetric.Distance3D));
+        float distXZ = Mathf.Sqrt(GrassDistanceMetricUtility.ComputeBoundsSqrDistance(in chunkBounds, elevatedCamPos, GrassDistanceMetric.HorizontalXZ));
+
+        Assert.AreEqual(148f, dist3D, 0.01f, "Métrica 3D deve refletir a altura real da câmera elevada (150 - 2 = 148 m).");
+        Assert.AreEqual(0f, distXZ, 0.01f, "Métrica Horizontal XZ deve medir 0 m quando a câmera está diretamente acima do chunk.");
+
+        // Confirma consistência no GrassCullingSystem com maxRenderDistance = 95 m
+        GameObject camGo = new GameObject("ElevatedMetricCam");
+        GameObject chunkGo = new GameObject("ElevatedTestChunk");
+        try
+        {
+            Camera cam = camGo.AddComponent<Camera>();
+            cam.transform.position = elevatedCamPos;
+            MeshRenderer mr = chunkGo.AddComponent<MeshRenderer>();
+            List<GrassChunk> chunks = new List<GrassChunk>
+            {
+                new GrassChunk(chunkGo, mr, chunkBounds, chunkBounds.center, hasRootUV1: true)
+            };
+
+            GrassCullingSystem culling = new GrassCullingSystem();
+
+            // Em Distance3D (148 m > 95 m) -> descartado!
+            culling.UpdateCulling(chunks, cam, useDistanceCulling: true, maxRenderDistance: 95f, useFrustumCulling: false, frustumPadding: 0f, distanceMetric: GrassDistanceMetric.Distance3D);
+            Assert.IsFalse(chunks[0].IsVisible, "Em métrica 3D, câmera a 150 m de altura deve descartar chunk além de 95 m.");
+
+            // Em HorizontalXZ (0 m <= 95 m) -> mantido visível!
+            culling.UpdateCulling(chunks, cam, useDistanceCulling: true, maxRenderDistance: 95f, useFrustumCulling: false, frustumPadding: 0f, distanceMetric: GrassDistanceMetric.HorizontalXZ);
+            Assert.IsTrue(chunks[0].IsVisible, "Em métrica HorizontalXZ, câmera diretamente acima deve manter o chunk visível.");
+
+            // Confirma consistência no GrassIndirectRenderer (mesma câmera elevada a 150 m)
+            if (GrassIndirectRenderer.IsPlatformSupported())
+            {
+                BladeType blade = new BladeType("MetricBlade", new Vector2(0.06f, 0.8f), 1f, new List<BladeSegment> { new BladeSegment(0.02f, 0.5f) });
+                GrassIndirectRenderer renderer = new GrassIndirectRenderer();
+                try
+                {
+                    Assert.IsTrue(renderer.Initialize(blade, null, 16L * 1024L * 1024L, 4096, GrassInstanceFormat.Compact16Bytes));
+                    Assert.IsTrue(renderer.TryAllocateAndUploadChunk(CreateDummySamples(20), chunkBounds, Vector3.zero, 0.7f, false, out var h));
+
+                    GrassCullingStats stats3D = default;
+                    renderer.RenderVisibleChunks(cam, true, 95f, false, 0f, new Bounds(Vector3.zero, Vector3.one * 300f), ref stats3D, distanceMetric: GrassDistanceMetric.Distance3D);
+                    Assert.AreEqual(0, renderer.LastVisibleChunkCount, "GrassIndirectRenderer em 3D deve descartar chunk a 148 m (> 95 m).");
+
+                    GrassCullingStats statsXZ = default;
+                    renderer.RenderVisibleChunks(cam, true, 95f, false, 0f, new Bounds(Vector3.zero, Vector3.one * 300f), ref statsXZ, distanceMetric: GrassDistanceMetric.HorizontalXZ);
+                    Assert.AreEqual(1, renderer.LastVisibleChunkCount, "GrassIndirectRenderer em HorizontalXZ deve desenhar chunk diretamente abaixo.");
+
+                    renderer.ReleaseChunk(ref h);
+                }
+                finally { renderer.Dispose(); }
+            }
+        }
+        finally
+        {
+            Object.DestroyImmediate(camGo);
+            Object.DestroyImmediate(chunkGo);
+        }
+    }
+
+    [Test]
+    public void ContinuousStage6_TwoTerrains_MaintainIsolatedPalettesCoverageAndMaterialSettings()
+    {
+        CreateTestTerrain(Vector3.zero, new Vector3(32f, 10f, 32f), out GameObject goA, out Terrain tA, out TerrainData tdA, out TerrainLayer lA0, out TerrainLayer lA1);
+        CreateTestTerrain(new Vector3(100f, 0f, 0f), new Vector3(32f, 10f, 32f), out GameObject goB, out Terrain tB, out TerrainData tdB, out TerrainLayer lB0, out TerrainLayer lB1);
+        Shader grassShader = UnityEditor.AssetDatabase.LoadAssetAtPath<Shader>("Assets/Shaders/GrassShaderGraph.shadergraph");
+        Material sharedMat = grassShader != null ? new Material(grassShader) : new Material(Shader.Find("Universal Render Pipeline/Lit"));
+
+        try
+        {
+            GrassGenerationController ctrlA = goA.AddComponent<GrassGenerationController>();
+            GrassGenerationController ctrlB = goB.AddComponent<GrassGenerationController>();
+
+            ctrlA.BladeTypesList.Clear();
+            ctrlA.BladeTypesList.Add(new BladeType("PradoVerde", new Vector2(0.06f, 0.8f), 1f, new List<BladeSegment> { new BladeSegment(0.02f, 0.5f) }, GrassAppearancePreset.GreenMeadow));
+            ctrlB.BladeTypesList.Clear();
+            ctrlB.BladeTypesList.Add(new BladeType("CampoSeco", new Vector2(0.06f, 0.8f), 1f, new List<BladeSegment> { new BladeSegment(0.02f, 0.5f) }, GrassAppearancePreset.DryVegetation));
+
+            UnityEditor.SerializedObject soA = new UnityEditor.SerializedObject(ctrlA);
+            soA.FindProperty("_grassMaterial").objectReferenceValue = sharedMat;
+            soA.FindProperty("_continuousFieldEnabled").boolValue = true;
+            soA.FindProperty("_groundCoverageStrength").floatValue = 0.85f;
+            soA.ApplyModifiedPropertiesWithoutUndo();
+
+            UnityEditor.SerializedObject soB = new UnityEditor.SerializedObject(ctrlB);
+            soB.FindProperty("_grassMaterial").objectReferenceValue = sharedMat;
+            soB.FindProperty("_continuousFieldEnabled").boolValue = false;
+            soB.FindProperty("_groundCoverageStrength").floatValue = 0.45f;
+            soB.ApplyModifiedPropertiesWithoutUndo();
+
+            ctrlA.EnableContinuousTerrainMaterial();
+            ctrlB.EnableContinuousTerrainMaterial();
+
+            // Sincroniza A e depois B — B NÃO pode contaminar o MaterialPropertyBlock nem o material de Terrain de A!
+            ctrlA.SyncShaderProperties();
+            ctrlB.SyncShaderProperties();
+
+            Assert.IsNotNull(ctrlA.ActiveTerrainPropertyBlock);
+            Assert.IsNotNull(ctrlB.ActiveTerrainPropertyBlock);
+            Assert.AreNotSame(ctrlA.PaletteLutTexture, ctrlB.PaletteLutTexture);
+            Assert.AreNotSame(ctrlA.ContinuousTerrainMaterial, ctrlB.ContinuousTerrainMaterial);
+
+            Assert.AreEqual(1f, ctrlA.ActiveTerrainPropertyBlock.GetFloat("_ContinuousFieldEnabled"), 1e-4f);
+            Assert.AreEqual(0f, ctrlB.ActiveTerrainPropertyBlock.GetFloat("_ContinuousFieldEnabled"), 1e-4f);
+            Assert.AreEqual(0.85f, ctrlA.ActiveTerrainPropertyBlock.GetFloat("_GroundCoverageStrength"), 1e-4f);
+            Assert.AreEqual(0.45f, ctrlB.ActiveTerrainPropertyBlock.GetFloat("_GroundCoverageStrength"), 1e-4f);
+
+            Assert.AreEqual(0.85f, ctrlA.ContinuousTerrainMaterial.GetFloat("_GroundCoverageStrength"), 1e-4f);
+            Assert.AreEqual(0.45f, ctrlB.ContinuousTerrainMaterial.GetFloat("_GroundCoverageStrength"), 1e-4f);
+        }
+        finally
+        {
+            if (sharedMat != null) Object.DestroyImmediate(sharedMat);
+            CleanupTestTerrain(goA, tdA, lA0, lA1);
+            CleanupTestTerrain(goB, tdB, lB0, lB1);
+        }
+    }
+
+    [Test]
+    public void ContinuousStage6_FieldAlbedoConvergence_GrassAndTerrainMatchAtHorizonAndRespectExclusionMask()
+    {
+        // Espelha exatamente EvaluateContinuousFieldReferenceAlbedo do GrassColorCommon.hlsl
+        void EvalContinuous(
+            Color origGround, Color meanVeg, float covR, float allowA,
+            float covStr, float palInf, float nearGroundW,
+            float dist, float startD, float endD,
+            out Color field, out Color ground, out Color blade, Color nearBlade)
+        {
+            float t = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01((dist - startD) / Mathf.Max(0.001f, endD - startD)));
+            float cov = Mathf.Clamp01(covR * allowA * Mathf.Clamp01(covStr));
+            field = Color.Lerp(origGround, meanVeg, cov * Mathf.Clamp01(palInf));
+            ground = Color.Lerp(origGround, field, Mathf.Lerp(Mathf.Clamp01(nearGroundW), 1f, t));
+            blade = Color.Lerp(nearBlade, field, t);
+        }
+
+        Color origSoil = new Color(0.32f, 0.24f, 0.16f, 1f);
+        Color meanGreen = new Color(0.20f, 0.48f, 0.14f, 1f);
+        Color brightTip = new Color(0.46f, 0.68f, 0.24f, 1f);
+
+        // 1. No horizonte (dist = 195 m == colorBlendEnd): folha e terreno convergem ao MESMO albedo exato
+        EvalContinuous(origSoil, meanGreen, 0.85f, 1f, 0.85f, 0.85f, 0.35f, 195f, 25f, 195f,
+            out Color fieldFar, out Color groundFar, out Color bladeFar, brightTip);
+        Assert.AreEqual(fieldFar.r, groundFar.r, 1e-5f);
+        Assert.AreEqual(fieldFar.g, groundFar.g, 1e-5f);
+        Assert.AreEqual(fieldFar.b, groundFar.b, 1e-5f);
+        Assert.AreEqual(groundFar.r, bladeFar.r, 1e-5f, "No horizonte, folha e terreno devem atingir exatamente o mesmo albedo linear.");
+        Assert.AreEqual(groundFar.g, bladeFar.g, 1e-5f);
+        Assert.AreEqual(groundFar.b, bladeFar.b, 1e-5f);
+
+        // 2. Em estrada excluída (allowA == 0): terreno mantém 100% do albedo original em qualquer distância
+        EvalContinuous(origSoil, meanGreen, 0.85f, 0f, 0.85f, 0.85f, 0.35f, 195f, 25f, 195f,
+            out _, out Color roadGround, out _, brightTip);
+        Assert.AreEqual(origSoil.r, roadGround.r, 1e-5f, "Estrada excluída não pode receber tingimento da vegetação.");
+        Assert.AreEqual(origSoil.g, roadGround.g, 1e-5f);
+        Assert.AreEqual(origSoil.b, roadGround.b, 1e-5f);
+    }
+
+    [Test]
+    public void ContinuousStage6_MovingCameraLodTransitions_PreserveContinuityAcrossAll7Bands()
+    {
+        if (!GrassIndirectRenderer.IsPlatformSupported())
+        {
+            Assert.Ignore("Plataforma sem suporte a RenderMeshIndirect.");
+            return;
+        }
+
+        List<BladeSegment> twoSegs = new List<BladeSegment>
+        {
+            new BladeSegment(0.04f, 0.35f),
+            new BladeSegment(0.02f, 0.35f)
+        };
+        BladeType sp = new BladeType("MoveCamBlade", new Vector2(0.06f, 0.8f), 1f, twoSegs);
+        sp.ClumpSettings.BladesPerClump = 5;
+        sp.ClumpSettings.RootFill.Enabled = true;
+        sp.ClumpSettings.RootFill.MaxFillBlades = 7;
+
+        GrassLodSettings lod = new GrassLodSettings();
+        lod.ApplyPreset(GrassLodPreset.ContinuousField7Bands, targetFadeEnd: 200f);
+
+        GrassIndirectRenderer renderer = new GrassIndirectRenderer();
+        GameObject camGo = new GameObject("MovingLodCam");
+
+        try
+        {
+            Assert.IsTrue(renderer.Initialize(
+                new[] { sp },
+                null,
+                maxPoolBudgetBytes: 16L * 1024L * 1024L,
+                blockCapacityInstances: 4096,
+                requestedFormat: GrassInstanceFormat.Compact16Bytes,
+                distributionMode: GrassDistributionMode.Clumps,
+                lodSettings: lod));
+
+            List<GrassBladeSample> batch = CreateDummySamples(100);
+            Bounds chunkBounds = new Bounds(Vector3.zero, new Vector3(4f, 2f, 4f));
+            Assert.IsTrue(renderer.TryAllocateAndUploadChunk(batch, chunkBounds, Vector3.zero, 0.7f, false, out var handle));
+
+            Camera cam = camGo.AddComponent<Camera>();
+            long prevTris = long.MaxValue;
+            long nearTris = 0;
+            long farTris = 0;
+
+            // Câmera se afasta continuamente de 5 m até 195 m atravessando todas as 7 faixas sem buracos
+            float[] distances = { 5f, 18f, 38f, 65f, 100f, 140f, 185f };
+            for (int i = 0; i < distances.Length; i++)
+            {
+                cam.transform.position = new Vector3(0f, 1f, -distances[i]);
+                GrassCullingStats stats = default;
+                renderer.RenderVisibleChunks(cam, true, 205f, false, 0f, new Bounds(Vector3.zero, Vector3.one * 500f), ref stats, lod, useDynamicDensityPrefixLod: true);
+
+                Assert.AreEqual(1, renderer.LastVisibleChunkCount, $"Chunk deve permanecer visível sem buracos a {distances[i]} m.");
+                Assert.Greater(renderer.LastDrawnInstanceCount, 0);
+                Assert.LessOrEqual(renderer.LastEstimatedDrawnTriangles, prevTris, $"Triângulos desenhados devem reduzir monotonicamente ao afastar ({distances[i]} m).");
+                prevTris = renderer.LastEstimatedDrawnTriangles;
+                if (i == 0) nearTris = prevTris;
+                if (i == distances.Length - 1) farTris = prevTris;
+            }
+
+            Assert.Less(farTris, nearTris / 20, "A 185 m, triângulos desenhados devem cair > 95% em relação a 5 m.");
+
+            // Retorno de 185 m -> 5 m deve recuperar integralmente a contagem original sem perda
+            cam.transform.position = new Vector3(0f, 1f, -5f);
+            GrassCullingStats returnStats = default;
+            renderer.RenderVisibleChunks(cam, true, 205f, false, 0f, new Bounds(Vector3.zero, Vector3.one * 500f), ref returnStats, lod, useDynamicDensityPrefixLod: true);
+            Assert.AreEqual(nearTris, renderer.LastEstimatedDrawnTriangles, "Ao retornar a 5 m, o chunk deve restaurar integralmente a geometria da faixa 0.");
+
+            renderer.ReleaseChunk(ref handle);
+        }
+        finally
+        {
+            renderer.Dispose();
+            Object.DestroyImmediate(camGo);
+        }
+    }
+
+    [Test]
+    public void LushStage1_ProgressiveSampling_NestedSubsetsAccurateDensityEarlyStopAndSpeciesWeights()
+    {
+        // Terreno homogêneo de 100×100 m totalmente apto (camada 0 = 100%)
+        GameObject terrainGo = new GameObject("LushTestTerrain100");
+        TerrainData td = new TerrainData
+        {
+            heightmapResolution = 129,
+            alphamapResolution = 64,
+            size = new Vector3(100f, 10f, 100f)
+        };
+        TerrainLayer grassLayer = new TerrainLayer { tileSize = new Vector2(4f, 4f) };
+        td.terrainLayers = new[] { grassLayer };
+        float[,,] alphas = new float[64, 64, 1];
+        for (int z = 0; z < 64; z++)
+            for (int x = 0; x < 64; x++)
+                alphas[z, x, 0] = 1f;
+        td.SetAlphamaps(0, 0, alphas);
+        Terrain terrain = terrainGo.AddComponent<Terrain>();
+        terrain.terrainData = td;
+
+        try
+        {
+            TerrainDataProcessor proc = new TerrainDataProcessor();
+            Assert.IsTrue(proc.TryInitialize(terrain));
+
+            List<BladeSegment> segs = new List<BladeSegment> { new BladeSegment(0.03f, 0.5f), new BladeSegment(0.01f, 0.3f) };
+            BladeType spA = new BladeType("SpA", new Vector2(0.06f, 0.8f), 1f, segs, GrassAppearancePreset.GreenMeadow);
+            spA.Appearance.SpeciesWeight = 3f;
+            spA.ClumpSettings.BladesPerClump = 5;
+            BladeType spB = new BladeType("SpB", new Vector2(0.06f, 0.9f), 1f, segs, GrassAppearancePreset.DryVegetation);
+            spB.Appearance.SpeciesWeight = 1f;
+            spB.ClumpSettings.BladesPerClump = 5;
+
+            GrassDistributionSettings settings = new GrassDistributionSettings
+            {
+                ChunkSize = 32,
+                GrassDensity = 1,
+                TargetBladesPerSquareMeter = 40f, // 40 / 5 = 8 tufos/m² -> 80.000 tufos a 100% em 100×100 m
+                DistributionMode = GrassDistributionMode.Clumps,
+                DistributionVersion = GrassDistributionVersion.ProgressiveV2,
+                LeafDispersion = 0.2f,
+                MinTextureWeight = 0.5f,
+                PerlinNoiseScale = 0.1f,
+                ClumpingScale = 10f,
+                MinimumAcceptableNoise = 0f,
+                TerrainNormalBlend = 0.7f,
+                MinScaleMultiplier = 0.8f,
+                MaxScaleMultiplier = 1.2f,
+                HasTerrainColorMap = true,
+                Seed = 2026
+            };
+
+            GrassDistributionSampler sampler = new GrassDistributionSampler(
+                proc, new List<GrassLayerConfig> { new GrassLayerConfig(0, true) }, new List<BladeType> { spA, spB }, settings);
+
+            // 1. Subconjuntos aninhados em janela 20×20 m: 5% ⊆ 100% ⊆ 160% ⊆ 300%
+            List<GrassBladeSample> s05 = new List<GrassBladeSample>();
+            List<GrassBladeSample> s100 = new List<GrassBladeSample>();
+            List<GrassBladeSample> s160 = new List<GrassBladeSample>();
+            List<GrassBladeSample> s300 = new List<GrassBladeSample>();
+
+            sampler.SampleCellRangeProgressive(10, 30, 10, 30, 0f, 0.05f, s05, out _, out long cand05);
+            sampler.SampleCellRangeProgressive(10, 30, 10, 30, 0f, 1.00f, s100, out _, out long cand100);
+            sampler.SampleCellRangeProgressive(10, 30, 10, 30, 0f, 1.60f, s160, out _, out long cand160);
+            sampler.SampleCellRangeProgressive(10, 30, 10, 30, 0f, 3.00f, s300, out _, out long cand300);
+
+            Assert.Greater(s05.Count, 0);
+            Assert.Less(s05.Count, s100.Count);
+            Assert.Less(s100.Count, s160.Count);
+            Assert.Less(s160.Count, s300.Count);
+
+            // Confirma parada antecipada: LOD distante (5%) avalia ~20× menos candidatos do que 100%
+            Assert.Less(cand05, cand100 / 10L, "LOD distante a 5% não deve amostrar a população completa de 100%.");
+            Assert.Greater(cand300, cand160);
+
+            // Verifica aninhamento exato (posições, espécies, cores e escalas idênticas)
+            HashSet<(int, int, int, float, float)> set100 = new HashSet<(int, int, int, float, float)>();
+            for (int i = 0; i < s100.Count; i++)
+                set100.Add((s100[i].SourceCellX, s100[i].SourceCellZ, s100[i].BladeTypeIndex, s100[i].RootWorldPosition.x, s100[i].Scale));
+            for (int i = 0; i < s05.Count; i++)
+                Assert.IsTrue(set100.Contains((s05[i].SourceCellX, s05[i].SourceCellZ, s05[i].BladeTypeIndex, s05[i].RootWorldPosition.x, s05[i].Scale)),
+                    "Todos os candidatos de 5% devem existir exatamente iguais em 100%.");
+
+            HashSet<(int, int, int, float, float)> set300 = new HashSet<(int, int, int, float, float)>();
+            for (int i = 0; i < s300.Count; i++)
+                set300.Add((s300[i].SourceCellX, s300[i].SourceCellZ, s300[i].BladeTypeIndex, s300[i].RootWorldPosition.x, s300[i].Scale));
+            for (int i = 0; i < s160.Count; i++)
+                Assert.IsTrue(set300.Contains((s160[i].SourceCellX, s160[i].SourceCellZ, s160[i].BladeTypeIndex, s160[i].RootWorldPosition.x, s160[i].Scale)),
+                    "Todos os candidatos de 160% devem existir exatamente iguais em 300%.");
+
+            // 2. Erro médio de contagem < 5% em área homogênea de 100×100 m + proporção de espécies (3:1 = 75% / 25%)
+            List<GrassBladeSample> full100 = new List<GrassBladeSample>(85000);
+            sampler.SampleCellRangeProgressive(0, 100, 0, 100, 0f, 1.00f, full100, out _, out _);
+            float expected100 = 80000f;
+            float relError100 = Mathf.Abs(full100.Count - expected100) / expected100;
+            Assert.Less(relError100, 0.05f, $"Erro médio em 100×100 m deve ficar abaixo de 5% (obtido {relError100 * 100f:F2}%, count={full100.Count}).");
+
+            int countSpA = 0, countSpB = 0;
+            for (int i = 0; i < full100.Count; i++)
+            {
+                if (full100[i].BladeTypeIndex == 0) countSpA++;
+                else if (full100[i].BladeTypeIndex == 1) countSpB++;
+            }
+            float ratioA = (float)countSpA / full100.Count;
+            Assert.AreEqual(0.75f, ratioA, 0.02f, "Proporção da espécie A (peso 3:1) deve convergir para 75%.");
+            Assert.AreEqual(full100.Count, countSpA + countSpB);
+
+            // 3. Identidade das folhas principais desacoplada da contagem total do tufo (3 vs 5 vs 8)
+            GrassClumpSettings cs3 = new GrassClumpSettings { BladesPerClump = 3 };
+            GrassClumpSettings cs8 = new GrassClumpSettings { BladesPerClump = 8 };
+            ClumpBladeLayout[] lay3 = GrassDistributionSampler.ComputeClumpBladeLayouts(cs3, variantSeed: 42);
+            ClumpBladeLayout[] lay8 = GrassDistributionSampler.ComputeClumpBladeLayouts(cs8, variantSeed: 42);
+            for (int i = 0; i < 3; i++)
+            {
+                Assert.AreEqual(lay3[i].LocalRootOffset, lay8[i].LocalRootOffset, "Folha principal deve preservar posição independentemente do total de folhas do tufo.");
+                Assert.AreEqual(lay3[i].LocalScale, lay8[i].LocalScale, 1e-5f);
+            }
+        }
+        finally
+        {
+            Object.DestroyImmediate(terrainGo);
+            Object.DestroyImmediate(td);
+            Object.DestroyImmediate(grassLayer);
+        }
+    }
+
+    [Test]
+    public void LushStage2_EmptyPreloadIsRetriedAtHigherDensity()
+    {
+        if (!GrassIndirectRenderer.IsPlatformSupported()) Assert.Ignore("Indirect rendering unavailable");
+        CreateTestTerrain(Vector3.zero, new Vector3(1, 10, 1), out var go, out var terrain,
+            out var data, out var grass, out var road);
+        var renderer = new GrassIndirectRenderer();
+        var stream = new GrassStreamingManager();
+        try
+        {
+            var processor = new TerrainDataProcessor();
+            Assert.IsTrue(processor.TryInitialize(terrain));
+            var species = new BladeType("Sparse", new Vector2(0.05f, 1), 1,
+                new List<BladeSegment> { new BladeSegment(0.02f, 0.5f) });
+            species.ClumpSettings.BladesPerClump = 5;
+            var settings = new GrassDistributionSettings {
+                ChunkSize = 32, TargetBladesPerSquareMeter = 5, GrassDensity = 1,
+                DistributionMode = GrassDistributionMode.Clumps, DistributionVersion = GrassDistributionVersion.ProgressiveV2,
+                MinTextureWeight = 0.5f, MinimumAcceptableNoise = 0, PerlinNoiseScale = 0.1f,
+                ClumpingScale = 10, MinScaleMultiplier = 1, MaxScaleMultiplier = 1, HasTerrainColorMap = true
+            };
+            var batch = new List<GrassBladeSample>();
+            GrassDistributionSampler sampler = null;
+            for (int seed = 1; seed <= 32; seed++)
+            {
+                settings.Seed = seed;
+                sampler = new GrassDistributionSampler(processor, new List<GrassLayerConfig> { new GrassLayerConfig(0, true) },
+                    new List<BladeType> { species }, settings);
+                if (sampler.SampleChunkProgressive(0, 0, 32, 0, 0.05f, batch, out _, out _) == 0) break;
+            }
+            Assert.AreEqual(0, batch.Count);
+            Assert.AreEqual(1, sampler.SampleChunkProgressive(0, 0, 32, 0, 1, batch, out _, out _));
+            var lod = new GrassLodSettings();
+            lod.ApplyPreset(GrassLodPreset.LushField9Bands, 200, 3);
+            Assert.IsTrue(renderer.Initialize(new[] { species }, null, 16777216, 4096,
+                GrassInstanceFormat.Compact16Bytes, distributionMode: GrassDistributionMode.Clumps, lodSettings: lod));
+            stream.Initialize(sampler, renderer, 32, 1, 0.5f);
+            for (int i = 0; i < 4; i++)
+                stream.UpdateStreaming(new Vector3(110,0,0), 100,120,140,16,65536,0.7f,false,lod);
+            Assert.AreEqual(0, renderer.ResidentInstanceCount);
+            for (int i = 0; i < 12; i++)
+                stream.UpdateStreaming(Vector3.zero, 100,120,140,16,65536,0.7f,false,lod);
+            Assert.AreEqual(3, renderer.ResidentInstanceCount);
+        }
+        finally
+        {
+            stream.Reset();
+            renderer.Dispose();
+            CleanupTestTerrain(go, data, grass, road);
+        }
+    }
+
+    [Test]
+    public void LushStage2_NearSubcells_NoDuplicatesNoGapsCornerOfFourChunksAndPoolStabilizes()
+    {
+        if (!GrassIndirectRenderer.IsPlatformSupported())
+        {
+            Assert.Ignore("Plataforma sem suporte a RenderMeshIndirect.");
+            return;
+        }
+
+        CreateTestTerrain(Vector3.zero, new Vector3(128f, 10f, 128f), out GameObject terrainGo, out Terrain terrain, out TerrainData td, out TerrainLayer l0, out TerrainLayer l1);
+        // Pinta o terreno inteiro com camada 0 para testar esquina de 4 chunks (64, 0, 64)
+        float[,,] allGrass = new float[32, 32, 2];
+        for (int z = 0; z < 32; z++)
+            for (int x = 0; x < 32; x++)
+                allGrass[z, x, 0] = 1f;
+        td.SetAlphamaps(0, 0, allGrass);
+
+        GrassIndirectRenderer renderer = new GrassIndirectRenderer();
+        try
+        {
+            TerrainDataProcessor proc = new TerrainDataProcessor();
+            Assert.IsTrue(proc.TryInitialize(terrain));
+
+            BladeType sp = new BladeType("LushSubcellSp", new Vector2(0.06f, 0.8f), 1f, new List<BladeSegment> { new BladeSegment(0.03f, 0.5f), new BladeSegment(0.01f, 0.3f) });
+            sp.ClumpSettings.BladesPerClump = 5;
+
+            GrassDistributionSettings settings = new GrassDistributionSettings
+            {
+                ChunkSize = 32,
+                GrassDensity = 1,
+                TargetBladesPerSquareMeter = 20f, // 4 tufos/m² base -> 12 tufos/m² a 300%
+                DistributionMode = GrassDistributionMode.Clumps,
+                DistributionVersion = GrassDistributionVersion.ProgressiveV2,
+                LeafDispersion = 0.25f,
+                MinTextureWeight = 0.5f,
+                PerlinNoiseScale = 0.1f,
+                ClumpingScale = 10f,
+                MinimumAcceptableNoise = 0f,
+                TerrainNormalBlend = 0.7f,
+                MinScaleMultiplier = 0.9f,
+                MaxScaleMultiplier = 1.1f,
+                HasTerrainColorMap = true,
+                Seed = 9001
+            };
+
+            GrassDistributionSampler sampler = new GrassDistributionSampler(
+                proc, new List<GrassLayerConfig> { new GrassLayerConfig(0, true) }, new List<BladeType> { sp }, settings);
+
+            // 1. Prova matemática de 0 duplicação e 0 lacunas entre camadas [0, 1.0] ∪ (1.0, 1.6] ∪ (1.6, 3.0] == [0, 3.0]
+            List<GrassBladeSample> lBase = new List<GrassBladeSample>();
+            List<GrassBladeSample> l8m = new List<GrassBladeSample>();
+            List<GrassBladeSample> l4m = new List<GrassBladeSample>();
+            List<GrassBladeSample> lDirect300 = new List<GrassBladeSample>();
+
+            sampler.SampleCellRangeProgressive(60, 68, 60, 68, 0f, 1.0f, lBase, out _, out _);
+            sampler.SampleCellRangeProgressive(60, 68, 60, 68, 1.0f, 1.6f, l8m, out _, out _);
+            sampler.SampleCellRangeProgressive(60, 68, 60, 68, 1.6f, 3.0f, l4m, out _, out _);
+            sampler.SampleCellRangeProgressive(60, 68, 60, 68, 0f, 3.0f, lDirect300, out _, out _);
+
+            Assert.AreEqual(lDirect300.Count, lBase.Count + l8m.Count + l4m.Count,
+                "Soma das camadas disjuntas (base + 8m + 4m) deve igualar exatamente 300% direto sem lacunas nem duplicações.");
+
+            HashSet<Vector3> unionRoots = new HashSet<Vector3>();
+            foreach (var s in lBase) Assert.IsTrue(unionRoots.Add(s.RootWorldPosition), "Raiz duplicada na camada base.");
+            foreach (var s in l8m) Assert.IsTrue(unionRoots.Add(s.RootWorldPosition), "Raiz duplicada entre base e 8m.");
+            foreach (var s in l4m) Assert.IsTrue(unionRoots.Add(s.RootWorldPosition), "Raiz duplicada entre 8m e 4m.");
+            Assert.AreEqual(lDirect300.Count, unionRoots.Count);
+
+            // 2. Atravessar esquina de 4 chunks (64, 0, 64) NÃO infla os 4 chunks de 32×32 m para 300%
+            GrassLodSettings lod9 = new GrassLodSettings();
+            lod9.ApplyPreset(GrassLodPreset.LushField9Bands, targetFadeEnd: 200f, nearMultiplier: 3.0f);
+
+            Assert.IsTrue(renderer.Initialize(
+                new[] { sp }, null, 64L * 1024L * 1024L, 16384,
+                GrassInstanceFormat.Compact16Bytes, distributionMode: GrassDistributionMode.Clumps, lodSettings: lod9));
+
+            GrassStreamingManager streaming = new GrassStreamingManager();
+            streaming.Initialize(sampler, renderer, chunkSize: 32, maxBladeHeight: 1f, deformationMargin: 0.5f);
+
+            Vector3 cornerPos = new Vector3(64f, 0f, 64f);
+            for (int step = 0; step < 30; step++)
+            {
+                streaming.UpdateStreaming(cornerPos, 100f, 120f, 140f, 16f, 8L * 1024L * 1024L, 0.7f, false, lod9,
+                    GrassDistanceMetric.Distance3D, enableNearSubcells: true, nearSubcell4mRadius: 15f, nearSubcell8mRadius: 40f);
+            }
+
+            Assert.Greater(streaming.ActiveNearSubcell4mCount, 0, "Subcélulas esparsas de 4 m devem ativar na esquina próxima.");
+            Assert.Greater(streaming.ActiveNearSubcell8mCount, 0, "Subcélulas esparsas de 8 m devem ativar na região intermediária.");
+
+            // Todos os 16 chunks do terreno 128×128 a 100% somam ~65.536 tufos base.
+            // Se os 4 chunks de 32×32 na esquina fossem inflados para 300% inteiros, acrescentariam +32.768 tufos (+200% em 4*1024 m² = ~98.304 total).
+            // Com subcélulas esparsas (4 m / 8 m), o acréscimo real fica restrito à área próxima (< 25% do custo de inflar os 4 chunks).
+            int baseAll16ChunksApprox = 128 * 128 * 4; // 65.536
+            int extraIf4ChunksInflated = 4 * 32 * 32 * 8; // +32.768
+            int extraWithSparseSubcells = Mathf.Max(0, renderer.ResidentInstanceCount - baseAll16ChunksApprox);
+            Assert.Less(extraWithSparseSubcells, extraIf4ChunksInflated / 4,
+                $"Subcélulas esparsas na esquina devem acrescentar muito menos tufos que inflar os 4 chunks inteiros para 300% (extra={extraWithSparseSubcells:N0} vs inflado={extraIf4ChunksInflated:N0}).");
+
+            // 3. Três voltas pelo mesmo percurso -> capacidade alocada do pool deve estabilizar
+            Vector3[] lapWaypoints =
+            {
+                new Vector3(48f, 0f, 48f),
+                new Vector3(80f, 0f, 48f),
+                new Vector3(80f, 0f, 80f),
+                new Vector3(48f, 0f, 80f)
+            };
+
+            long capAfterLap1 = 0L;
+            long capAfterLap3 = 0L;
+            for (int lap = 0; lap < 3; lap++)
+            {
+                for (int w = 0; w < lapWaypoints.Length; w++)
+                {
+                    for (int f = 0; f < 6; f++)
+                    {
+                        streaming.UpdateStreaming(lapWaypoints[w], 80f, 96f, 112f, 16f, 8L * 1024L * 1024L, 0.7f, false, lod9,
+                            GrassDistanceMetric.Distance3D, enableNearSubcells: true, nearSubcell4mRadius: 12f, nearSubcell8mRadius: 28f);
+                    }
+                }
+                if (lap == 0) capAfterLap1 = renderer.TotalAllocatedInstanceBufferBytes;
+                if (lap == 2) capAfterLap3 = renderer.TotalAllocatedInstanceBufferBytes;
+            }
+
+            Assert.LessOrEqual(capAfterLap3, capAfterLap1 + 16384L * GrassCompactInstanceData.StrideBytes,
+                $"Capacidade do pool deve estabilizar após 3 voltas (volta 1={capAfterLap1:N0} B, volta 3={capAfterLap3:N0} B).");
+        }
+        finally
+        {
+            renderer.Dispose();
+            CleanupTestTerrain(terrainGo, td, l0, l1);
+        }
+    }
+
+    [Test]
+    public void LushStage3_WidthCurveBezierAndNineBands_PreserveRootAndSimpleOneTriSilhouette()
+    {
+        GrassLodSettings lod9 = new GrassLodSettings();
+        lod9.ApplyPreset(GrassLodPreset.LushField9Bands, targetFadeEnd: 250f, nearMultiplier: 3.0f);
+        Assert.AreEqual(9, lod9.ActiveBandCount);
+        Assert.AreEqual(3.00f, lod9.GetBand(0).ResidentDensityMultiplier, 0.01f);
+        Assert.AreEqual(0.05f, lod9.GetBand(8).ResidentDensityMultiplier, 0.01f);
+        Assert.AreEqual(1.00f, lod9.GetBand(0).WidthMultiplier, 0.01f);
+        Assert.AreEqual(2.50f, lod9.GetBand(8).WidthMultiplier, 0.01f);
+
+        // Curva de largura interpola suavemente e respeita limite de 2,5x
+        Assert.AreEqual(1.00f, lod9.EvaluateWidthMultiplier(0f, 2.5f), 0.01f);
+        Assert.Greater(lod9.EvaluateWidthMultiplier(100f, 2.5f), 1.3f);
+        Assert.LessOrEqual(lod9.EvaluateWidthMultiplier(300f, 2.5f), 2.50f);
+        Assert.LessOrEqual(lod9.EvaluateWidthMultiplier(300f, 1.8f), 1.80f);
+
+        List<BladeSegment> twoSegs = new List<BladeSegment> { new BladeSegment(0.03f, 0.5f), new BladeSegment(0.01f, 0.3f) };
+        BladeType sp = new BladeType("CurveBlade", new Vector2(0.06f, 0.8f), 1f, twoSegs);
+        sp.ClumpSettings.BladesPerClump = 5;
+        sp.ClumpSettings.RootFill.Enabled = true;
+        sp.ClumpSettings.RootFill.MaxFillBlades = 11;
+
+        Mesh nearMesh = GrassMeshBuilder.BuildSharedLodReferenceMesh(sp, geometryTier: 0, clumpBladeCount: 5, fillBladeCount: 11);
+        Mesh farMesh = GrassMeshBuilder.BuildSharedLodReferenceMesh(sp, geometryTier: 2, clumpBladeCount: 1, fillBladeCount: 0);
+
+        try
+        {
+            // 5 principais × 5 tri + 11 curtas × 1 tri = 36 triângulos por tufo
+            Assert.AreEqual(36, (int)(nearMesh.GetIndexCount(0) / 3), "Tufo 5+11 em Tier 0 deve ter 36 triângulos.");
+            Assert.AreEqual(1, (int)(farMesh.GetIndexCount(0) / 3), "Tufo distante 1+0 em Tier 2 deve ter 1 triângulo.");
+
+            List<Vector4> nearUv3 = new List<Vector4>();
+            List<Vector4> nearUv4 = new List<Vector4>();
+            List<Vector4> farUv3 = new List<Vector4>();
+            nearMesh.GetUVs(3, nearUv3);
+            nearMesh.GetUVs(4, nearUv4);
+            farMesh.GetUVs(3, farUv3);
+
+            Assert.AreEqual(nearMesh.vertexCount, nearUv3.Count);
+            Assert.AreEqual(nearMesh.vertexCount, nearUv4.Count);
+
+            // Folhas segmentadas principais têm UV3.w == 1; folhas de 1 triângulo (Tier 2) têm UV3.w == 0 (silhueta simples)
+            Assert.AreEqual(1f, nearUv3[0].w, 1e-4f, "Folha principal segmentada deve habilitar curvatura quadrática.");
+            for (int i = 0; i < farUv3.Count; i++)
+                Assert.AreEqual(0f, farUv3[i].w, 1e-4f, "Folha de 1 triângulo deve manter silhueta simples sem Bézier.");
+
+            // Confirma ponta afilada (lateralOffset == 0 no vértice da ponta)
+            Vector3 tipLat = new Vector3(nearUv3[10].x, nearUv3[10].y, nearUv3[10].z);
+            Assert.AreEqual(0f, tipLat.sqrMagnitude, 1e-6f, "Ponta da folha deve ter deslocamento lateral zero para preservar afilamento.");
+
+            // Confirma Bézier quadrática: raiz fixa em t=0 e identidade em bend=0
+            float EvalDeltaF(float b, float H, float t) => b * H * (0.70f * t + 0.30f * t * t);
+            float EvalDeltaU(float b, float H, float t) => -0.22f * b * b * t * t * H;
+            Assert.AreEqual(0f, EvalDeltaF(0.4f, 0.8f, 0f), 1e-6f);
+            Assert.AreEqual(0f, EvalDeltaU(0.4f, 0.8f, 0f), 1e-6f);
+            Assert.AreEqual(0f, EvalDeltaF(0f, 0.8f, 1f), 1e-6f);
+            Assert.Greater(EvalDeltaF(0.3f, 0.8f, 1f), 0.2f);
+        }
+        finally
+        {
+            Object.DestroyImmediate(nearMesh);
+            Object.DestroyImmediate(farMesh);
+        }
+    }
+
+    [Test]
+    public void LushStage4_IndirectDrawBoundsSafety_PartialCancelAndMiddleEmptyBlockReclaim()
+    {
+        if (!GrassIndirectRenderer.IsPlatformSupported())
+        {
+            Assert.Ignore("Plataforma sem suporte a RenderMeshIndirect.");
+            return;
+        }
+
+        BladeType sp = new BladeType("SafetyBlade", new Vector2(0.06f, 0.8f), 1f, new List<BladeSegment> { new BladeSegment(0.02f, 0.5f) });
+        GrassLodSettings lod9 = new GrassLodSettings();
+        lod9.ApplyPreset(GrassLodPreset.LushField9Bands, targetFadeEnd: 250f, nearMultiplier: 3.0f);
+
+        GrassIndirectRenderer renderer = new GrassIndirectRenderer();
+        GameObject camGo = new GameObject("BoundsSafetyCam");
+        try
+        {
+            // Bloco pequeno de 4096 instâncias para forçar múltiplos blocos e testar bloco vazio intermediário
+            Assert.IsTrue(renderer.Initialize(
+                new[] { sp }, null, 16L * 1024L * 1024L, blockCapacityInstances: 4096,
+                requestedFormat: GrassInstanceFormat.Compact16Bytes, distributionMode: GrassDistributionMode.Clumps, lodSettings: lod9));
+
+            // Aloca 3 blocos (3000 instâncias em cada -> 3 blocos separados)
+            Assert.IsTrue(renderer.TryAllocateAndUploadChunk(CreateDummySamples(3000), new Bounds(Vector3.zero, Vector3.one * 4f), Vector3.zero, 0.7f, false, out var h0));
+            Assert.IsTrue(renderer.TryAllocateAndUploadChunk(CreateDummySamples(3000), new Bounds(new Vector3(10f, 0f, 0f), Vector3.one * 4f), Vector3.zero, 0.7f, false, out var h1));
+            Assert.IsTrue(renderer.TryAllocateAndUploadChunk(CreateDummySamples(3000), new Bounds(new Vector3(20f, 0f, 0f), Vector3.one * 4f), Vector3.zero, 0.7f, false, out var h2));
+            Assert.AreEqual(3, renderer.BlockCount);
+
+            // 1. Fração residente de 300% NUNCA pode gerar comando desenhando > ReservedCapacity
+            Camera cam = camGo.AddComponent<Camera>();
+            cam.transform.position = Vector3.zero;
+            GrassCullingStats stats = default;
+            renderer.RenderVisibleChunks(cam, false, 250f, false, 0f, new Bounds(Vector3.zero, Vector3.one * 500f), ref stats, lod9, useDynamicDensityPrefixLod: true);
+
+            var cmds = new GraphicsBuffer.IndirectDrawIndexedArgs[8];
+            int cmdCount = renderer.CopyLastBlockCommands(h0.BlockIndex, cmds);
+            Assert.AreEqual(1, cmdCount);
+            Assert.LessOrEqual((int)cmds[0].instanceCount, h0.ReservedCapacity, "Comando indireto nunca pode exceder a reserva do chunk mesmo em faixa de 300%.");
+            Assert.LessOrEqual((int)(cmds[0].startInstance + cmds[0].instanceCount), 4096, "Leitura da GPU nunca pode ultrapassar a capacidade do bloco.");
+
+            // 2. Libera bloco intermediário (h1) -> MiddleEmptyBlockCount == 1 -> reclamação libera VRAM preservando h0 e h2!
+            renderer.ReleaseChunk(ref h1);
+            Assert.AreEqual(1, renderer.MiddleEmptyBlockCount, "Bloco intermediário vazio deve ser detectado pela telemetria.");
+            long allocBeforeReclaim = renderer.TotalAllocatedInstanceBufferBytes;
+            int reclaimed = renderer.TryReclaimEmptyBlocksUnderPressure();
+            Assert.AreEqual(1, reclaimed);
+            Assert.AreEqual(0, renderer.MiddleEmptyBlockCount, "Compactação sob pressão deve liberar bloco vazio intermediário.");
+            Assert.Less(renderer.TotalAllocatedInstanceBufferBytes, allocBeforeReclaim);
+            Assert.AreEqual(2, renderer.BlockCount);
+
+            // Confirma que h0 e h2 continuam 100% válidos e desenháveis após liberação do bloco intermediário
+            renderer.RenderVisibleChunks(cam, false, 250f, false, 0f, new Bounds(Vector3.zero, Vector3.one * 500f), ref stats, lod9, useDynamicDensityPrefixLod: false);
+            Assert.AreEqual(6000, renderer.LastDrawnInstanceCount);
+
+            // 3. Cancelamento parcial devolve integralmente a reserva sem vazar instâncias
+            Assert.IsTrue(renderer.TryReserveChunkSlot(500, new Bounds(Vector3.zero, Vector3.one * 4f), Vector3.zero, out var partialHandle));
+            renderer.UploadChunkSlice(in partialHandle, CreateDummySamples(500), 0, 200, Vector3.zero, 0.7f, false);
+            renderer.CancelReservedChunk(ref partialHandle);
+            Assert.IsFalse(partialHandle.IsValid);
+            Assert.AreEqual(6000, renderer.ResidentInstanceCount);
+
+            renderer.ReleaseChunk(ref h0);
+            renderer.ReleaseChunk(ref h2);
+        }
+        finally
+        {
+            renderer.Dispose();
+            Object.DestroyImmediate(camGo);
+        }
+    }
+
+    [Test]
+    public void LushStage5_LushPresetReversible_LiveParamsDoNotResampleAndZeroSteadyStateAllocs()
+    {
+        CreateTestTerrain(Vector3.zero, new Vector3(64f, 10f, 64f), out GameObject terrainGo, out Terrain terrain, out TerrainData td, out TerrainLayer l0, out TerrainLayer l1);
+
+        try
+        {
+            GrassGenerationController ctrl = AddLegacyController(terrainGo);
+            ctrl.BladeTypesList.Clear();
+            BladeType bt = new BladeType("LushCtrlSp", new Vector2(0.06f, 0.8f), 1f, new List<BladeSegment> { new BladeSegment(0.03f, 0.5f), new BladeSegment(0.01f, 0.3f) });
+            bt.ClumpSettings.RootFill.MaxFillBlades = 7;
+            ctrl.BladeTypesList.Add(bt);
+
+            // Cena antiga / recém-aberta mantém padrão legado sem disparar geração automática
+            Assert.AreEqual(GrassRenderingMode.ChunkMeshes, ctrl.RenderingMode);
+            Assert.AreEqual(GrassDistributionVersion.LegacyV1, ctrl.DistributionVersion);
+            Assert.IsFalse(ctrl.HasGeneratedField);
+
+            float origBudget = ctrl.MemoryBudgetMiB;
+            bool origWidth = ctrl.WidthCompensationEnabled;
+            float origCurve = ctrl.BladeCurvatureStrength;
+            int origFill = ctrl.BladeTypesList[0].ClumpSettings.RootFill.MaxFillBlades;
+
+            // Aplica preset Campo exuberante a 205 m (mantendo 7 folhas curtas iniciais)
+            ctrl.ApplyLushFieldPreset(205f, enableExtendedFill11: false, nearDensityMultiplier: 3.0f, budgetMiB: 256f);
+            Assert.AreEqual(GrassDistributionVersion.ProgressiveV2, ctrl.DistributionVersion);
+            Assert.AreEqual(9, ctrl.LodSettings.ActiveBandCount);
+            Assert.AreEqual(256f, ctrl.MemoryBudgetMiB, 0.01f);
+            Assert.IsTrue(ctrl.WidthCompensationEnabled);
+            Assert.Greater(ctrl.BladeCurvatureStrength, 0f);
+            Assert.AreEqual(7, ctrl.BladeTypesList[0].ClumpSettings.RootFill.MaxFillBlades, "Preset inicial deve manter as 7 folhas curtas anteriores.");
+
+            // Alterações ao vivo (curvatura e largura) NÃO alteram hash de reamostragem
+            int hashBeforeLive = ctrl.ComputeGenerationConfigHash();
+            UnityEditor.SerializedObject so = new UnityEditor.SerializedObject(ctrl);
+            so.FindProperty("_bladeCurvatureStrength").floatValue = 0.5f;
+            so.FindProperty("_maxWidthMultiplier").floatValue = 2.0f;
+            so.ApplyModifiedPropertiesWithoutUndo();
+            Assert.AreEqual(hashBeforeLive, ctrl.ComputeGenerationConfigHash(), "Alterações ao vivo de largura e curvatura não devem exigir reamostragem.");
+
+            // Escala para 255 m (alcance experimental de 250 m + 5 m de culling)
+            ctrl.ScaleRangeToStep(255f);
+            Assert.AreEqual(255f, ctrl.MaxRenderDistance, 0.01f);
+            Assert.AreEqual(250f, ctrl.DistanceFadeEnd, 0.01f);
+            Assert.LessOrEqual(ctrl.ColorBlendEnd, ctrl.DistanceFadeEnd);
+            Assert.Less(ctrl.StreamingPreloadRadius, ctrl.StreamingUnloadRadius);
+
+            // Reverte integralmente todos os campos ao estado anterior
+            Assert.IsTrue(ctrl.RestorePreviousPreset());
+            Assert.AreEqual(GrassRenderingMode.ChunkMeshes, ctrl.RenderingMode);
+            Assert.AreEqual(GrassDistributionVersion.LegacyV1, ctrl.DistributionVersion);
+            Assert.AreEqual(origBudget, ctrl.MemoryBudgetMiB, 0.01f);
+            Assert.AreEqual(origWidth, ctrl.WidthCompensationEnabled);
+            Assert.AreEqual(origCurve, ctrl.BladeCurvatureStrength, 1e-4f);
+            Assert.AreEqual(origFill, ctrl.BladeTypesList[0].ClumpSettings.RootFill.MaxFillBlades);
+            Assert.AreEqual(5, ctrl.LodSettings.ActiveBandCount);
+
+            // Zero alocações recorrentes no RenderVisibleChunks com 9 faixas + camada base + enriquecimento
+            if (GrassIndirectRenderer.IsPlatformSupported())
+            {
+                GrassLodSettings lod9 = new GrassLodSettings();
+                lod9.ApplyPreset(GrassLodPreset.LushField9Bands, 250f, 3.0f);
+                GrassIndirectRenderer ind = new GrassIndirectRenderer();
+                GameObject camGo = new GameObject("ZeroAllocLushCam");
+                try
+                {
+                    Assert.IsTrue(ind.Initialize(new[] { bt }, null, 16L * 1024L * 1024L, 4096, GrassInstanceFormat.Compact16Bytes, distributionMode: GrassDistributionMode.Clumps, lodSettings: lod9));
+                    Assert.IsTrue(ind.TryReserveChunkSlot(100, new Bounds(Vector3.zero, Vector3.one * 8f), Vector3.zero, out var baseH, 0, isEnrichmentLayer: false));
+                    ind.UploadChunkSlice(in baseH, CreateDummySamples(100), 0, 100, Vector3.zero, 0.7f, false);
+                    ind.CommitReservedChunk(in baseH);
+
+                    Assert.IsTrue(ind.TryReserveChunkSlot(50, new Bounds(Vector3.zero, Vector3.one * 4f), Vector3.zero, out var enH, 0, isEnrichmentLayer: true));
+                    ind.UploadChunkSlice(in enH, CreateDummySamples(50), 0, 50, Vector3.zero, 0.7f, false);
+                    ind.CommitReservedChunk(in enH);
+
+                    Camera cam = camGo.AddComponent<Camera>();
+                    cam.transform.position = new Vector3(0f, 1f, -3f);
+                    GrassCullingStats st = default;
+                    // Warm-up
+                    ind.RenderVisibleChunks(cam, true, 255f, true, 2f, new Bounds(Vector3.zero, Vector3.one * 500f), ref st, lod9);
+
+                    long beforeAlloc = System.GC.GetAllocatedBytesForCurrentThread();
+                    for (int f = 0; f < 10; f++)
+                    {
+                        ind.RenderVisibleChunks(cam, true, 255f, true, 2f, new Bounds(Vector3.zero, Vector3.one * 500f), ref st, lod9);
+                    }
+                    long allocBytes = System.GC.GetAllocatedBytesForCurrentThread() - beforeAlloc;
+                    Assert.AreEqual(0L, allocBytes, $"RenderVisibleChunks com 9 faixas e camadas de enriquecimento não deve alocar no GC (alocou {allocBytes} B).");
+
+                    ind.ReleaseChunk(ref baseH);
+                    ind.ReleaseChunk(ref enH);
+                }
+                finally
+                {
+                    ind.Dispose();
+                    Object.DestroyImmediate(camGo);
+                }
+            }
+        }
+        finally
+        {
+            CleanupTestTerrain(terrainGo, td, l0, l1);
+        }
+    }
+
+    private static int CountLitPixels(Texture2D tex, int xMin, int xMax, int yMin, int yMax, out int minX, out int maxX, out int minY, out int maxY)
+    {
+        int count = 0;
+        minX = int.MaxValue; maxX = -1; minY = int.MaxValue; maxY = -1;
+        for (int y = yMin; y < yMax; y++)
+        {
+            for (int x = xMin; x < xMax; x++)
+            {
+                Color c = tex.GetPixel(x, y);
+                if (c.r > 0.05f || c.g > 0.05f || c.b > 0.05f)
+                {
+                    count++;
+                    if (x < minX) minX = x;
+                    if (x > maxX) maxX = x;
+                    if (y < minY) minY = y;
+                    if (y > maxY) maxY = y;
+                }
+            }
+        }
+        return count;
+    }
+
+    private static bool HasLitPixelInRect(Texture2D tex, int xMin, int xMax, int yMin, int yMax)
+    {
+        for (int y = yMin; y < yMax; y++)
+        {
+            for (int x = xMin; x < xMax; x++)
+            {
+                Color c = tex.GetPixel(x, y);
+                if (c.r > 0.05f || c.g > 0.05f || c.b > 0.05f)
+                    return true;
+            }
+        }
+        return false;
+    }
+
+    private static List<GrassBladeSample> CreateDummySamples(int count)
+    {
+        List<GrassBladeSample> list = new List<GrassBladeSample>(count);
+        for (int i = 0; i < count; i++)
+        {
+            list.Add(new GrassBladeSample
+            {
+                RootWorldPosition = new Vector3(i * 0.05f, 0f, 0f),
+                TerrainNormal = Vector3.up,
+                Scale = 1f,
+                BladeRandom01 = 0.5f,
+                BaseColor = Color.white
+            });
+        }
+        return list;
+    }
+
+    private static void CreateTestTerrain(
+        Vector3 position,
+        Vector3 size,
+        out GameObject terrainGo,
+        out Terrain terrain,
+        out TerrainData terrainData,
+        out TerrainLayer grassLayer,
+        out TerrainLayer roadLayer)
+    {
+        terrainData = new TerrainData
+        {
+            heightmapResolution = 33,
+            alphamapResolution = 32,
+            size = size
+        };
+
+        grassLayer = new TerrainLayer { tileSize = new Vector2(4f, 4f) };
+        roadLayer = new TerrainLayer { tileSize = new Vector2(4f, 4f) };
+        terrainData.terrainLayers = new[] { grassLayer, roadLayer };
+
+        float[,,] alphamaps = new float[32, 32, 2];
+        for (int z = 0; z < 32; z++)
+        {
+            for (int x = 0; x < 32; x++)
+            {
+                bool isGrassHalf = x < 16;
+                alphamaps[z, x, 0] = isGrassHalf ? 1f : 0f;
+                alphamaps[z, x, 1] = isGrassHalf ? 0f : 1f;
+            }
+        }
+        terrainData.SetAlphamaps(0, 0, alphamaps);
+
+        terrainGo = new GameObject("TestDisplacedTerrain");
+        terrainGo.transform.position = position;
+        terrain = terrainGo.AddComponent<Terrain>();
+        terrain.terrainData = terrainData;
+    }
+
+    private static void CleanupTestTerrain(GameObject terrainGo, TerrainData terrainData, TerrainLayer grassLayer, TerrainLayer roadLayer)
+    {
+        if (terrainGo != null) Object.DestroyImmediate(terrainGo);
+        if (terrainData != null) Object.DestroyImmediate(terrainData);
+        if (grassLayer != null) Object.DestroyImmediate(grassLayer);
+        if (roadLayer != null) Object.DestroyImmediate(roadLayer);
+    }
+}

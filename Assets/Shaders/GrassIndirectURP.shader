@@ -1,0 +1,752 @@
+Shader "Grass/IndirectURP"
+{
+    Properties
+    {
+        _Smoothness ("Smoothness", Range(0, 1)) = 0.2
+        _WindParams ("Wind Params", Vector) = (0.707, 0.3, 0.707, 0)
+        _WindStrength ("Wind Strength", Float) = 0.5
+        _InteractionPos ("Interaction Pos", Vector) = (0, 0, 0, 1)
+        _InteractionRadius ("Interaction Radius", Float) = 3.0
+
+        _TerrainColorMap ("Terrain Color Map", 2D) = "white" {}
+        _HasTerrainColorMap ("Has Terrain Color Map", Float) = 0
+        _TerrainNormalMap ("Terrain Normal Map", 2D) = "bump" {}
+        _HasTerrainNormalMap ("Has Terrain Normal Map", Float) = 0
+        _TerrainWorldPosition ("Terrain World Position", Vector) = (0, 0, 0, 0)
+        _TerrainWorldSize ("Terrain World Size", Vector) = (512, 600, 512, 0)
+
+        _GrassPaletteLUT ("Grass Palette LUT", 2D) = "white" {}
+        _GrassPaletteCount ("Grass Palette Count", Float) = 1
+        _ColorSourceMode ("Color Source Mode", Float) = 0
+        _TerrainColorInfluence ("Terrain Color Influence", Range(0, 1)) = 0.35
+        _RegionalVariationScale ("Regional Variation Scale", Float) = 12.0
+        _VariationStrengths ("Variation Strengths", Vector) = (0.15, 0.12, 0.08, 0)
+        _MaxHsvShifts ("Max HSV Shifts", Vector) = (0.04, 0.12, 0.15, 0)
+        _GlobalGrassTint ("Global Grass Tint", Color) = (1, 1, 1, 1)
+        _GlobalGrassIntensity ("Global Grass Intensity", Float) = 1.0
+        _GlobalGrassSaturation ("Global Grass Saturation", Float) = 1.0
+
+        _GrassCoverageMap ("Grass Coverage Map (Linear)", 2D) = "white" {}
+        _HasGrassCoverageMap ("Has Grass Coverage Map", Float) = 0
+        _GrassMeanColorMap ("Grass Mean Color Map (sRGB)", 2D) = "white" {}
+        _HasGrassMeanColorMap ("Has Grass Mean Color Map", Float) = 0
+        _ContinuousFieldEnabled ("Continuous Field Enabled", Float) = 0
+        _GroundCoverageStrength ("Ground Coverage Strength", Range(0, 1)) = 0.85
+        _GroundPaletteInfluence ("Ground Palette Influence", Range(0, 1)) = 0.85
+        _NearGroundCoverageWeight ("Near Ground Coverage Weight", Range(0, 1)) = 0.35
+        _GlobalMeanVegetationColor ("Global Mean Vegetation Color", Color) = (0.28, 0.50, 0.16, 1)
+
+        _DistanceFadeEnabled ("Distance Fade Enabled", Float) = 1
+        _DistanceFadeStart ("Distance Fade Start", Float) = 50
+        _DistanceFadeEnd ("Distance Fade End", Float) = 90
+        _DistanceFadeVariation ("Distance Fade Variation", Float) = 4
+
+        _RootBlendStrength ("Root Blend Strength", Range(0, 1)) = 1
+        _RootBlendHeight ("Root Blend Height", Range(0, 1)) = 0.4
+        _ColorBlendStart ("Color Blend Start", Float) = 30
+        _ColorBlendEnd ("Color Blend End", Float) = 90
+        _DistanceColorBlendStrength ("Distance Color Blend Strength", Range(0, 1)) = 1
+        _RootNormalBlendStrength ("Root Normal Blend Strength", Range(0, 1)) = 0.6
+        _DistanceNormalBlendStrength ("Distance Normal Blend Strength", Range(0, 1)) = 1.0
+        _MeshHasBakedTerrainColor ("Mesh Has Baked Terrain Color", Float) = 0
+        _FallbackGrassColor ("Fallback Grass Color", Color) = (0.28, 0.48, 0.18, 1)
+        _DebugVisualizationMode ("Debug Visualization Mode", Float) = 0
+        _UseCompactInstances ("Use Compact 16B Instances", Float) = 0
+        _CurrentLodBand ("Current LOD Band", Float) = 0
+        _LodBandCount ("LOD Band Count", Float) = 5
+        _UseHorizontalDistanceMetric ("Use Horizontal XZ Distance Metric", Float) = 0
+
+        _WidthCompensationEnabled ("Width Compensation Enabled", Float) = 0
+        _MaxWidthMultiplier ("Max Width Multiplier", Range(1, 2.5)) = 2.5
+        _LodWidthCurveCount ("LOD Width Curve Count", Float) = 0
+        _BladeCurvatureStrength ("Blade Curvature Strength", Range(0, 0.8)) = 0
+        _BladeCurvatureVariation ("Blade Curvature Variation", Range(0, 1)) = 0.35
+        _LayerFadeRange ("Enrichment Layer Fade Range", Vector) = (99999, 99999, 0, 0)
+    }
+
+    SubShader
+    {
+        Tags
+        {
+            "RenderType" = "Opaque"
+            "RenderPipeline" = "UniversalPipeline"
+            "Queue" = "Geometry"
+        }
+
+        HLSLINCLUDE
+        #define UNITY_INDIRECT_DRAW_ARGS IndirectDrawIndexedArgs
+        #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
+        #include "UnityIndirect.cginc"
+        #include "GrassColorCommon.hlsl"
+
+        struct GrassInstanceGPU
+        {
+            float3 rootRelativeToTerrain;
+            uint yawAndRandomPacked;
+            float scale;
+            uint colorRGBA8;
+            uint normalOct16x2;
+            uint profileAndFlags;
+        };
+
+        struct GrassChunkTransformGPU
+        {
+            float4 originAndScaleMin;
+            float4 extentAndScaleRange;
+        };
+
+        #ifdef _GRASS_COMPACT_INSTANCES
+        StructuredBuffer<uint4> _GrassCompactInstances;
+        StructuredBuffer<GrassChunkTransformGPU> _GrassChunkTransforms;
+        #else
+        StructuredBuffer<GrassInstanceGPU> _GrassInstances;
+        #endif
+
+        TEXTURE2D(_TerrainColorMap);
+        SAMPLER(sampler_TerrainColorMap);
+        TEXTURE2D(_TerrainNormalMap);
+        SAMPLER(sampler_TerrainNormalMap);
+        TEXTURE2D(_GrassPaletteLUT);
+        SAMPLER(sampler_GrassPaletteLUT);
+        TEXTURE2D(_GrassCoverageMap);
+        SAMPLER(sampler_GrassCoverageMap);
+        TEXTURE2D(_GrassMeanColorMap);
+        SAMPLER(sampler_GrassMeanColorMap);
+
+        float4 _GrassSpeciesColorParams[16];     // x=terrainInf, y=maxHue, z=maxSat, w=maxVal
+        float4 _GrassSpeciesVariationParams[16]; // x=regStr, y=clumpStr, z=bladeStr
+        float4 _LodWidthCurvePoints[12];         // x=bandMidDist, y=widthMult, z=bandLower, w=bandUpper
+
+        CBUFFER_START(UnityPerMaterial)
+            float _Smoothness;
+            float4 _WindParams;
+            float _WindStrength;
+            float4 _InteractionPos;
+            float _InteractionRadius;
+
+            float _HasTerrainColorMap;
+            float _HasTerrainNormalMap;
+            float4 _TerrainWorldPosition;
+            float4 _TerrainWorldSize;
+
+            float _GrassPaletteCount;
+            float _ColorSourceMode;
+            float _TerrainColorInfluence;
+            float _RegionalVariationScale;
+            float4 _VariationStrengths;
+            float4 _MaxHsvShifts;
+            float4 _GlobalGrassTint;
+            float _GlobalGrassIntensity;
+            float _GlobalGrassSaturation;
+
+            float _HasGrassCoverageMap;
+            float _HasGrassMeanColorMap;
+            float _ContinuousFieldEnabled;
+            float _GroundCoverageStrength;
+            float _GroundPaletteInfluence;
+            float _NearGroundCoverageWeight;
+            float4 _GlobalMeanVegetationColor;
+
+            float _DistanceFadeEnabled;
+            float _DistanceFadeStart;
+            float _DistanceFadeEnd;
+            float _DistanceFadeVariation;
+
+            float _RootBlendStrength;
+            float _RootBlendHeight;
+            float _ColorBlendStart;
+            float _ColorBlendEnd;
+            float _DistanceColorBlendStrength;
+            float _RootNormalBlendStrength;
+            float _DistanceNormalBlendStrength;
+            float _MeshHasBakedTerrainColor;
+            float4 _FallbackGrassColor;
+            float _DebugVisualizationMode;
+            float _UseCompactInstances;
+            float _CurrentLodBand;
+            float _LodBandCount;
+            float _UseHorizontalDistanceMetric;
+            float _WidthCompensationEnabled;
+            float _MaxWidthMultiplier;
+            float _LodWidthCurveCount;
+            float _BladeCurvatureStrength;
+            float _BladeCurvatureVariation;
+            float4 _LayerFadeRange;
+        CBUFFER_END
+
+        float EvaluateDistanceWidthMultiplier(float dist)
+        {
+            float maxCap = clamp(_MaxWidthMultiplier, 1.0, 2.5);
+            float d = max(0.0, dist);
+            float prevMid = _LodWidthCurvePoints[0].x;
+            float prevW = clamp(_LodWidthCurvePoints[0].y, 1.0, maxCap);
+            float resultW = prevW;
+
+            if (_WidthCompensationEnabled < 0.5 || _LodWidthCurveCount < 0.5) return 1.0;
+            [loop]
+            for (int i = 1; i < min(12, (int)_LodWidthCurveCount); i++)
+            {
+                float mid = _LodWidthCurvePoints[i].x;
+                float w = clamp(_LodWidthCurvePoints[i].y, 1.0, maxCap);
+                float span = max(0.001, mid - prevMid);
+                float segT = saturate((d - prevMid) / span);
+                if (d <= mid) return lerp(prevW, w, segT);
+                resultW = w;
+                prevMid = mid;
+                prevW = w;
+            }
+
+            return resultW;
+        }
+
+        float3 UnpackNormalOctahedral(uint packed)
+        {
+            float2 oct = float2(packed & 0xFFFFu, (packed >> 16) & 0xFFFFu) / 65535.0 * 2.0 - 1.0;
+            float3 n = float3(oct.x, 1.0 - abs(oct.x) - abs(oct.y), oct.y);
+            if (n.y < 0.0)
+            {
+                float2 signNotZero = float2(n.x >= 0.0 ? 1.0 : -1.0, n.z >= 0.0 ? 1.0 : -1.0);
+                float2 folded = (1.0 - abs(n.zx)) * signNotZero;
+                n.x = folded.x;
+                n.z = folded.y;
+            }
+            return normalize(n);
+        }
+
+        float4 UnpackColorRGBA8(uint packed)
+        {
+            return float4(
+                float(packed & 0xFFu),
+                float((packed >> 8) & 0xFFu),
+                float((packed >> 16) & 0xFFu),
+                float((packed >> 24) & 0xFFu)
+            ) / 255.0;
+        }
+
+        void BuildSlopeBasis(float3 terrainNormal, float blend, out float3 rightAxis, out float3 upAxis, out float3 forwardAxis)
+        {
+            upAxis = normalize(lerp(float3(0.0, 1.0, 0.0), normalize(terrainNormal), saturate(blend)));
+            float3 refForward = abs(upAxis.z) < 0.999 ? float3(0.0, 0.0, 1.0) : float3(1.0, 0.0, 0.0);
+            rightAxis = normalize(cross(upAxis, refForward));
+            forwardAxis = cross(rightAxis, upAxis);
+        }
+
+        struct DecodedInstance
+        {
+            float3 pivotWS;
+            float yaw;
+            float scale;
+            float clumpRandom01;
+            float4 instColor;
+            float3 terrainNormal;
+            float normalBlend;
+            uint profileIndex;
+        };
+
+        DecodedInstance DecodeInstance(uint svInstanceID)
+        {
+            InitIndirectDrawArgs(0);
+            uint instanceIndex = GetIndirectInstanceID_Base(svInstanceID);
+
+            DecodedInstance d;
+            #ifdef _GRASS_COMPACT_INSTANCES
+                uint cmdId = GetCommandID(0);
+                uint4 w = _GrassCompactInstances[instanceIndex];
+                GrassChunkTransformGPU xf = _GrassChunkTransforms[cmdId];
+
+                float nx = float(w.x & 0xFFFFu) / 65535.0;
+                float nz = float((w.x >> 16) & 0xFFFFu) / 65535.0;
+                float ny = float(w.y & 0xFFFFu) / 65535.0;
+
+                d.pivotWS = _TerrainWorldPosition.xyz + xf.originAndScaleMin.xyz + float3(nx, ny, nz) * xf.extentAndScaleRange.xyz;
+                d.yaw = (float((w.y >> 16) & 0xFFFFu) / 65535.0) * 6.28318530718;
+                d.scale = xf.originAndScaleMin.w + (float(w.z & 0xFFu) / 255.0) * xf.extentAndScaleRange.w;
+                d.clumpRandom01 = float((w.z >> 8) & 0xFFu) / 255.0;
+                d.profileIndex = (w.z >> 16) & 0xFFu;
+                d.normalBlend = float((w.z >> 24) & 0xFFu) / 255.0;
+                d.terrainNormal = UnpackNormalOctahedral(w.w);
+
+                float tintVar = lerp(0.86, 1.0, d.clumpRandom01);
+                d.instColor = float4(tintVar, tintVar, tintVar, 1.0);
+            #else
+                GrassInstanceGPU inst = _GrassInstances[instanceIndex];
+                d.pivotWS = _TerrainWorldPosition.xyz + inst.rootRelativeToTerrain;
+                d.yaw = (float(inst.yawAndRandomPacked & 0xFFFFu) / 65535.0) * 6.28318530718;
+                d.clumpRandom01 = float((inst.yawAndRandomPacked >> 16) & 0xFFFFu) / 65535.0;
+                d.scale = inst.scale;
+                d.instColor = UnpackColorRGBA8(inst.colorRGBA8);
+                d.terrainNormal = UnpackNormalOctahedral(inst.normalOct16x2);
+                d.profileIndex = inst.profileAndFlags & 0xFFu;
+                d.normalBlend = float((inst.profileAndFlags >> 8) & 0xFFu) / 255.0;
+            #endif
+            return d;
+        }
+
+        struct ReconstructedBladeVertex
+        {
+            float3 positionWS;
+            float3 normalWS;
+            float3 bladeRootWS;
+            float4 vertexColor;
+            float clumpRandom01;
+            float bladeRandom01;
+            float cameraDistance3D;
+            float cameraDistanceXZ;
+            float profileIndexF;
+            float isRootFill;
+        };
+
+        ReconstructedBladeVertex ReconstructGrassVertex(
+            float3 localPos,
+            float3 localNormal,
+            float4 refVertColor,
+            float4 localBladeRootAndRand,
+            float4 refBladeMeta, // x=isFill, y=windScale, z=shrinkStartDist, w=shrinkEndDist
+            float4 lateralAndSeg, // xyz=lateralOffset em espaço do tufo, w=isSegmented
+            float4 curveFrame,    // xyz=bladeForwardDir em espaço do tufo, w=totalBladeHeight
+            uint svInstanceID)
+        {
+            DecodedInstance inst = DecodeInstance(svInstanceID);
+
+            float isFill = step(0.5, refBladeMeta.x);
+            float windResponse = refBladeMeta.y > 0.0001 ? saturate(refBladeMeta.y) : (isFill > 0.5 ? 0.25 : 1.0);
+            float height01 = saturate(refVertColor.a);
+            float bladeRand = saturate(localBladeRootAndRand.w);
+
+            float sinY, cosY;
+            sincos(inst.yaw, sinY, cosY);
+
+            float3 yawBladeRoot = float3(
+                localBladeRootAndRand.x * cosY + localBladeRootAndRand.z * sinY,
+                localBladeRootAndRand.y,
+                -localBladeRootAndRand.x * sinY + localBladeRootAndRand.z * cosY
+            ) * inst.scale;
+
+            float3 basisR, basisU, basisF;
+            BuildSlopeBasis(inst.terrainNormal, inst.normalBlend, basisR, basisU, basisF);
+
+            float3 worldBladeRootOffset = basisR * yawBladeRoot.x + basisU * yawBladeRoot.y + basisF * yawBladeRoot.z;
+            float3 bladeRootWS = inst.pivotWS + worldBladeRootOffset;
+
+            // Métrica de distância unificada com Culling, Streaming, LOD e Terrain (0 = 3D, 1 = Horizontal XZ)
+            float3 cameraWS = GetAbsolutePositionWS(GetCameraPositionWS());
+            float dist3D = distance(cameraWS, bladeRootWS);
+            float distXZ = length(bladeRootWS.xz - cameraWS.xz);
+            float metricDist = lerp(dist3D, distXZ, step(0.5, _UseHorizontalDistanceMetric));
+
+            // 1. Compensação de largura lateral relativa ao centro de cada seção (preserva raiz, altura e afilamento)
+            float widthMult = lerp(EvaluateDistanceWidthMultiplier(metricDist), 1.0, isFill);
+            float3 shapedLocalPos = localPos + lateralAndSeg.xyz * (widthMult - 1.0);
+            float3 shapedLocalNormal = localNormal;
+
+            // 2. Curva quadrática de Bézier apenas nas folhas segmentadas (raiz fixa em t=0; 1 triângulo conserva silhueta simples)
+            float isSegmented = step(0.5, lateralAndSeg.w) * (1.0 - isFill);
+            float bladeHeight = max(0.0, curveFrame.w);
+            float varFactor = lerp(1.0 - saturate(_BladeCurvatureVariation), 1.0 + saturate(_BladeCurvatureVariation), frac(bladeRand * 1.73205 + inst.clumpRandom01));
+            float bendAmt = clamp(_BladeCurvatureStrength * varFactor, 0.0, 0.85) * isSegmented * step(0.001, bladeHeight);
+
+            float3 sectionCenter = localPos - lateralAndSeg.xyz;
+            float3 spineVec = sectionCenter - localBladeRootAndRand.xyz;
+            float spineLenSq = dot(spineVec, spineVec);
+            float3 bladeUp = spineLenSq > 1e-8 ? (spineVec * rsqrt(spineLenSq)) : float3(0.0, 1.0, 0.0);
+            float fwdLenSq = dot(curveFrame.xyz, curveFrame.xyz);
+            float3 bladeFwd = fwdLenSq > 1e-8 ? (curveFrame.xyz * rsqrt(fwdLenSq)) : float3(0.0, 0.0, 1.0);
+
+            float bzT = height01;
+            float bzT2 = bzT * bzT;
+            float deltaU = -0.22 * bendAmt * bendAmt * bzT2 * bladeHeight;
+            float deltaF = bendAmt * bladeHeight * (0.70 * bzT + 0.30 * bzT2);
+            shapedLocalPos += bladeUp * deltaU + bladeFwd * deltaF;
+
+            float3 tangentVec = bladeUp * max(0.05, 1.0 - 0.44 * bendAmt * bendAmt * bzT) + bladeFwd * (bendAmt * (0.70 + 0.60 * bzT));
+            float3 tangentDir = normalize(tangentVec);
+            float3 bendSide = cross(bladeUp, bladeFwd);
+            float sideLenSq = dot(bendSide, bendSide);
+            float3 safeSide = sideLenSq > 1e-8 ? (bendSide * rsqrt(sideLenSq)) : float3(1.0, 0.0, 0.0);
+            float3 curvedNorm = normalize(cross(safeSide, tangentDir));
+            curvedNorm = dot(curvedNorm, shapedLocalNormal) < 0.0 ? -curvedNorm : curvedNorm;
+            shapedLocalNormal = normalize(lerp(shapedLocalNormal, curvedNorm, saturate(bendAmt * 1.25) * step(1e-8, sideLenSq)));
+
+            float3 yawPos = float3(
+                shapedLocalPos.x * cosY + shapedLocalPos.z * sinY,
+                shapedLocalPos.y,
+                -shapedLocalPos.x * sinY + shapedLocalPos.z * cosY
+            ) * inst.scale;
+
+            float3 yawNorm = float3(
+                shapedLocalNormal.x * cosY + shapedLocalNormal.z * sinY,
+                shapedLocalNormal.y,
+                -shapedLocalNormal.x * sinY + shapedLocalNormal.z * cosY
+            );
+
+            float3 worldOffset = basisR * yawPos.x + basisU * yawPos.y + basisF * yawPos.z;
+            float3 baseWorldPos = inst.pivotWS + worldOffset;
+            float3 bladeNormalWS = normalize(basisR * yawNorm.x + basisU * yawNorm.y + basisF * yawNorm.z);
+
+            float bendMask = height01 * height01 * windResponse;
+
+            // 3. Vento e interação aplicados uma só vez sobre a geometria já curvada/ajustada
+            float t = _WindParams.w;
+            float wave1 = sin(baseWorldPos.z * 0.5 + t * 2.0) * 0.5;
+            float wave2 = sin(baseWorldPos.x * 0.7 + t) * cos(baseWorldPos.z * 0.7 + t);
+            float windWave = (wave1 + wave2) * _WindParams.y;
+            float3 windDisp = float3(
+                windWave * _WindParams.x * _WindStrength * bendMask,
+                0.0,
+                windWave * _WindParams.z * _WindStrength * bendMask
+            );
+
+            float3 interactionDisp = float3(0.0, 0.0, 0.0);
+            float interactionMask = 0.0;
+            if (_InteractionRadius > 0.0001 && _InteractionPos.w > 0.0001)
+            {
+                float distToPlayer = distance(baseWorldPos, _InteractionPos.xyz);
+                float normDist = saturate((_InteractionRadius - distToPlayer) / _InteractionRadius);
+                interactionMask = smoothstep(0.0, 1.0, normDist);
+                float2 awayXZ = baseWorldPos.xz - _InteractionPos.xz;
+                float lenXZ = length(awayXZ);
+                float2 pushDir = lenXZ > 0.0001 ? (awayXZ / lenXZ) : float2(1.0, 0.0);
+                float pushMag = interactionMask * _InteractionPos.w * bendMask;
+                interactionDisp = float3(pushDir.x * pushMag, -0.35 * pushMag, pushDir.y * pushMag);
+            }
+
+            float3 totalDisp = lerp(windDisp, interactionDisp, interactionMask);
+            float3 deformedWS = baseWorldPos + totalDisp;
+
+            // Redução suave das folhas que saem antes da troca de mesh de LOD
+            float outgoingScale = 1.0;
+            if (refBladeMeta.w > refBladeMeta.z + 0.01 && refBladeMeta.z < 50000.0)
+            {
+                float clumpJitter = (saturate(inst.clumpRandom01) - 0.5) * 2.2;
+                float shrinkT = smoothstep(refBladeMeta.z, refBladeMeta.w, metricDist + clumpJitter);
+                outgoingScale = 1.0 - shrinkT;
+            }
+
+            // Transição visual por tufo das camadas extras de subcélulas (jitter por identidade evita círculos visíveis)
+            float layerScale = 1.0;
+            if (_LayerFadeRange.w > 0.5 && _LayerFadeRange.y > _LayerFadeRange.x + 0.01 && _LayerFadeRange.x < 50000.0)
+            {
+                float layerJitter = (saturate(inst.clumpRandom01) - 0.5) * 2.0 * max(0.0, _LayerFadeRange.z);
+                float layerFadeT = smoothstep(_LayerFadeRange.x, _LayerFadeRange.y, metricDist + layerJitter);
+                layerScale = 1.0 - layerFadeT;
+            }
+
+            // Distance Geometry Fade global em torno da raiz INDIVIDUAL da folha
+            float startD = max(0.0, _DistanceFadeStart);
+            float endD = max(startD + 0.001, _DistanceFadeEnd);
+            float shift = saturate(inst.clumpRandom01) * max(0.0, _DistanceFadeVariation);
+            float fadeT = smoothstep(startD, endD, metricDist + shift);
+            float fadeScale = lerp(1.0, 1.0 - fadeT, saturate(_DistanceFadeEnabled));
+
+            float combinedScale = fadeScale * outgoingScale * layerScale;
+            float3 finalWS = bladeRootWS + (deformedWS - bladeRootWS) * combinedScale;
+
+            ReconstructedBladeVertex OUT;
+            OUT.positionWS = finalWS;
+            OUT.normalWS = bladeNormalWS;
+            OUT.bladeRootWS = bladeRootWS;
+            OUT.vertexColor = float4(refVertColor.rgb * inst.instColor.rgb, height01);
+            OUT.clumpRandom01 = inst.clumpRandom01;
+            OUT.bladeRandom01 = bladeRand;
+            OUT.cameraDistance3D = metricDist;
+            OUT.cameraDistanceXZ = metricDist;
+            OUT.profileIndexF = float(min(inst.profileIndex, 15u));
+            OUT.isRootFill = isFill;
+            return OUT;
+        }
+        ENDHLSL
+
+        // =========================================================================
+        // Pass 0: ForwardLit (URP PBR + GrassColorCommon + Paleta 256xN + Campo Continuo)
+        // =========================================================================
+        Pass
+        {
+            Name "ForwardLit"
+            Tags { "LightMode" = "UniversalForward" }
+            Cull Off
+            ZWrite On
+            ZTest LEqual
+
+            HLSLPROGRAM
+            #pragma target 4.5
+            #pragma multi_compile_local _ _GRASS_COMPACT_INSTANCES
+            #pragma vertex VertForward
+            #pragma fragment FragForward
+
+            #pragma multi_compile _ _MAIN_LIGHT_SHADOWS _MAIN_LIGHT_SHADOWS_CASCADE _MAIN_LIGHT_SHADOWS_SCREEN
+            #pragma multi_compile _ _ADDITIONAL_LIGHTS_VERTEX _ADDITIONAL_LIGHTS
+            #pragma multi_compile _ _CLUSTER_LIGHT_LOOP
+            #pragma multi_compile_fragment _ _SHADOWS_SOFT _SHADOWS_SOFT_LOW _SHADOWS_SOFT_MEDIUM _SHADOWS_SOFT_HIGH
+            #pragma multi_compile_fog
+
+            #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Lighting.hlsl"
+
+            struct Attributes
+            {
+                float4 positionOS : POSITION;
+                float3 normalOS   : NORMAL;
+                float4 color      : COLOR;
+                float2 uv0        : TEXCOORD0;
+                float4 uv1        : TEXCOORD1;
+                float4 uv2        : TEXCOORD2;
+                float4 uv3        : TEXCOORD3;
+                float4 uv4        : TEXCOORD4;
+                uint instanceID   : SV_InstanceID;
+            };
+
+            struct Varyings
+            {
+                float4 positionCS     : SV_POSITION;
+                float3 positionWS     : TEXCOORD0;
+                float3 normalWS       : TEXCOORD1;
+                float3 rootWS         : TEXCOORD2;
+                float4 vertexColor    : TEXCOORD3;
+                float4 extra          : TEXCOORD4; // x=camDist3D, y=clumpRand, z=fogFactor, w=bladeRand
+                float3 vertexSH       : TEXCOORD5;
+                float4 extra2         : TEXCOORD6; // x=profileIndexF, y=camDistXZ, z=isRootFill
+                #if defined(REQUIRES_VERTEX_SHADOW_COORD_INTERPOLATOR)
+                float4 shadowCoord    : TEXCOORD7;
+                #endif
+            };
+
+            Varyings VertForward(Attributes IN)
+            {
+                ReconstructedBladeVertex v = ReconstructGrassVertex(IN.positionOS.xyz, IN.normalOS, IN.color, IN.uv1, IN.uv2, IN.uv3, IN.uv4, IN.instanceID);
+
+                Varyings OUT;
+                OUT.positionWS = v.positionWS;
+                OUT.positionCS = TransformWorldToHClip(GetCameraRelativePositionWS(v.positionWS));
+                OUT.normalWS = v.normalWS;
+                OUT.rootWS = v.bladeRootWS;
+                OUT.vertexColor = v.vertexColor;
+                OUT.extra = float4(v.cameraDistance3D, v.clumpRandom01, ComputeFogFactor(OUT.positionCS.z), v.bladeRandom01);
+                OUT.vertexSH = SampleSHVertex(v.normalWS);
+                OUT.extra2 = float4(v.profileIndexF, v.cameraDistanceXZ, v.isRootFill, 0.0);
+
+                #if defined(REQUIRES_VERTEX_SHADOW_COORD_INTERPOLATOR)
+                    OUT.shadowCoord = TransformWorldToShadowCoord(GetCameraRelativePositionWS(v.positionWS));
+                #endif
+
+                return OUT;
+            }
+
+            half4 FragForward(Varyings IN, bool isFrontFace : SV_IsFrontFace) : SV_Target
+            {
+                float2 safeSize = max(_TerrainWorldSize.xz, float2(0.0001, 0.0001));
+                float2 terrainUV = saturate((IN.rootWS.xz - _TerrainWorldPosition.xz) / safeSize);
+
+                float4 terrainColorSample = SAMPLE_TEXTURE2D(_TerrainColorMap, sampler_TerrainColorMap, terrainUV);
+                float4 terrainNormalSample = SAMPLE_TEXTURE2D(_TerrainNormalMap, sampler_TerrainNormalMap, terrainUV);
+
+                int pIdx = clamp((int)round(IN.extra2.x), 0, 15);
+                float safePaletteCount = max(1.0, _GrassPaletteCount);
+                float2 paletteUV = float2(saturate(IN.vertexColor.a), (float(pIdx) + 0.5) / safePaletteCount);
+                float3 paletteRgb = SAMPLE_TEXTURE2D(_GrassPaletteLUT, sampler_GrassPaletteLUT, paletteUV).rgb;
+
+                float4 covSample = _HasGrassCoverageMap > 0.5
+                    ? SAMPLE_TEXTURE2D(_GrassCoverageMap, sampler_GrassCoverageMap, terrainUV)
+                    : float4(1.0, 1.0, 0.5, 1.0);
+                float3 meanVegColor = _HasGrassMeanColorMap > 0.5
+                    ? SAMPLE_TEXTURE2D(_GrassMeanColorMap, sampler_GrassMeanColorMap, terrainUV).rgb
+                    : _GlobalMeanVegetationColor.rgb;
+
+                float4 spColParams = _GrassSpeciesColorParams[pIdx];
+                float4 spVarParams = _GrassSpeciesVariationParams[pIdx];
+                float terrainInf = spColParams.x > 0.0 ? spColParams.x : _TerrainColorInfluence;
+                float3 maxHsv = (spColParams.y + spColParams.z + spColParams.w) > 0.0 ? spColParams.yzw : _MaxHsvShifts.xyz;
+                float3 varStr = (spVarParams.x + spVarParams.y + spVarParams.z) > 0.0 ? spVarParams.xyz : _VariationStrengths.xyz;
+
+                float3 faceNormal = isFrontFace ? IN.normalWS : -IN.normalWS;
+                float3 baseColor;
+                float occlusion;
+                float3 finalNormalWS;
+
+                EvaluateGrassSurfaceContinuous(
+                    terrainColorSample.rgb,
+                    _HasTerrainColorMap,
+                    terrainNormalSample.xyz,
+                    _HasTerrainNormalMap,
+                    IN.vertexColor,
+                    faceNormal,
+                    IN.rootWS,
+                    IN.extra.x,
+                    IN.extra2.y,
+                    IN.extra.y,
+                    IN.extra.w,
+                    _ColorSourceMode,
+                    paletteRgb,
+                    terrainInf,
+                    _RegionalVariationScale,
+                    varStr,
+                    maxHsv,
+                    _GlobalGrassTint.rgb,
+                    _GlobalGrassIntensity,
+                    _GlobalGrassSaturation,
+                    _RootBlendStrength,
+                    _RootBlendHeight,
+                    _ColorBlendStart,
+                    _ColorBlendEnd,
+                    _DistanceColorBlendStrength,
+                    _RootNormalBlendStrength,
+                    _DistanceNormalBlendStrength,
+                    _MeshHasBakedTerrainColor,
+                    _FallbackGrassColor.rgb,
+                    _DistanceFadeEnabled,
+                    _DistanceFadeStart,
+                    _DistanceFadeEnd,
+                    _DistanceFadeVariation,
+                    _DebugVisualizationMode,
+                    _CurrentLodBand,
+                    _LodBandCount,
+                    IN.extra2.z,
+                    _ContinuousFieldEnabled,
+                    covSample,
+                    _HasGrassCoverageMap,
+                    meanVegColor,
+                    _GroundCoverageStrength,
+                    _GroundPaletteInfluence,
+                    _NearGroundCoverageWeight,
+                    baseColor,
+                    occlusion,
+                    finalNormalWS
+                );
+
+                if (_DebugVisualizationMode > 0.5)
+                {
+                    return half4(baseColor, 1.0);
+                }
+
+                InputData inputData = (InputData)0;
+                inputData.positionWS = GetCameraRelativePositionWS(IN.positionWS);
+                inputData.normalWS = finalNormalWS;
+                inputData.viewDirectionWS = GetWorldSpaceNormalizeViewDir(inputData.positionWS);
+                #if defined(REQUIRES_VERTEX_SHADOW_COORD_INTERPOLATOR)
+                    inputData.shadowCoord = IN.shadowCoord;
+                #elif defined(MAIN_LIGHT_CALCULATE_SHADOWS)
+                    inputData.shadowCoord = TransformWorldToShadowCoord(inputData.positionWS);
+                #else
+                    inputData.shadowCoord = float4(0, 0, 0, 0);
+                #endif
+                inputData.fogCoord = IN.extra.z;
+                inputData.bakedGI = SAMPLE_GI(0, IN.vertexSH, finalNormalWS);
+                inputData.normalizedScreenSpaceUV = GetNormalizedScreenSpaceUV(IN.positionCS);
+                inputData.shadowMask = half4(1, 1, 1, 1);
+
+                SurfaceData surfaceData = (SurfaceData)0;
+                surfaceData.albedo = baseColor;
+                surfaceData.metallic = 0.0;
+                surfaceData.specular = half3(0.0, 0.0, 0.0);
+                surfaceData.smoothness = _Smoothness;
+                surfaceData.normalTS = half3(0, 0, 1);
+                surfaceData.occlusion = occlusion;
+                surfaceData.emission = half3(0, 0, 0);
+                surfaceData.alpha = 1.0;
+
+                half4 litColor = UniversalFragmentPBR(inputData, surfaceData);
+                litColor.rgb = MixFog(litColor.rgb, inputData.fogCoord);
+                return litColor;
+            }
+            ENDHLSL
+        }
+
+        // =========================================================================
+        // Pass 1: DepthOnly (sincronizado com vento, preenchimento e encolhimento de LOD)
+        // =========================================================================
+        Pass
+        {
+            Name "DepthOnly"
+            Tags { "LightMode" = "DepthOnly" }
+            ZWrite On
+            ColorMask R
+            Cull Off
+
+            HLSLPROGRAM
+            #pragma target 4.5
+            #pragma multi_compile_local _ _GRASS_COMPACT_INSTANCES
+            #pragma vertex VertDepth
+            #pragma fragment FragDepth
+
+            struct Attributes
+            {
+                float4 positionOS : POSITION;
+                float3 normalOS   : NORMAL;
+                float4 color      : COLOR;
+                float4 uv1        : TEXCOORD1;
+                float4 uv2        : TEXCOORD2;
+                float4 uv3        : TEXCOORD3;
+                float4 uv4        : TEXCOORD4;
+                uint instanceID   : SV_InstanceID;
+            };
+
+            struct Varyings
+            {
+                float4 positionCS : SV_POSITION;
+            };
+
+            Varyings VertDepth(Attributes IN)
+            {
+                ReconstructedBladeVertex v = ReconstructGrassVertex(IN.positionOS.xyz, IN.normalOS, IN.color, IN.uv1, IN.uv2, IN.uv3, IN.uv4, IN.instanceID);
+                Varyings OUT;
+                OUT.positionCS = TransformWorldToHClip(GetCameraRelativePositionWS(v.positionWS));
+                return OUT;
+            }
+
+            half FragDepth(Varyings IN) : SV_Target
+            {
+                return IN.positionCS.z;
+            }
+            ENDHLSL
+        }
+
+        // =========================================================================
+        // Pass 2: DepthNormals (sincronizado com vento, preenchimento e encolhimento de LOD)
+        // =========================================================================
+        Pass
+        {
+            Name "DepthNormals"
+            Tags { "LightMode" = "DepthNormals" }
+            ZWrite On
+            Cull Off
+
+            HLSLPROGRAM
+            #pragma target 4.5
+            #pragma multi_compile_local _ _GRASS_COMPACT_INSTANCES
+            #pragma vertex VertDepthNormals
+            #pragma fragment FragDepthNormals
+
+            struct Attributes
+            {
+                float4 positionOS : POSITION;
+                float3 normalOS   : NORMAL;
+                float4 color      : COLOR;
+                float4 uv1        : TEXCOORD1;
+                float4 uv2        : TEXCOORD2;
+                float4 uv3        : TEXCOORD3;
+                float4 uv4        : TEXCOORD4;
+                uint instanceID   : SV_InstanceID;
+            };
+
+            struct Varyings
+            {
+                float4 positionCS : SV_POSITION;
+                float3 normalWS   : TEXCOORD0;
+            };
+
+            Varyings VertDepthNormals(Attributes IN)
+            {
+                ReconstructedBladeVertex v = ReconstructGrassVertex(IN.positionOS.xyz, IN.normalOS, IN.color, IN.uv1, IN.uv2, IN.uv3, IN.uv4, IN.instanceID);
+                Varyings OUT;
+                OUT.positionCS = TransformWorldToHClip(GetCameraRelativePositionWS(v.positionWS));
+                OUT.normalWS = v.normalWS;
+                return OUT;
+            }
+
+            float4 FragDepthNormals(Varyings IN, bool isFrontFace : SV_IsFrontFace) : SV_Target
+            {
+                float3 n = isFrontFace ? IN.normalWS : -IN.normalWS;
+                return float4(NormalizeNormalPerPixel(n), 0.0);
+            }
+            ENDHLSL
+        }
+    }
+}

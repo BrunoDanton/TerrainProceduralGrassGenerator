@@ -24,6 +24,18 @@ Material:
   m_SavedProperties:
     serializedVersion: 3
     m_TexEnvs:
+    - _GrassPaletteLUT:
+        m_Texture: {fileID: 0}
+        m_Scale: {x: 1, y: 1}
+        m_Offset: {x: 0, y: 0}
+    - _TerrainColorMap:
+        m_Texture: {fileID: 2800000, guid: 6249d21746afab747854ed271977fd11, type: 3}
+        m_Scale: {x: 1, y: 1}
+        m_Offset: {x: 0, y: 0}
+    - _TerrainNormalMap:
+        m_Texture: {fileID: 2800000, guid: ca390f4fddd81d34fa9e66c211e01c2e, type: 3}
+        m_Scale: {x: 1, y: 1}
+        m_Offset: {x: 0, y: 0}
     - unity_Lightmaps:
         m_Texture: {fileID: 0}
         m_Scale: {x: 1, y: 1}
@@ -38,14 +50,42 @@ Material:
         m_Offset: {x: 0, y: 0}
     m_Ints: []
     m_Floats:
+    - _ColorBlendEnd: 90
+    - _ColorBlendStart: 10
+    - _ColorSourceMode: 2
+    - _DebugVisualizationMode: 0
+    - _DistanceColorBlendStrength: 1
+    - _DistanceFadeEnabled: 1
+    - _DistanceFadeEnd: 90
+    - _DistanceFadeStart: 50
+    - _DistanceFadeVariation: 0
+    - _DistanceNormalBlendStrength: 0.507
+    - _GlobalGrassIntensity: 1.082
+    - _GlobalGrassSaturation: 0.993
+    - _GrassPaletteCount: 1
+    - _HasTerrainColorMap: 1
+    - _HasTerrainNormalMap: 1
     - _InteractionRadius: 3
+    - _MeshHasBakedTerrainColor: 0
+    - _NormalBlendStrength: 0.6
     - _QueueControl: 0
     - _QueueOffset: 0
+    - _RegionalVariationScale: 12
+    - _RootBlendHeight: 1
+    - _RootBlendStrength: 0.877
+    - _RootNormalBlendStrength: 0.53
     - _Smoothness: 0.2
+    - _TerrainColorInfluence: 0.35
     - _WindStrength: 0.5
     m_Colors:
-    - _InteractionPos: {r: 0, g: 0, b: 0, a: 1}
-    - _WindParams: {r: 0.70710677, g: 0.3, b: 0.70710677, a: 10.6044035}
+    - _FallbackGrassColor: {r: 1, g: 1, b: 1, a: 1}
+    - _GlobalGrassTint: {r: 1, g: 1, b: 1, a: 1}
+    - _InteractionPos: {r: 0, g: 0, b: 0, a: 0}
+    - _MaxHsvShifts: {r: 0.04, g: 0.12, b: 0.16, a: 0}
+    - _TerrainWorldPosition: {r: 0, g: 0, b: 0, a: 0}
+    - _TerrainWorldSize: {r: 1000, g: 600, b: 1000, a: 0}
+    - _VariationStrengths: {r: 0.16, g: 0.12, b: 0.08, a: 0}
+    - _WindParams: {r: 0.70710677, g: 0.3, b: 0.70710677, a: 8.436023}
   m_BuildTextureStacks: []
   m_AllowLocking: 1
 --- !u!114 &8847275549474602113
