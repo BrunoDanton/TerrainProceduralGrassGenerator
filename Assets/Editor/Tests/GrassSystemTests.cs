@@ -4856,6 +4856,295 @@ public class GrassSystemTests
         }
     }
 
+    [Test]
+    public void Sprint04_HabitatWeights_UniformEnvironmentConvergesToExactNormalizedRatio()
+    {
+        // Terreno plano 64×64 m com 100% Camada 0, altitude uniforme (2 m) e inclinação uniforme (0°)
+        TerrainData td = new TerrainData
+        {
+            heightmapResolution = 65,
+            alphamapResolution = 32,
+            size = new Vector3(64f, 20f, 64f)
+        };
+        float[,] flatHeights = new float[65, 65];
+        for (int z = 0; z < 65; z++)
+            for (int x = 0; x < 65; x++)
+                flatHeights[z, x] = 2f / 20f; // 2 m exatos em todo o terreno
+        td.SetHeights(0, 0, flatHeights);
+
+        TerrainLayer l0 = new TerrainLayer { tileSize = new Vector2(4f, 4f) };
+        td.terrainLayers = new[] { l0 };
+        float[,,] allLayer0 = new float[32, 32, 1];
+        for (int z = 0; z < 32; z++)
+            for (int x = 0; x < 32; x++)
+                allLayer0[z, x, 0] = 1f;
+        td.SetAlphamaps(0, 0, allLayer0);
+
+        GameObject terrainGo = new GameObject("Sprint04_UniformHabitatStats");
+        Terrain terrain = terrainGo.AddComponent<Terrain>();
+        terrain.terrainData = td;
+
+        try
+        {
+            TerrainDataProcessor proc = new TerrainDataProcessor();
+            Assert.IsTrue(proc.TryInitialize(terrain));
+
+            List<GrassLayerConfig> layers = new List<GrassLayerConfig> { new GrassLayerConfig(0, true) };
+            List<BladeSegment> segs = new List<BladeSegment> { new BladeSegment(0.03f, 0.5f) };
+
+            GrassDistributionSettings settings = new GrassDistributionSettings
+            {
+                ChunkSize = 32,
+                GrassDensity = 2,
+                TargetBladesPerSquareMeter = 12f,
+                DistributionMode = GrassDistributionMode.Clumps,
+                DistributionVersion = GrassDistributionVersion.ProgressiveV2,
+                LeafDispersion = 0.2f,
+                MinTextureWeight = 0.1f,
+                NoiseSpaceMode = GrassNoiseSpaceMode.WorldMeters,
+                PerlinWorldScaleMeters = 24f,
+                ClumpingWorldScaleMeters = 12f,
+                MinimumAcceptableNoise = 0f,
+                TerrainNormalBlend = 0.7f,
+                MinScaleMultiplier = 1f,
+                MaxScaleMultiplier = 1f,
+                HasTerrainColorMap = true,
+                Seed = 2027
+            };
+
+            BladeType MakeUniformSpecies(string name, float weight, bool activeRules)
+            {
+                BladeType bt = new BladeType(name, new Vector2(0.06f, 0.7f), 5f, segs);
+                bt.Appearance.SpeciesWeight = weight;
+                if (activeRules)
+                {
+                    bt.HabitatSettings.LayerWeights = new List<GrassSpeciesLayerWeight> { new GrassSpeciesLayerWeight(0, 1f) };
+                    bt.HabitatSettings.UseAltitudeFilter = true;
+                    bt.HabitatSettings.MinAltitudeMeters = 0f;
+                    bt.HabitatSettings.MaxAltitudeMeters = 10f;
+                    bt.HabitatSettings.AltitudeCurve = AnimationCurve.Constant(0f, 1f, 1f);
+                    bt.HabitatSettings.UseSlopeFilter = true;
+                    bt.HabitatSettings.MinSlopeDegrees = 0f;
+                    bt.HabitatSettings.MaxSlopeDegrees = 35f;
+                    bt.HabitatSettings.SlopeCurve = AnimationCurve.Constant(0f, 1f, 1f);
+                }
+                return bt;
+            }
+
+            // 1. Pesos 2:1 em ambiente uniforme -> convergência estrita para 66,67% ± 2,0% (e 0 chamadas de Acos)
+            List<BladeType> twoActive = new List<BladeType> { MakeUniformSpecies("S0", 2f, true), MakeUniformSpecies("S1", 1f, true) };
+            GrassDistributionSampler sampler2 = new GrassDistributionSampler(proc, layers, twoActive, settings);
+            Assert.IsTrue(sampler2.HasAnyHabitatRules);
+            Assert.IsFalse(sampler2.AnySpeciesNeedsSlopeAcos, "Curvas de inclinação constantes devem rejeitar via cosseno sem Mathf.Acos.");
+
+            List<GrassBladeSample> batch2 = new List<GrassBladeSample>(12000);
+            sampler2.SampleCellRangeProgressive(0, 64, 0, 64, 0f, 1f, batch2, out _, out _);
+            Assert.Greater(batch2.Count, 8000, "Amostra estatística deve superar 8.000 tufos.");
+
+            int c0 = 0, c1 = 0;
+            for (int i = 0; i < batch2.Count; i++)
+            {
+                if (batch2[i].BladeTypeIndex == 0) c0++; else c1++;
+            }
+            float ratio0 = c0 / (float)batch2.Count;
+            Assert.AreEqual(2f / 3f, ratio0, 0.02f, $"Em ambiente uniforme, pesos 2:1 devem convergir para 66,67% ± 2% (obtido {ratio0:P2}).");
+
+            // 2. Pesos 3:2:1 em ambiente uniforme -> convergência para 50,0% / 33,33% / 16,67% (± 2,0%)
+            List<BladeType> threeActive = new List<BladeType>
+            {
+                MakeUniformSpecies("T0", 3f, true),
+                MakeUniformSpecies("T1", 2f, true),
+                MakeUniformSpecies("T2", 1f, true)
+            };
+            GrassDistributionSampler sampler3 = new GrassDistributionSampler(proc, layers, threeActive, settings);
+            List<GrassBladeSample> batch3 = new List<GrassBladeSample>(12000);
+            sampler3.SampleCellRangeProgressive(0, 64, 0, 64, 0f, 1f, batch3, out _, out _);
+            Assert.Greater(batch3.Count, 8000);
+
+            int[] cnt3 = new int[3];
+            for (int i = 0; i < batch3.Count; i++) cnt3[batch3[i].BladeTypeIndex]++;
+            Assert.AreEqual(3f / 6f, cnt3[0] / (float)batch3.Count, 0.02f, "Peso 3/6 deve convergir para 50,0% ± 2%.");
+            Assert.AreEqual(2f / 6f, cnt3[1] / (float)batch3.Count, 0.02f, "Peso 2/6 deve convergir para 33,33% ± 2%.");
+            Assert.AreEqual(1f / 6f, cnt3[2] / (float)batch3.Count, 0.02f, "Peso 1/6 deve convergir para 16,67% ± 2%.");
+
+            // 3. Paridade numérica entre regras pré-compiladas (LUT + cosseno) e EvaluateHabitatMultiplier original
+            BladeType curved = MakeUniformSpecies("Curved", 1.5f, true);
+            curved.HabitatSettings.AltitudeCurve = GrassSpeciesHabitatSettings.CreateSmoothBandCurve(0.25f, 0.25f);
+            curved.HabitatSettings.SlopeCurve = GrassSpeciesHabitatSettings.CreateSmoothBandCurve(0.2f, 0.3f);
+            GrassDistributionSampler curvedSampler = new GrassDistributionSampler(proc, layers, new List<BladeType> { curved }, settings);
+            Assert.IsTrue(curvedSampler.AnySpeciesNeedsSlopeAcos, "Curva de inclinação não-constante deve ativar cálculo preguiçoso de ângulo.");
+
+            float[] compiledOut = new float[1];
+            float[] alphaBuf = new float[] { 1f };
+            float[] testAlts = { -1f, 0.5f, 2f, 5f, 9f, 11f };
+            float[] testSlopes = { 0f, 5f, 18f, 30f, 35f, 50f };
+            for (int a = 0; a < testAlts.Length; a++)
+            {
+                for (int s = 0; s < testSlopes.Length; s++)
+                {
+                    float rad = testSlopes[s] * Mathf.Deg2Rad;
+                    Vector3 n = new Vector3(Mathf.Sin(rad), Mathf.Cos(rad), 0f);
+                    float refW = 1.5f * curved.HabitatSettings.EvaluateHabitatMultiplier(alphaBuf, 1, testAlts[a], testSlopes[s]);
+                    float gotSum = curvedSampler.EvaluateHabitatWeightsAt(0.5f, 0.5f, testAlts[a], n, compiledOut);
+                    Assert.AreEqual(refW, gotSum, 0.015f, $"Paridade compilado vs referência falhou em alt={testAlts[a]}, slope={testSlopes[s]}°.");
+                }
+            }
+        }
+        finally
+        {
+            Object.DestroyImmediate(terrainGo);
+            Object.DestroyImmediate(td);
+            Object.DestroyImmediate(l0);
+        }
+    }
+
+    [Test]
+    public void Sprint04_HabitatCoverageAndMeanColor_PreserveDistinctNearFarBiomeAppearance()
+    {
+        // Encosta 64×64 m com 2 biomas bem distintos + paredão proibido:
+        // - Prado verde (X < 20 m, Camada 0): folhas largas (0.11 m) e altas (0.95 m), paleta GreenMeadow
+        // - Encosta seca (X 44..52 m, Camada 1): folhas finas (0.03 m) e curtas (0.40 m), paleta DryVegetation
+        // - Paredão íngreme (X >= 55 m): inclinação ~61°, proibido para ambas
+        TerrainData td = new TerrainData
+        {
+            heightmapResolution = 65,
+            alphamapResolution = 64,
+            size = new Vector3(64f, 40f, 64f)
+        };
+        float[,] heights = new float[65, 65];
+        for (int z = 0; z < 65; z++)
+        {
+            for (int x = 0; x < 65; x++)
+            {
+                float yMeters = x <= 52 ? (x / 52f) * 14f : 14f + (x - 52) * 1.9f;
+                heights[z, x] = Mathf.Clamp01(yMeters / 40f);
+            }
+        }
+        td.SetHeights(0, 0, heights);
+
+        TerrainLayer l0 = new TerrainLayer { tileSize = new Vector2(4f, 4f) };
+        TerrainLayer l1 = new TerrainLayer { tileSize = new Vector2(4f, 4f) };
+        td.terrainLayers = new[] { l0, l1 };
+
+        float[,,] alphas = new float[64, 64, 2];
+        for (int z = 0; z < 64; z++)
+        {
+            for (int x = 0; x < 64; x++)
+            {
+                float blend = Mathf.Clamp01((x - 20f) / 24f);
+                alphas[z, x, 0] = 1f - blend;
+                alphas[z, x, 1] = blend;
+            }
+        }
+        td.SetAlphamaps(0, 0, alphas);
+
+        GameObject terrainGo = new GameObject("Sprint04_BiomeNearFarParity");
+        Terrain terrain = terrainGo.AddComponent<Terrain>();
+        terrain.terrainData = td;
+        GrassCoverageMapGenerator.CoverageGenerationResult maps = default;
+
+        try
+        {
+            TerrainDataProcessor proc = new TerrainDataProcessor();
+            Assert.IsTrue(proc.TryInitialize(terrain));
+
+            List<GrassLayerConfig> layers = new List<GrassLayerConfig> { new GrassLayerConfig(0, true), new GrassLayerConfig(1, true) };
+            List<BladeSegment> segs = new List<BladeSegment> { new BladeSegment(0.03f, 0.5f) };
+
+            BladeType meadowSp = new BladeType("PradoVerdeLargo", new Vector2(0.11f, 0.95f), 5f, segs, GrassAppearancePreset.GreenMeadow);
+            meadowSp.HabitatSettings.LayerWeights = new List<GrassSpeciesLayerWeight> { new GrassSpeciesLayerWeight(0, 1f) };
+            meadowSp.HabitatSettings.UseSlopeFilter = true;
+            meadowSp.HabitatSettings.MinSlopeDegrees = 0f;
+            meadowSp.HabitatSettings.MaxSlopeDegrees = 35f;
+
+            BladeType drySp = new BladeType("EncostaSecaFina", new Vector2(0.03f, 0.40f), 5f, segs, GrassAppearancePreset.DryVegetation);
+            drySp.HabitatSettings.LayerWeights = new List<GrassSpeciesLayerWeight> { new GrassSpeciesLayerWeight(1, 1f) };
+            drySp.HabitatSettings.UseSlopeFilter = true;
+            drySp.HabitatSettings.MinSlopeDegrees = 0f;
+            drySp.HabitatSettings.MaxSlopeDegrees = 40f;
+
+            List<BladeType> species = new List<BladeType> { meadowSp, drySp };
+            GrassDistributionSettings settings = new GrassDistributionSettings
+            {
+                ChunkSize = 32,
+                GrassDensity = 2,
+                TargetBladesPerSquareMeter = 12f,
+                DistributionMode = GrassDistributionMode.Clumps,
+                DistributionVersion = GrassDistributionVersion.ProgressiveV2,
+                LeafDispersion = 0.25f,
+                MinTextureWeight = 0.1f,
+                NoiseSpaceMode = GrassNoiseSpaceMode.WorldMeters,
+                PerlinWorldScaleMeters = 24f,
+                ClumpingWorldScaleMeters = 12f,
+                MinimumAcceptableNoise = 0f,
+                TerrainNormalBlend = 0.7f,
+                MinScaleMultiplier = 1f,
+                MaxScaleMultiplier = 1f,
+                HasTerrainColorMap = true,
+                Seed = 2027
+            };
+
+            maps = GrassCoverageMapGenerator.GenerateFullMaps(proc, layers, species, settings, resolution: 64, generateMeanColorMap: true);
+            Assert.IsNotNull(maps.CoverageMap);
+            Assert.IsNotNull(maps.MeanColorMap);
+
+            // Amostra cobertura (R), altura relativa (G) e máscara (A) nos 3 regimes
+            Color covMeadow = maps.CoverageMap.GetPixel(10, 32);
+            Color covTrans = maps.CoverageMap.GetPixel(32, 32);
+            Color covDry = maps.CoverageMap.GetPixel(48, 32);
+            Color covCliff = maps.CoverageMap.GetPixel(60, 32);
+
+            Assert.AreEqual(1f, covMeadow.a, 1e-4f);
+            Assert.AreEqual(1f, covDry.a, 1e-4f);
+            Assert.AreEqual(0f, covCliff.a, 1e-4f, "Paredão sem espécies elegíveis deve manter A=0.");
+
+            Assert.Greater(covMeadow.r, covDry.r + 0.08f,
+                $"Prado com folhas largas deve gerar cobertura projetada maior que encosta seca de folhas finas (prado={covMeadow.r:F3}, seca={covDry.r:F3}).");
+            Assert.Greater(covMeadow.g, covDry.g + 0.15f,
+                $"Prado alto deve gravar altura relativa (G) maior que encosta seca baixa (prado={covMeadow.g:F3}, seca={covDry.g:F3}).");
+            Assert.Greater(covTrans.r, covDry.r, "Transição deve apresentar cobertura intermediária acima da encosta seca.");
+            Assert.Less(covTrans.r, covMeadow.r, "Transição deve apresentar cobertura intermediária abaixo do prado largo.");
+
+            // Amostra cor distante no MeanColorMap (resolução 64×64)
+            Color meanMeadow = maps.MeanColorMap.GetPixel(10, 32);
+            Color meanTrans = maps.MeanColorMap.GetPixel(32, 32);
+            Color meanDry = maps.MeanColorMap.GetPixel(48, 32);
+
+            Color expectedMeadow = meadowSp.Appearance.EvaluateMeanVegetationColor();
+            Color expectedDry = drySp.Appearance.EvaluateMeanVegetationColor();
+
+            Assert.AreEqual(expectedMeadow.r, meanMeadow.r, 0.03f, "MeanColorMap no prado puro deve refletir a cor da espécie GreenMeadow.");
+            Assert.AreEqual(expectedMeadow.g, meanMeadow.g, 0.03f);
+            Assert.AreEqual(expectedDry.r, meanDry.r, 0.03f, "MeanColorMap na encosta seca pura deve refletir a cor da espécie DryVegetation.");
+            Assert.AreEqual(expectedDry.g, meanDry.g, 0.03f);
+
+            float greennessMeadow = meanMeadow.g - meanMeadow.r;
+            float greennessTrans = meanTrans.g - meanTrans.r;
+            float greennessDry = meanDry.g - meanDry.r;
+            Assert.Greater(greennessMeadow, greennessDry + 0.08f,
+                $"MeanColorMap deve preservar o contraste cromático entre prado verde (G-R={greennessMeadow:F3}) e encosta seca (G-R={greennessDry:F3}).");
+            Assert.Greater(greennessTrans, greennessDry, "Transição deve ter croma intermediário acima da encosta seca.");
+            Assert.Less(greennessTrans, greennessMeadow, "Transição deve ter croma intermediário abaixo do prado verde.");
+
+            // Atualização regional (UpdateCoverageRegion) deve preservar exatamente os mesmos valores ponderados por habitat
+            Bounds dryBounds = new Bounds(new Vector3(48f, 10f, 32f), new Vector3(6f, 20f, 6f));
+            Assert.IsTrue(GrassCoverageMapGenerator.UpdateCoverageRegion(maps.CoverageMap, maps.MeanColorMap, dryBounds, proc, layers, species, settings));
+            Color covDryAfterRegion = maps.CoverageMap.GetPixel(48, 32);
+            Color meanDryAfterRegion = maps.MeanColorMap.GetPixel(48, 32);
+            Assert.AreEqual(covDry.r, covDryAfterRegion.r, 0.015f, "UpdateCoverageRegion deve manter a mesma cobertura ponderada por habitat.");
+            Assert.AreEqual(meanDry.r, meanDryAfterRegion.r, 0.015f, "UpdateCoverageRegion deve manter a mesma cor média ponderada por habitat.");
+        }
+        finally
+        {
+            if (maps.CoverageMap != null) Object.DestroyImmediate(maps.CoverageMap);
+            if (maps.MeanColorMap != null) Object.DestroyImmediate(maps.MeanColorMap);
+            Object.DestroyImmediate(terrainGo);
+            Object.DestroyImmediate(td);
+            Object.DestroyImmediate(l0);
+            Object.DestroyImmediate(l1);
+        }
+    }
+
     private static int CountLitPixels(Texture2D tex, int xMin, int xMax, int yMin, int yMax, out int minX, out int maxX, out int minY, out int maxY)
     {
         int count = 0;

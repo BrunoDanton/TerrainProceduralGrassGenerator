@@ -92,6 +92,32 @@ public class GrassDistributionSampler
     private static readonly Comparison<GrassBladeSample> _speciesAndLodComparison = CompareBySpeciesAndLodPriority;
     private static readonly Comparison<GrassBladeSample> _cellAndAttemptComparison = CompareByCellAndAttempt;
 
+    private const int HabitatCurveLutSize = 65;
+
+    private struct CompiledHabitatRule
+    {
+        public bool Valid;
+        public float BaseWeight;
+        public bool HasLayerRules;
+        public int[] LayerIndices;
+        public float[] LayerWeights;
+        public bool UseAltitude;
+        public float MinAlt;
+        public float MaxAlt;
+        public float InvAltSpan;
+        public bool HasNonConstantAltCurve;
+        public float AltConstantValue;
+        public float[] AltCurveLut;
+        public bool UseSlope;
+        public float CosMaxSlope;
+        public float CosMinSlope;
+        public float MinSlopeDeg;
+        public float InvSlopeSpan;
+        public bool HasNonConstantSlopeCurve;
+        public float SlopeConstantValue;
+        public float[] SlopeCurveLut;
+    }
+
     private readonly TerrainDataProcessor _terrainProcessor;
     private readonly List<BladeType> _bladeTypes;
     private readonly GrassDistributionSettings _settings;
@@ -99,6 +125,9 @@ public class GrassDistributionSampler
     private readonly float _totalSpeciesWeight;
     private readonly float _weightedAverageBladesPerClump;
     private readonly bool _hasAnyHabitatRules;
+    private readonly bool _anySpeciesUsesLayerRules;
+    private readonly bool _anySpeciesNeedsSlopeAcos;
+    private readonly CompiledHabitatRule[] _compiledHabitatRules;
     private readonly float[] _habitatWeightsScratch;
     private readonly float[] _alphamapWeightsScratch;
     private byte[] _densityMapR;
@@ -110,6 +139,7 @@ public class GrassDistributionSampler
     public GrassDistributionSettings Settings => _settings;
     public float WeightedAverageBladesPerClump => _weightedAverageBladesPerClump;
     public bool HasAnyHabitatRules => _hasAnyHabitatRules;
+    public bool AnySpeciesNeedsSlopeAcos => _anySpeciesNeedsSlopeAcos;
     public int DensityMapCacheBytes => _densityMapR != null ? _densityMapR.Length : 0;
     public int LastDensityRegionUpdatedTexels => _lastDensityRegionUpdatedTexels;
     public long TotalCandidatesEvaluated { get; private set; }
@@ -141,27 +171,43 @@ public class GrassDistributionSampler
         float weightSum = 0f;
         float weightedBlades = 0f;
         bool anyHabitat = false;
-        if (_bladeTypes != null && _bladeTypes.Count > 0)
+        int alphamapLayerCount = _terrainProcessor != null ? _terrainProcessor.AlphamapLayers : 0;
+        int speciesCount = _bladeTypes != null ? _bladeTypes.Count : 0;
+        _compiledHabitatRules = new CompiledHabitatRule[speciesCount];
+        bool anyLayerRules = false;
+        bool anyNeedsSlopeAcos = false;
+
+        if (_bladeTypes != null && speciesCount > 0)
         {
-            for (int i = 0; i < _bladeTypes.Count; i++)
+            for (int i = 0; i < speciesCount; i++)
             {
-                if (_bladeTypes[i] == null) continue;
-                float w = Mathf.Max(0.05f, _bladeTypes[i].SpeciesWeight);
+                BladeType bt = _bladeTypes[i];
+                if (bt == null) continue;
+                float w = Mathf.Max(0.05f, bt.SpeciesWeight);
                 int bpc = _settings.DistributionMode == GrassDistributionMode.Clumps
-                    ? _bladeTypes[i].ClumpSettings.BladesPerClump
+                    ? bt.ClumpSettings.BladesPerClump
                     : 1;
                 weightSum += w;
                 weightedBlades += w * bpc;
-                if (_bladeTypes[i].HabitatSettings.HasActiveRules)
+
+                GrassSpeciesHabitatSettings hab = bt.HabitatSettings;
+                if (hab.HasActiveRules)
                     anyHabitat = true;
+
+                CompiledHabitatRule compiled = CompileHabitatRule(w, hab, alphamapLayerCount);
+                _compiledHabitatRules[i] = compiled;
+                if (compiled.HasLayerRules) anyLayerRules = true;
+                if (compiled.UseSlope && compiled.HasNonConstantSlopeCurve) anyNeedsSlopeAcos = true;
             }
         }
 
         _totalSpeciesWeight = Mathf.Max(0.05f, weightSum);
         _weightedAverageBladesPerClump = Mathf.Max(1f, weightedBlades / _totalSpeciesWeight);
         _hasAnyHabitatRules = anyHabitat;
-        _habitatWeightsScratch = new float[_bladeTypes != null ? Mathf.Max(1, _bladeTypes.Count) : 1];
-        _alphamapWeightsScratch = new float[_terrainProcessor != null ? Mathf.Max(1, _terrainProcessor.AlphamapLayers) : 1];
+        _anySpeciesUsesLayerRules = anyLayerRules;
+        _anySpeciesNeedsSlopeAcos = anyNeedsSlopeAcos;
+        _habitatWeightsScratch = new float[Mathf.Max(1, speciesCount)];
+        _alphamapWeightsScratch = new float[Mathf.Max(1, alphamapLayerCount)];
         RefreshDensityMapCache();
     }
 
@@ -1203,9 +1249,130 @@ public class GrassDistributionSampler
         return yawRoll * (Mathf.PI * 2f);
     }
 
+    private static CompiledHabitatRule CompileHabitatRule(float baseWeight, GrassSpeciesHabitatSettings hab, int alphamapLayerCount)
+    {
+        CompiledHabitatRule rule = new CompiledHabitatRule
+        {
+            Valid = true,
+            BaseWeight = baseWeight,
+            AltConstantValue = 1f,
+            SlopeConstantValue = 1f
+        };
+
+        if (hab == null)
+            return rule;
+
+        List<GrassSpeciesLayerWeight> lw = hab.LayerWeights;
+        if (lw != null && lw.Count > 0 && alphamapLayerCount > 0)
+        {
+            rule.HasLayerRules = true;
+            int validCount = 0;
+            for (int i = 0; i < lw.Count; i++)
+            {
+                int idx = lw[i].LayerIndex;
+                if (idx >= 0 && idx < alphamapLayerCount && lw[i].Weight > 0f)
+                    validCount++;
+            }
+
+            if (validCount > 0)
+            {
+                rule.LayerIndices = new int[validCount];
+                rule.LayerWeights = new float[validCount];
+                int write = 0;
+                for (int i = 0; i < lw.Count; i++)
+                {
+                    int idx = lw[i].LayerIndex;
+                    if (idx >= 0 && idx < alphamapLayerCount && lw[i].Weight > 0f)
+                    {
+                        rule.LayerIndices[write] = idx;
+                        rule.LayerWeights[write] = lw[i].Weight;
+                        write++;
+                    }
+                }
+            }
+        }
+
+        if (hab.UseAltitudeFilter)
+        {
+            rule.UseAltitude = true;
+            rule.MinAlt = Mathf.Min(hab.MinAltitudeMeters, hab.MaxAltitudeMeters);
+            rule.MaxAlt = Mathf.Max(hab.MinAltitudeMeters, hab.MaxAltitudeMeters);
+            float span = rule.MaxAlt - rule.MinAlt;
+            rule.InvAltSpan = span > 1e-4f ? (1f / span) : 0f;
+            rule.AltCurveLut = CompileCurveLut65(hab.AltitudeCurve, out rule.HasNonConstantAltCurve, out rule.AltConstantValue);
+        }
+
+        if (hab.UseSlopeFilter)
+        {
+            rule.UseSlope = true;
+            float minSlope = Mathf.Min(hab.MinSlopeDegrees, hab.MaxSlopeDegrees);
+            float maxSlope = Mathf.Max(hab.MinSlopeDegrees, hab.MaxSlopeDegrees);
+            // cos(θ) é estritamente decrescente em [0°, 90°]: θ ∈ [min, max] ⇔ normalY ∈ [cos(max), cos(min)]
+            rule.CosMinSlope = Mathf.Cos(minSlope * Mathf.Deg2Rad);
+            rule.CosMaxSlope = Mathf.Cos(maxSlope * Mathf.Deg2Rad);
+            rule.MinSlopeDeg = minSlope;
+            float span = maxSlope - minSlope;
+            rule.InvSlopeSpan = span > 1e-4f ? (1f / span) : 0f;
+            rule.SlopeCurveLut = CompileCurveLut65(hab.SlopeCurve, out rule.HasNonConstantSlopeCurve, out rule.SlopeConstantValue);
+        }
+
+        return rule;
+    }
+
+    private static float[] CompileCurveLut65(AnimationCurve curve, out bool isNonConstant, out float constantValue)
+    {
+        if (curve == null || curve.length == 0)
+        {
+            isNonConstant = false;
+            constantValue = 1f;
+            return null;
+        }
+
+        float[] lut = new float[HabitatCurveLutSize];
+        float invMax = 1f / (HabitatCurveLutSize - 1);
+        float minV = float.MaxValue;
+        float maxV = float.MinValue;
+
+        for (int i = 0; i < HabitatCurveLutSize; i++)
+        {
+            float v = Mathf.Clamp01(curve.Evaluate(i * invMax));
+            lut[i] = v;
+            if (v < minV) minV = v;
+            if (v > maxV) maxV = v;
+        }
+
+        if (maxV - minV <= 1e-4f)
+        {
+            isNonConstant = false;
+            constantValue = (minV + maxV) * 0.5f;
+            return null;
+        }
+
+        isNonConstant = true;
+        constantValue = 1f;
+        return lut;
+    }
+
+    public static float EvaluateLut65(float[] lut, float t)
+    {
+        if (lut == null || lut.Length < 2)
+            return 1f;
+
+        float scaled = Mathf.Clamp01(t) * (lut.Length - 1);
+        int idx = (int)scaled;
+        if (idx >= lut.Length - 1)
+            return lut[lut.Length - 1];
+
+        float frac = scaled - idx;
+        return lut[idx] + (lut[idx + 1] - lut[idx]) * frac;
+    }
+
     /// <summary>
-    /// Avalia os pesos efetivos de todas as espécies no ponto ambiental informado (camadas + altitude + inclinação),
-    /// retornando a soma total de pesos elegíveis (0 quando nenhuma espécie é elegível naquele ponto).
+    /// Avalia os pesos efetivos de todas as espécies no ponto ambiental informado usando regras pré-compiladas:
+    /// - Rejeição rápida de inclinação por cosseno (normal.y ∈ [cos(max), cos(min)]), evitando Mathf.Acos quando a curva é constante;
+    /// - Curvas de altitude e inclinação avaliadas por LUT de 65 amostras com interpolação linear (zero GC, pronto para Burst/Jobs);
+    /// - Amostragem bilinear das camadas executada somente quando ao menos uma espécie possui regras de camada.
+    /// Retorna a soma total de pesos elegíveis (0 quando nenhuma espécie é elegível naquele ponto).
     /// </summary>
     public float EvaluateHabitatWeightsAt(
         float normalizedX,
@@ -1214,31 +1381,110 @@ public class GrassDistributionSampler
         Vector3 terrainNormal,
         float[] destinationSpeciesWeights)
     {
-        if (_bladeTypes == null || _bladeTypes.Count == 0 || destinationSpeciesWeights == null)
+        if (_compiledHabitatRules == null || _compiledHabitatRules.Length == 0 || destinationSpeciesWeights == null)
             return 0f;
 
         int layerCount = _terrainProcessor != null ? _terrainProcessor.AlphamapLayers : 0;
-        if (layerCount > 0 && _alphamapWeightsScratch.Length >= layerCount)
+        if (_anySpeciesUsesLayerRules && layerCount > 0 && _alphamapWeightsScratch.Length >= layerCount)
         {
             _terrainProcessor.SampleAlphamapWeightsBilinear(normalizedX, normalizedZ, _alphamapWeightsScratch);
         }
 
-        float slopeDegrees = Mathf.Acos(Mathf.Clamp(terrainNormal.y, -1f, 1f)) * Mathf.Rad2Deg;
+        float clampedNormalY = Mathf.Clamp(terrainNormal.y, -1f, 1f);
+        bool slopeDegComputed = false;
+        float slopeDegrees = 0f;
         float totalWeight = 0f;
-        int n = Mathf.Min(_bladeTypes.Count, destinationSpeciesWeights.Length);
+        int n = Mathf.Min(_compiledHabitatRules.Length, destinationSpeciesWeights.Length);
 
         for (int i = 0; i < n; i++)
         {
-            BladeType bt = _bladeTypes[i];
-            if (bt == null)
+            CompiledHabitatRule rule = _compiledHabitatRules[i];
+            if (!rule.Valid)
             {
                 destinationSpeciesWeights[i] = 0f;
                 continue;
             }
 
-            float baseW = Mathf.Max(0.05f, bt.SpeciesWeight);
-            float habitatMult = bt.HabitatSettings.EvaluateHabitatMultiplier(_alphamapWeightsScratch, layerCount, altitudeMeters, slopeDegrees);
-            float eff = baseW * habitatMult;
+            float factor = 1f;
+
+            if (rule.HasLayerRules)
+            {
+                int[] indices = rule.LayerIndices;
+                if (indices == null || indices.Length == 0)
+                {
+                    destinationSpeciesWeights[i] = 0f;
+                    continue;
+                }
+
+                float[] lWeights = rule.LayerWeights;
+                float layerAffinity = 0f;
+                for (int k = 0; k < indices.Length; k++)
+                {
+                    layerAffinity += _alphamapWeightsScratch[indices[k]] * lWeights[k];
+                }
+
+                if (layerAffinity <= 1e-6f)
+                {
+                    destinationSpeciesWeights[i] = 0f;
+                    continue;
+                }
+                factor *= layerAffinity >= 1f ? 1f : layerAffinity;
+            }
+
+            if (rule.UseAltitude)
+            {
+                if (altitudeMeters < rule.MinAlt || altitudeMeters > rule.MaxAlt)
+                {
+                    destinationSpeciesWeights[i] = 0f;
+                    continue;
+                }
+
+                float altMult = rule.HasNonConstantAltCurve
+                    ? EvaluateLut65(rule.AltCurveLut, rule.InvAltSpan > 0f ? (altitudeMeters - rule.MinAlt) * rule.InvAltSpan : 0.5f)
+                    : rule.AltConstantValue;
+
+                factor *= altMult;
+                if (factor <= 1e-6f)
+                {
+                    destinationSpeciesWeights[i] = 0f;
+                    continue;
+                }
+            }
+
+            if (rule.UseSlope)
+            {
+                // Comparação direta por cosseno (normalY = cos(θ)) rejeita imediatamente sem chamar Mathf.Acos
+                if (clampedNormalY < rule.CosMaxSlope - 1e-6f || clampedNormalY > rule.CosMinSlope + 1e-6f)
+                {
+                    destinationSpeciesWeights[i] = 0f;
+                    continue;
+                }
+
+                float slopeMult;
+                if (rule.HasNonConstantSlopeCurve)
+                {
+                    if (!slopeDegComputed)
+                    {
+                        slopeDegrees = Mathf.Acos(clampedNormalY) * Mathf.Rad2Deg;
+                        slopeDegComputed = true;
+                    }
+                    float t = rule.InvSlopeSpan > 0f ? (slopeDegrees - rule.MinSlopeDeg) * rule.InvSlopeSpan : 0.5f;
+                    slopeMult = EvaluateLut65(rule.SlopeCurveLut, t);
+                }
+                else
+                {
+                    slopeMult = rule.SlopeConstantValue;
+                }
+
+                factor *= slopeMult;
+                if (factor <= 1e-6f)
+                {
+                    destinationSpeciesWeights[i] = 0f;
+                    continue;
+                }
+            }
+
+            float eff = rule.BaseWeight * factor;
             destinationSpeciesWeights[i] = eff;
             totalWeight += eff;
         }

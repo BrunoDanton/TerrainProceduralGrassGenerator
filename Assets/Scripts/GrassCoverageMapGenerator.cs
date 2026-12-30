@@ -30,6 +30,7 @@ public static class GrassCoverageMapGenerator
     private static float[] _speciesProjAreasScratch = new float[GrassPaletteLutBuilder.MaxSupportedSpecies];
     private static float[] _speciesNormHeightsScratch = new float[GrassPaletteLutBuilder.MaxSupportedSpecies];
     private static Color[] _speciesMeanColorsScratch = new Color[GrassPaletteLutBuilder.MaxSupportedSpecies];
+    private static float[] _habitatEvalScratch = new float[GrassPaletteLutBuilder.MaxSupportedSpecies];
 
     public struct CoverageGenerationResult
     {
@@ -118,6 +119,9 @@ public static class GrassCoverageMapGenerator
                 0, res - 1,
                 rowStart, rowEnd - 1,
                 expectedClumpsPerM2,
+                speciesProjAreas,
+                speciesNormHeights,
+                bladeTypes.Count,
                 weightedMeanProjArea,
                 weightedMeanNormHeight,
                 regionalVariationScale,
@@ -208,7 +212,7 @@ public static class GrassCoverageMapGenerator
             settings,
             out float[] speciesWeights,
             out float[] speciesProjAreas,
-            out float[] _,
+            out float[] speciesNormHeights,
             out Color[] speciesMeanColors,
             out float totalWeight,
             out float weightedMeanProjArea,
@@ -229,12 +233,16 @@ public static class GrassCoverageMapGenerator
         // Avalia somente os texels do retângulo sujo (+1 texel de borda para o filtro 3×3) no buffer regional reutilizável
         EvaluateCoveragePatchRaw(
             terrainProcessor,
+            sampler,
             settings,
             res,
             rawX0, rawX1,
             rawZ0, rawZ1,
             patchW,
             expectedClumpsPerM2,
+            speciesProjAreas,
+            speciesNormHeights,
+            bladeTypes.Count,
             weightedMeanProjArea,
             weightedMeanNormHeight,
             regionalVariationScale,
@@ -284,6 +292,7 @@ public static class GrassCoverageMapGenerator
                     terrainProcessor,
                     sampler,
                     bladeTypes,
+                    speciesProjAreas,
                     speciesMeanColors,
                     weightedMeanColor,
                     mRes,
@@ -432,6 +441,9 @@ public static class GrassCoverageMapGenerator
         int x0, int x1,
         int z0, int z1,
         float expectedClumpsPerM2,
+        float[] speciesProjAreas,
+        float[] speciesNormHeights,
+        int speciesCount,
         float weightedMeanProjArea,
         float weightedMeanNormHeight,
         float regionalScale,
@@ -444,6 +456,9 @@ public static class GrassCoverageMapGenerator
         float invRes = 1f / Mathf.Max(1, res);
         float minWeight = settings.MinTextureWeight;
         float safeRegScale = Mathf.Max(0.5f, regionalScale);
+        bool useLocalHabitat = sampler != null && sampler.HasAnyHabitatRules && speciesProjAreas != null && speciesNormHeights != null && speciesCount > 0;
+        if (useLocalHabitat && _habitatEvalScratch.Length < speciesCount)
+            _habitatEvalScratch = new float[speciesCount];
 
         // Densidade projetada base (m² de vegetação por m² de terreno): Beer-Lambert evita saturação por contagem bruta
         float baseProjectedAreaPerM2 = Mathf.Max(0f, expectedClumpsPerM2 * weightedMeanProjArea);
@@ -476,21 +491,39 @@ public static class GrassCoverageMapGenerator
                     continue;
                 }
 
-                if (sampler != null && sampler.HasAnyHabitatRules)
+                float localProjAreaPerM2 = baseProjectedAreaPerM2;
+                float localNormHeight = weightedMeanNormHeight;
+
+                if (useLocalHabitat)
                 {
                     Vector3 sampleWorld = new Vector3(worldX, 0f, worldZ);
                     float altY = proc.GetSampledHeight(sampleWorld);
                     sampleWorld.y = altY;
                     Vector3 normal = proc.GetInterpolatedNormalWorld(sampleWorld);
-                    if (sampler.EvaluateHabitatWeightsAt(u, v, altY, normal, _speciesWeightsScratch) <= 1e-6f)
+                    float sumW = sampler.EvaluateHabitatWeightsAt(u, v, altY, normal, _habitatEvalScratch);
+                    if (sumW <= 1e-6f)
                     {
                         outPixels[rowBase + x] = new Color32(0, 0, (byte)Mathf.RoundToInt(regVar * 255f), 0);
                         continue;
                     }
+
+                    // Pondera área projetada e altura relativa pelos pesos ambientais locais das espécies elegíveis
+                    float areaAccum = 0f;
+                    float heightAccum = 0f;
+                    for (int s = 0; s < speciesCount; s++)
+                    {
+                        float w = _habitatEvalScratch[s];
+                        if (w <= 0f) continue;
+                        areaAccum += w * speciesProjAreas[s];
+                        heightAccum += w * speciesNormHeights[s];
+                    }
+                    float invSumW = 1f / sumW;
+                    localProjAreaPerM2 = Mathf.Max(0f, expectedClumpsPerM2 * (areaAccum * invSumW));
+                    localNormHeight = heightAccum * invSumW;
                 }
 
                 float noiseFactor = EvaluateContinuousNoiseFactor(u, v, worldX, worldZ, settings);
-                float localAreaDensity = baseProjectedAreaPerM2 * noiseFactor * densityMask;
+                float localAreaDensity = localProjAreaPerM2 * noiseFactor * densityMask;
                 float covR = localAreaDensity > 0.0001f ? (1f - Mathf.Exp(-localAreaDensity)) : 0f;
                 covR = Mathf.Clamp01(covR);
 
@@ -498,7 +531,7 @@ public static class GrassCoverageMapGenerator
                 allowedCount++;
 
                 byte rByte = (byte)Mathf.RoundToInt(covR * 255f);
-                byte gByte = (byte)Mathf.RoundToInt(Mathf.Clamp01(weightedMeanNormHeight * (0.85f + 0.30f * regVar)) * 255f);
+                byte gByte = (byte)Mathf.RoundToInt(Mathf.Clamp01(localNormHeight * (0.85f + 0.30f * regVar)) * 255f);
                 byte bByte = (byte)Mathf.RoundToInt(regVar * 255f);
                 outPixels[rowBase + x] = new Color32(rByte, gByte, bByte, 255);
             }
@@ -594,6 +627,51 @@ public static class GrassCoverageMapGenerator
         return tex;
     }
 
+    private static Color32 EvaluateLocalHabitatMeanColor32(
+        TerrainDataProcessor proc,
+        GrassDistributionSampler sampler,
+        int speciesCount,
+        float[] speciesProjAreas,
+        Color[] speciesMeanColors,
+        Color weightedMeanColor,
+        Color32 globalMean32,
+        float u,
+        float v,
+        float worldX,
+        float worldZ)
+    {
+        Vector3 sampleWorld = new Vector3(worldX, 0f, worldZ);
+        float altY = proc.GetSampledHeight(sampleWorld);
+        sampleWorld.y = altY;
+        Vector3 normal = proc.GetInterpolatedNormalWorld(sampleWorld);
+
+        float sumW = sampler.EvaluateHabitatWeightsAt(u, v, altY, normal, _habitatEvalScratch);
+        if (sumW <= 1e-6f)
+            return globalMean32;
+
+        float rSum = 0f, gSum = 0f, bSum = 0f, cwSum = 0f;
+        for (int s = 0; s < speciesCount; s++)
+        {
+            float w = _habitatEvalScratch[s];
+            if (w <= 0f) continue;
+            float area = speciesProjAreas != null && s < speciesProjAreas.Length ? Mathf.Max(0.001f, speciesProjAreas[s]) : 1f;
+            float areaW = w * area;
+            Color sc = speciesMeanColors[s];
+            rSum += sc.r * areaW;
+            gSum += sc.g * areaW;
+            bSum += sc.b * areaW;
+            cwSum += areaW;
+        }
+
+        if (cwSum <= 1e-6f)
+            return globalMean32;
+
+        Color localMean = new Color(rSum / cwSum, gSum / cwSum, bSum / cwSum, 1f);
+        Color32 c32 = (Color32)localMean;
+        c32.a = 255;
+        return c32;
+    }
+
     private static void FillMeanColorRect(
         TerrainDataProcessor proc,
         GrassDistributionSampler sampler,
@@ -612,7 +690,8 @@ public static class GrassCoverageMapGenerator
         Color32 globalMean32 = (Color32)weightedMeanColor;
         globalMean32.a = 255;
 
-        if (bladeTypes.Count <= 1)
+        int speciesCount = bladeTypes.Count;
+        if (speciesCount <= 1)
         {
             for (int z = z0; z <= z1; z++)
             {
@@ -626,6 +705,32 @@ public static class GrassCoverageMapGenerator
         }
 
         float invRes = 1f / Mathf.Max(1, res);
+        bool useLocalHabitat = sampler != null && sampler.HasAnyHabitatRules;
+        if (useLocalHabitat)
+        {
+            if (_habitatEvalScratch.Length < speciesCount)
+                _habitatEvalScratch = new float[speciesCount];
+
+            Vector3 terrainPos = proc.TerrainPosition;
+            Vector3 terrainSize = proc.TerrainSize;
+            for (int z = z0; z <= z1; z++)
+            {
+                float v = (z + 0.5f) * invRes;
+                float worldZ = terrainPos.z + v * terrainSize.z;
+                int rowBase = z * res;
+
+                for (int x = x0; x <= x1; x++)
+                {
+                    float u = (x + 0.5f) * invRes;
+                    float worldX = terrainPos.x + u * terrainSize.x;
+                    pixels[rowBase + x] = EvaluateLocalHabitatMeanColor32(
+                        proc, sampler, speciesCount, speciesProjAreas, speciesMeanColors,
+                        weightedMeanColor, globalMean32, u, v, worldX, worldZ);
+                }
+            }
+            return;
+        }
+
         int tWidth = Mathf.Max(1, proc.TerrainWidth);
         int tHeight = Mathf.Max(1, proc.TerrainHeight);
 
@@ -641,7 +746,7 @@ public static class GrassCoverageMapGenerator
                 int cellX = Mathf.Clamp(Mathf.FloorToInt(u * tWidth), 0, tWidth - 1);
 
                 // Combina média ponderada global com a espécie localmente sorteada para preservar manchas multi-espécie
-                int localSp = Mathf.Clamp(sampler.SelectSpeciesIndexForCell(cellX, cellZ, 0), 0, bladeTypes.Count - 1);
+                int localSp = Mathf.Clamp(sampler.SelectSpeciesIndexForCell(cellX, cellZ, 0), 0, speciesCount - 1);
                 Color blended = Color.Lerp(weightedMeanColor, speciesMeanColors[localSp], 0.35f);
                 blended.a = 1f;
                 pixels[rowBase + x] = (Color32)blended;
@@ -651,12 +756,16 @@ public static class GrassCoverageMapGenerator
 
     private static void EvaluateCoveragePatchRaw(
         TerrainDataProcessor proc,
+        GrassDistributionSampler sampler,
         GrassDistributionSettings settings,
         int res,
         int rawX0, int rawX1,
         int rawZ0, int rawZ1,
         int patchW,
         float expectedClumpsPerM2,
+        float[] speciesProjAreas,
+        float[] speciesNormHeights,
+        int speciesCount,
         float weightedMeanProjArea,
         float weightedMeanNormHeight,
         float regionalScale,
@@ -667,6 +776,10 @@ public static class GrassCoverageMapGenerator
         float invRes = 1f / Mathf.Max(1, res);
         float minWeight = settings.MinTextureWeight;
         float safeRegScale = Mathf.Max(0.5f, regionalScale);
+        bool useLocalHabitat = sampler != null && sampler.HasAnyHabitatRules && speciesProjAreas != null && speciesNormHeights != null && speciesCount > 0;
+        if (useLocalHabitat && _habitatEvalScratch.Length < speciesCount)
+            _habitatEvalScratch = new float[speciesCount];
+
         float baseProjectedAreaPerM2 = Mathf.Max(0f, expectedClumpsPerM2 * weightedMeanProjArea);
 
         for (int z = rawZ0; z <= rawZ1; z++)
@@ -689,19 +802,51 @@ public static class GrassCoverageMapGenerator
                     continue;
                 }
 
-                float densityMask = SampleDensityMapDirect(settings.DensityMap, u, v);
+                float densityMask = sampler != null
+                    ? sampler.SampleDensityMaskNormalized(u, v)
+                    : SampleDensityMapDirect(settings.DensityMap, u, v);
                 if (densityMask <= 0.0001f)
                 {
                     patchOut[localRow + (x - rawX0)] = new Color32(0, 0, (byte)Mathf.RoundToInt(regVar * 255f), 0);
                     continue;
                 }
 
+                float localProjAreaPerM2 = baseProjectedAreaPerM2;
+                float localNormHeight = weightedMeanNormHeight;
+
+                if (useLocalHabitat)
+                {
+                    Vector3 sampleWorld = new Vector3(worldX, 0f, worldZ);
+                    float altY = proc.GetSampledHeight(sampleWorld);
+                    sampleWorld.y = altY;
+                    Vector3 normal = proc.GetInterpolatedNormalWorld(sampleWorld);
+                    float sumW = sampler.EvaluateHabitatWeightsAt(u, v, altY, normal, _habitatEvalScratch);
+                    if (sumW <= 1e-6f)
+                    {
+                        patchOut[localRow + (x - rawX0)] = new Color32(0, 0, (byte)Mathf.RoundToInt(regVar * 255f), 0);
+                        continue;
+                    }
+
+                    float areaAccum = 0f;
+                    float heightAccum = 0f;
+                    for (int s = 0; s < speciesCount; s++)
+                    {
+                        float w = _habitatEvalScratch[s];
+                        if (w <= 0f) continue;
+                        areaAccum += w * speciesProjAreas[s];
+                        heightAccum += w * speciesNormHeights[s];
+                    }
+                    float invSumW = 1f / sumW;
+                    localProjAreaPerM2 = Mathf.Max(0f, expectedClumpsPerM2 * (areaAccum * invSumW));
+                    localNormHeight = heightAccum * invSumW;
+                }
+
                 float noiseFactor = EvaluateContinuousNoiseFactor(u, v, worldX, worldZ, settings);
-                float localAreaDensity = baseProjectedAreaPerM2 * noiseFactor * densityMask;
+                float localAreaDensity = localProjAreaPerM2 * noiseFactor * densityMask;
                 float covR = localAreaDensity > 0.0001f ? Mathf.Clamp01(1f - Mathf.Exp(-localAreaDensity)) : 0f;
 
                 byte rByte = (byte)Mathf.RoundToInt(covR * 255f);
-                byte gByte = (byte)Mathf.RoundToInt(Mathf.Clamp01(weightedMeanNormHeight * (0.85f + 0.30f * regVar)) * 255f);
+                byte gByte = (byte)Mathf.RoundToInt(Mathf.Clamp01(localNormHeight * (0.85f + 0.30f * regVar)) * 255f);
                 byte bByte = (byte)Mathf.RoundToInt(regVar * 255f);
                 patchOut[localRow + (x - rawX0)] = new Color32(rByte, gByte, bByte, 255);
             }
@@ -831,6 +976,7 @@ public static class GrassCoverageMapGenerator
         TerrainDataProcessor proc,
         GrassDistributionSampler sampler,
         List<BladeType> bladeTypes,
+        float[] speciesProjAreas,
         Color[] speciesMeanColors,
         Color weightedMeanColor,
         int res,
@@ -841,7 +987,8 @@ public static class GrassCoverageMapGenerator
         Color32 globalMean32 = (Color32)weightedMeanColor;
         globalMean32.a = 255;
 
-        if (bladeTypes.Count <= 1)
+        int speciesCount = bladeTypes.Count;
+        if (speciesCount <= 1)
         {
             for (int z = z0; z <= z1; z++)
             {
@@ -853,6 +1000,32 @@ public static class GrassCoverageMapGenerator
         }
 
         float invRes = 1f / Mathf.Max(1, res);
+        bool useLocalHabitat = sampler != null && sampler.HasAnyHabitatRules;
+        if (useLocalHabitat)
+        {
+            if (_habitatEvalScratch.Length < speciesCount)
+                _habitatEvalScratch = new float[speciesCount];
+
+            Vector3 terrainPos = proc.TerrainPosition;
+            Vector3 terrainSize = proc.TerrainSize;
+            for (int z = z0; z <= z1; z++)
+            {
+                float v = (z + 0.5f) * invRes;
+                float worldZ = terrainPos.z + v * terrainSize.z;
+                int rowBase = z * res;
+
+                for (int x = x0; x <= x1; x++)
+                {
+                    float u = (x + 0.5f) * invRes;
+                    float worldX = terrainPos.x + u * terrainSize.x;
+                    pixelsNative[rowBase + x] = EvaluateLocalHabitatMeanColor32(
+                        proc, sampler, speciesCount, speciesProjAreas, speciesMeanColors,
+                        weightedMeanColor, globalMean32, u, v, worldX, worldZ);
+                }
+            }
+            return;
+        }
+
         int tWidth = Mathf.Max(1, proc.TerrainWidth);
         int tHeight = Mathf.Max(1, proc.TerrainHeight);
 
@@ -866,7 +1039,7 @@ public static class GrassCoverageMapGenerator
             {
                 float u = (x + 0.5f) * invRes;
                 int cellX = Mathf.Clamp(Mathf.FloorToInt(u * tWidth), 0, tWidth - 1);
-                int localSp = Mathf.Clamp(sampler.SelectSpeciesIndexForCell(cellX, cellZ, 0), 0, bladeTypes.Count - 1);
+                int localSp = Mathf.Clamp(sampler.SelectSpeciesIndexForCell(cellX, cellZ, 0), 0, speciesCount - 1);
                 Color blended = Color.Lerp(weightedMeanColor, speciesMeanColors[localSp], 0.35f);
                 blended.a = 1f;
                 pixelsNative[rowBase + x] = (Color32)blended;
