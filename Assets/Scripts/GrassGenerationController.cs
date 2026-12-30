@@ -157,6 +157,10 @@ public class GrassGenerationController : MonoBehaviour
     private static readonly int _windParamsId = Shader.PropertyToID("_WindParams");
     private static readonly int _interactionPosId = Shader.PropertyToID("_InteractionPos");
     private static readonly int _interactionRadiusId = Shader.PropertyToID("_InteractionRadius");
+    private static readonly int _grassInteractorCountId = Shader.PropertyToID("_GrassInteractorCount");
+    private static readonly int _grassInteractorPosRadiusId = Shader.PropertyToID("_GrassInteractorPosRadius");
+    private static readonly int _grassInteractorVelStrengthId = Shader.PropertyToID("_GrassInteractorVelStrength");
+    private static readonly int _grassInteractorShapeParamsId = Shader.PropertyToID("_GrassInteractorShapeParams");
 
     private static readonly int _terrainColorMapId = Shader.PropertyToID("_TerrainColorMap");
     private static readonly int _hasTerrainColorMapId = Shader.PropertyToID("_HasTerrainColorMap");
@@ -276,6 +280,10 @@ public class GrassGenerationController : MonoBehaviour
     private readonly Vector4[] _widthCurvePointsBuffer = new Vector4[GrassLodSettings.MaxSupportedBands];
     private readonly Vector4[] _smoothLodBandParamsBuffer = new Vector4[GrassLodSettings.MaxSupportedBands];
     private readonly Vector4[] _smoothLodTransitionWindowsBuffer = new Vector4[GrassLodSettings.MaxSupportedBands];
+    private readonly Vector4[] _interactorPosRadiusBuffer = new Vector4[GrassInteractionManager.MaxGpuInteractors];
+    private readonly Vector4[] _interactorVelStrengthBuffer = new Vector4[GrassInteractionManager.MaxGpuInteractors];
+    private readonly Vector4[] _interactorShapeParamsBuffer = new Vector4[GrassInteractionManager.MaxGpuInteractors];
+    public int ActiveInteractorCount { get; private set; }
     private readonly Plane[] _streamingFrustumPlanes = new Plane[6];
     private Vector3 _prevRuntimeCamPos;
     private bool _hasPrevRuntimeCamPos;
@@ -406,8 +414,10 @@ public class GrassGenerationController : MonoBehaviour
 
         if (!_canInteract)
         {
+            ActiveInteractorCount = 0;
             SetVectorOnActiveMaterials(_interactionPosId, DisabledInteractionPos);
             SetFloatOnActiveMaterials(_interactionRadiusId, 0f);
+            SetFloatOnActiveMaterials(_grassInteractorCountId, 0f);
         }
         else
         {
@@ -505,8 +515,10 @@ public class GrassGenerationController : MonoBehaviour
         }
         else
         {
+            ActiveInteractorCount = 0;
             SetVectorOnActiveMaterials(_interactionPosId, DisabledInteractionPos);
             SetFloatOnActiveMaterials(_interactionRadiusId, 0f);
+            SetFloatOnActiveMaterials(_grassInteractorCountId, 0f);
         }
 
         if (!_isIndirectActive && _terrainPropertyBlock != null)
@@ -2532,6 +2544,29 @@ public class GrassGenerationController : MonoBehaviour
         {
             SetVectorOnActiveMaterials(_interactionPosId, DisabledInteractionPos);
             SetFloatOnActiveMaterials(_interactionRadiusId, 0f);
+        }
+
+        // Atualiza buffer multi-interator (até 16 interatores com formato, velocidade e direção; 0 GC/frame)
+        Camera refCam = GetActiveReferenceCamera();
+        Vector3 refPos = refCam != null ? refCam.transform.position : (_playerTransform != null ? _playerTransform.position : transform.position);
+        int count = GrassInteractionManager.FillGpuInteractorBuffers(
+            refPos,
+            _interactorPosRadiusBuffer,
+            _interactorVelStrengthBuffer,
+            _interactorShapeParamsBuffer,
+            legacyFallbackTransform: _playerTransform,
+            legacyEnabled: _canInteract,
+            legacyRadius: _interactionRadius,
+            legacyStrength: _interactionStrength);
+        ActiveInteractorCount = count;
+
+        Material indMat = _indirectRenderer != null ? _indirectRenderer.IndirectMaterial : null;
+        if (indMat != null)
+        {
+            indMat.SetFloat(_grassInteractorCountId, count);
+            indMat.SetVectorArray(_grassInteractorPosRadiusId, _interactorPosRadiusBuffer);
+            indMat.SetVectorArray(_grassInteractorVelStrengthId, _interactorVelStrengthBuffer);
+            indMat.SetVectorArray(_grassInteractorShapeParamsId, _interactorShapeParamsBuffer);
         }
     }
 

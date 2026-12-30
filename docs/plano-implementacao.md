@@ -122,11 +122,12 @@ O épico [#17](https://github.com/BrunoDanton/TerrainProceduralGrassGenerator/is
 
 ### Sprint 11 · Implementar colisão e deformação dinâmica da grama · [#18](https://github.com/BrunoDanton/TerrainProceduralGrassGenerator/issues/18)
 
-- [ ] Registrar múltiplos GrassInteractor simultâneos com colisores de esfera, cápsula e caixa.
-- [ ] Combinar as influências na GPU conforme direção, velocidade e profundidade de penetração, inclusive com objetos parados.
-- [ ] Aplicar a rigidez e o limite de inclinação de cada espécie, preservando raízes, vento, torção e transições de LOD.
-- [ ] Validar no CampoMultibioma com a esfera jogável, objetos sobrepostos e remoção de objetos. Testar interação ligada e desligada.
-- [ ] Anexar sequência visual e testes reproduzíveis de raízes fixas e deformação local.
+- [x] Registrar múltiplos GrassInteractor simultâneos com colisores de esfera, cápsula e caixa.
+- [x] Combinar as influências na GPU conforme direção, velocidade e profundidade de penetração, inclusive com objetos parados.
+- [x] Aplicar a rigidez e o limite de inclinação de cada espécie, preservando raízes, vento, torção e transições de LOD.
+- [x] Validar no CampoMultibioma com a esfera jogável, objetos sobrepostos e remoção de objetos. Testar interação ligada e desligada.
+- [x] Anexar sequência visual e testes reproduzíveis de raízes fixas e deformação local.
+- **Aceite** — concluído em [docs/validacao/sprint-11/README.md](validacao/sprint-11/README.md): **85/85 Edit Mode** e **18/18 Play Mode** aprovados (**`103/103`**), `GrassInteractor` (`[ExecuteAlways]`, `Sphere`/`Capsule`/`Box`) + `GrassInteractionManager` (top-16 por proximidade, `0 B` GC/frame, referência CPU idêntica ao shader), integração com a esfera jogável (`GrassBallController` + velocidade real), **`52.702` pixels exclusivos de vegetação deformados (`22,87%`)** por 3 interatores simultâneos invisíveis ([multi-interactor-deformation.png](validacao/sprint-11/multi-interactor-deformation.png)) e benchmark Full HD estável (`GPU 4,68/5,47 ms`, `CPU 4,87/11,78 ms`, `Wall p95 13,85 ms`, `5,44 MiB`, `0` quadros vazios).
 
 ### Sprint 12 · Implementar rastros e recuperação elástica da vegetação · [#19](https://github.com/BrunoDanton/TerrainProceduralGrassGenerator/issues/19)
 

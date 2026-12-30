@@ -11,6 +11,7 @@ public sealed class GrassBallController
 
     public GameObject BallObject { get; private set; }
     public Transform BallTransform => BallObject != null ? BallObject.transform : null;
+    public GrassInteractor BallInteractor { get; private set; }
     public float FollowDistance { get; set; } = 6.2f;
     public Vector3 HorizontalVelocity => _velocityXZ;
 
@@ -69,6 +70,12 @@ public sealed class GrassBallController
         }
 
         BallObject.transform.position = ClampToTerrainSurface(terrain, spawnPos, 0f);
+        BallInteractor = BallObject.GetComponent<GrassInteractor>() ?? BallObject.AddComponent<GrassInteractor>();
+        BallInteractor.Shape = GrassInteractorShape.Sphere;
+        BallInteractor.Radius = 2.8f;
+        BallInteractor.Strength = 1.6f;
+        BallInteractor.VelocityInfluence = 0.85f;
+        BallInteractor.MaxSpeedReference = 12f;
         ResetMotion();
         return BallObject;
     }
@@ -86,6 +93,7 @@ public sealed class GrassBallController
             else
                 Object.DestroyImmediate(BallObject);
             BallObject = null;
+            BallInteractor = null;
         }
         ResetMotion();
     }
@@ -160,6 +168,9 @@ public sealed class GrassBallController
 
         Vector3 nextPos = BallObject.transform.position + _velocityXZ * dt;
         BallObject.transform.position = ClampToTerrainSurface(terrain, nextPos, _heightOffset);
+
+        if (BallInteractor != null)
+            BallInteractor.SetExternalVelocity(_velocityXZ + Vector3.up * _verticalVelocity);
 
         float speedMag = _velocityXZ.magnitude;
         if (speedMag > 0.02f)

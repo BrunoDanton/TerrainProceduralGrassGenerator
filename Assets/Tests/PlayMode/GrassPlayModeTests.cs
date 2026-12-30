@@ -1094,12 +1094,14 @@ public class GrassPlayModeTests
             var colorField = typeof(GrassGenerationController).GetField("_colorSourceMode", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
             var streamField = typeof(GrassGenerationController).GetField("_enableProximityStreaming", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
             var debugField = typeof(GrassGenerationController).GetField("_debugVisualizationMode", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+            var minNoiseField = typeof(GrassGenerationController).GetField("_minimumAcceptableNoise", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
 
             modeField.SetValue(ctrl, GrassRenderingMode.IndirectInstanced);
             fmtField.SetValue(ctrl, GrassInstanceFormat.Compact16Bytes);
             colorField.SetValue(ctrl, GrassColorSourceMode.PalettePlusTerrain);
             streamField.SetValue(ctrl, false);
-            debugField.SetValue(ctrl, GrassDebugVisualizationMode.UnlitFinalColor); // Iluminação constante
+            debugField.SetValue(ctrl, GrassDebugVisualizationMode.UnlitFinalColor);
+            minNoiseField.SetValue(ctrl, 0f); // Iluminação constante
 
             ctrl.SetWindRuntime(false, 0f); // Vento desligado para isolar popping
             ctrl.LodSettings.ApplyPreset(GrassLodPreset.LushField9Bands, targetFadeEnd: 160f, nearMultiplier: 1f);
@@ -1345,12 +1347,14 @@ public class GrassPlayModeTests
             var colorField = typeof(GrassGenerationController).GetField("_colorSourceMode", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
             var streamField = typeof(GrassGenerationController).GetField("_enableProximityStreaming", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
             var debugField = typeof(GrassGenerationController).GetField("_debugVisualizationMode", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+            var minNoiseField = typeof(GrassGenerationController).GetField("_minimumAcceptableNoise", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
 
             modeField.SetValue(ctrl, GrassRenderingMode.IndirectInstanced);
             fmtField.SetValue(ctrl, GrassInstanceFormat.Compact16Bytes);
             colorField.SetValue(ctrl, GrassColorSourceMode.PalettePlusTerrain);
             streamField.SetValue(ctrl, false);
             debugField.SetValue(ctrl, GrassDebugVisualizationMode.UnlitFinalColor);
+            minNoiseField.SetValue(ctrl, 0f);
 
             ctrl.SetWindRuntime(false, 0f);
             ctrl.LodSettings.ApplyPreset(GrassLodPreset.LushField9Bands, targetFadeEnd: 120f, nearMultiplier: 1f);
@@ -1460,6 +1464,150 @@ public class GrassPlayModeTests
             Object.Destroy(texOd);
             Object.Destroy(camGo);
             DestroyTerrainBundle(terrainGo, td, layers, texs);
+        }
+    }
+
+    [UnityTest]
+    public IEnumerator Sprint11_PlayMode_MultiInteractorGpuDeformation_AndBallVelocitySync()
+    {
+        GrassInteractionManager.ClearAllForTesting();
+        GrassInteractionManager.GlobalInteractionEnabled = true;
+
+        CreateSlopedDisplacedTerrain(Vector3.zero, new Vector3(128f, 8f, 128f), out var terrainGo, out Terrain terrain, out var td, out var layers, out var texs);
+        GameObject camGo = new GameObject("Sprint11_Cam");
+        Camera cam = camGo.AddComponent<Camera>();
+        cam.tag = "MainCamera";
+        cam.clearFlags = CameraClearFlags.SolidColor;
+        cam.backgroundColor = Color.black;
+        float gyCenter = terrain.SampleHeight(new Vector3(32f, 0f, 54f));
+        camGo.transform.position = new Vector3(32f, gyCenter + 3.5f, 44f);
+        camGo.transform.LookAt(new Vector3(32f, gyCenter + 0.3f, 55f));
+
+        RenderTexture rt = new RenderTexture(160, 90, 24, RenderTextureFormat.ARGB32);
+        Texture2D texBase = new Texture2D(160, 90, TextureFormat.RGBA32, false);
+        Texture2D texMulti = new Texture2D(160, 90, TextureFormat.RGBA32, false);
+
+        GameObject interA = null;
+        GameObject interB = null;
+        GameObject interC = null;
+        GrassDemoController demo = null;
+
+        try
+        {
+            GrassGenerationController ctrl = terrainGo.AddComponent<GrassGenerationController>();
+            ctrl.InjectDefaultTestData();
+            ctrl.SetReferenceCamera(cam);
+
+            var modeField = typeof(GrassGenerationController).GetField("_renderingMode", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+            var fmtField = typeof(GrassGenerationController).GetField("_instanceFormat", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+            var colorField = typeof(GrassGenerationController).GetField("_colorSourceMode", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+            var streamField = typeof(GrassGenerationController).GetField("_enableProximityStreaming", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+            var debugField = typeof(GrassGenerationController).GetField("_debugVisualizationMode", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+            var minNoiseField = typeof(GrassGenerationController).GetField("_minimumAcceptableNoise", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+
+            modeField.SetValue(ctrl, GrassRenderingMode.IndirectInstanced);
+            fmtField.SetValue(ctrl, GrassInstanceFormat.Compact16Bytes);
+            colorField.SetValue(ctrl, GrassColorSourceMode.PalettePlusTerrain);
+            streamField.SetValue(ctrl, false);
+            debugField.SetValue(ctrl, GrassDebugVisualizationMode.UnlitFinalColor);
+            minNoiseField.SetValue(ctrl, 0f);
+
+            ctrl.SetWindRuntime(false, 0f);
+            ctrl.GenerateGrass();
+            yield return null;
+
+            // 1. Captura baseline sem interatores (apenas vegetação, terreno oculto para medir deformação pura!)
+            terrain.drawHeightmap = false;
+            ctrl.SetPlayerInteraction(null, false);
+            yield return null;
+            cam.targetTexture = rt;
+            cam.Render();
+            RenderTexture.active = rt;
+            texBase.ReadPixels(new Rect(0, 0, 160, 90), 0, 0);
+            texBase.Apply();
+            RenderTexture.active = null;
+            cam.targetTexture = null;
+
+            // 2. Spawna 3 interatores invisíveis na metade com grama (x < 64) -> nenhum mesh visível contamina os pixels!
+            float gy = terrain.SampleHeight(new Vector3(32f, 0f, 54f));
+            interA = new GameObject("Interactor_Sphere");
+            interA.transform.position = new Vector3(29f, gy + 0.4f, 53f);
+            var cA = interA.AddComponent<GrassInteractor>();
+            cA.Shape = GrassInteractorShape.Sphere;
+            cA.Radius = 3.5f;
+            cA.Strength = 2.5f;
+            cA.SetExternalVelocity(new Vector3(8f, 0f, 0f));
+
+            interB = new GameObject("Interactor_Capsule");
+            interB.transform.position = new Vector3(32f, gy + 0.4f, 55f);
+            var cB = interB.AddComponent<GrassInteractor>();
+            cB.Shape = GrassInteractorShape.Capsule;
+            cB.Radius = 3.0f;
+            cB.CapsuleHalfHeight = 1.5f;
+            cB.Strength = 2.5f;
+
+            interC = new GameObject("Interactor_Box");
+            interC.transform.position = new Vector3(35f, gy + 0.4f, 53f);
+            var cC = interC.AddComponent<GrassInteractor>();
+            cC.Shape = GrassInteractorShape.Box;
+            cC.Radius = 2.5f;
+            cC.BoxHalfExtents = new Vector3(1.2f, 1.0f, 2.0f);
+            cC.Strength = 2.5f;
+
+            ctrl.SetPlayerInteraction(interA.transform, true, 3.5f, 2.5f);
+            yield return null;
+
+            Assert.AreEqual(3, ctrl.ActiveInteractorCount, "Controller deve sincronizar os 3 interatores ativos na GPU.");
+            Assert.AreEqual(3f, ctrl.IndirectRenderer.IndirectMaterial.GetFloat("_GrassInteractorCount"), 1e-3f);
+
+            cam.targetTexture = rt;
+            cam.Render();
+            RenderTexture.active = rt;
+            texMulti.ReadPixels(new Rect(0, 0, 160, 90), 0, 0);
+            texMulti.Apply();
+            RenderTexture.active = null;
+            cam.targetTexture = null;
+
+            Color32[] a = texBase.GetPixels32();
+            Color32[] b = texMulti.GetPixels32();
+            int nonBlackBase = 0;
+            int changedVegetationPixels = 0;
+            for (int i = 0; i < a.Length; i++)
+            {
+                if (a[i].r + a[i].g + a[i].b > 8) nonBlackBase++;
+                int diff = Mathf.Abs(a[i].r - b[i].r) + Mathf.Abs(a[i].g - b[i].g) + Mathf.Abs(a[i].b - b[i].b);
+                if (diff > 16) changedVegetationPixels++;
+            }
+            Assert.Greater(nonBlackBase, 50, $"Baseline deve conter vegetação visível (drawn={ctrl.LastGenerationMetrics.DrawnBlades}).");
+            Assert.Greater(changedVegetationPixels, 10, $"Os 3 interatores invisíveis devem deformar exclusivamente a vegetação na GPU (baseVegPx={nonBlackBase}, drawn={ctrl.LastGenerationMetrics.DrawnBlades}).");
+
+            // 3. Valida integração da esfera jogável com GrassInteractor + velocidade em movimento
+            terrain.drawHeightmap = true;
+            demo = GrassDemoController.EnsureSingletonInstance();
+            demo.SetControlMode(GrassDemoController.ControlMode.PlayerBall);
+            yield return null;
+
+            Assert.IsNotNull(demo.BallController.BallInteractor, "Esfera jogável deve possuir GrassInteractor acoplado.");
+            for (int f = 0; f < 10; f++)
+            {
+                demo.StepSimulation(0.03f, Vector3.zero, Vector2.up, Vector2.zero, false, 0f, sprint: true, jumpPressed: false);
+                yield return null;
+            }
+            Assert.Greater(demo.BallController.BallInteractor.CurrentSpeed, 2.0f, "GrassInteractor da esfera deve refletir sua velocidade real.");
+        }
+        finally
+        {
+            if (demo != null) Object.Destroy(demo.gameObject);
+            if (interA != null) Object.Destroy(interA);
+            if (interB != null) Object.Destroy(interB);
+            if (interC != null) Object.Destroy(interC);
+            if (terrain != null) terrain.drawHeightmap = true;
+            Object.Destroy(rt);
+            Object.Destroy(texBase);
+            Object.Destroy(texMulti);
+            Object.Destroy(camGo);
+            DestroyTerrainBundle(terrainGo, td, layers, texs);
+            GrassInteractionManager.ClearAllForTesting();
         }
     }
 }

@@ -1,0 +1,208 @@
+using System.Globalization;
+using System.IO;
+using System.Reflection;
+using System.Text;
+using UnityEditor;
+using UnityEditor.SceneManagement;
+using UnityEngine;
+
+/// <summary>
+/// Exporta evidências visuais e métricas da Sprint 11 (Colisão e deformação dinâmica multi-interator):
+/// compara campo sem interatores vs 3 interatores simultâneos (Esfera em movimento, Cápsula e Caixa)
+/// em CampoMultibioma, quantificando EXCLUSIVAMENTE os pixels de vegetação deformados (sem contaminar com meshes dos objetos).
+/// </summary>
+public static class Sprint11ValidationExporter
+{
+    private const string OutputDir = "docs/validacao/sprint-11";
+
+    [MenuItem("Tools/Grass Validation/Export Sprint 11 Multi-Interactor Evidence")]
+    public static void ExportSprint11Evidence()
+    {
+        Directory.CreateDirectory(OutputDir);
+        GrassInteractionManager.ClearAllForTesting();
+        GrassInteractionManager.GlobalInteractionEnabled = true;
+
+        EditorSceneManager.OpenScene("Assets/Scenes/CampoMultibioma.unity", OpenSceneMode.Single);
+        GrassGenerationController ctrl = Object.FindFirstObjectByType<GrassGenerationController>();
+        if (ctrl == null)
+        {
+            Debug.LogError("[Sprint11ValidationExporter] GrassGenerationController não encontrado em CampoMultibioma.");
+            return;
+        }
+
+        Camera cam = Camera.main ?? Object.FindFirstObjectByType<Camera>();
+        if (cam == null)
+        {
+            GameObject camGo = new GameObject("Sprint11_TempCam");
+            cam = camGo.AddComponent<Camera>();
+        }
+        cam.farClipPlane = 400f;
+        ctrl.SetReferenceCamera(cam);
+
+        Terrain t = ctrl.TerrainInstance ?? Object.FindFirstObjectByType<Terrain>();
+        float GroundY(float x, float z) => t != null ? t.GetPosition().y + t.SampleHeight(new Vector3(x, 0f, z)) : 0f;
+
+        Vector3 focus = new Vector3(96f, GroundY(96f, 96f), 96f);
+        cam.transform.position = new Vector3(96f, focus.y + 5.2f, 84f);
+        cam.transform.LookAt(new Vector3(96f, focus.y + 0.3f, 96f));
+
+        GameObject goSphere = null;
+        GameObject goCapsule = null;
+        GameObject goBox = null;
+
+        const int W = 640;
+        const int H = 360;
+
+        var debugField = typeof(GrassGenerationController).GetField("_debugVisualizationMode", BindingFlags.NonPublic | BindingFlags.Instance);
+        GrassDebugVisualizationMode origDebug = (GrassDebugVisualizationMode)debugField.GetValue(ctrl);
+
+        try
+        {
+            debugField.SetValue(ctrl, GrassDebugVisualizationMode.UnlitFinalColor);
+            ctrl.SetWindRuntime(false, 0f);
+            ctrl.LodSettings.SmoothLod.Enabled = true;
+            GrassValidationCourse.ApplyLodBenchmarkRegime(ctrl, GrassLodBenchmarkRegime.Both9Bands);
+            SettleStreamingOnly(ctrl, cam, 300);
+
+            // 1. Sem interatores (baseline)
+            ctrl.SetPlayerInteraction(null, false);
+            Texture2D texNone = RenderIsolatedGrassAndTerrain(ctrl, cam, t, W, H);
+
+            // 2. Com 3 interatores simultâneos INVISÍVEIS (para quantificar apenas deformação pura da vegetação)
+            goSphere = new GameObject("Sprint11_SphereInteractor");
+            goSphere.transform.position = new Vector3(91.5f, GroundY(91.5f, 94.5f) + 0.5f, 94.5f);
+            var iSp = goSphere.AddComponent<GrassInteractor>();
+            iSp.Shape = GrassInteractorShape.Sphere;
+            iSp.Radius = 2.6f;
+            iSp.Strength = 2.2f;
+            iSp.SetExternalVelocity(new Vector3(9f, 0f, 3f));
+
+            goCapsule = new GameObject("Sprint11_CapsuleInteractor");
+            goCapsule.transform.position = new Vector3(96f, GroundY(96f, 96f) + 0.8f, 96f);
+            var iCap = goCapsule.AddComponent<GrassInteractor>();
+            iCap.Shape = GrassInteractorShape.Capsule;
+            iCap.Radius = 2.4f;
+            iCap.CapsuleHalfHeight = 1.4f;
+            iCap.Strength = 2.2f;
+
+            goBox = new GameObject("Sprint11_BoxInteractor");
+            goBox.transform.position = new Vector3(100.5f, GroundY(100.5f, 94.5f) + 0.6f, 94.5f);
+            var iBox = goBox.AddComponent<GrassInteractor>();
+            iBox.Shape = GrassInteractorShape.Box;
+            iBox.Radius = 2.0f;
+            iBox.BoxHalfExtents = new Vector3(1.1f, 0.9f, 2.2f);
+            iBox.Strength = 2.2f;
+
+            ctrl.SetPlayerInteraction(goSphere.transform, true, 2.6f, 2.2f);
+            Texture2D texMulti = RenderIsolatedGrassAndTerrain(ctrl, cam, t, W, H);
+
+            SaveSideBySide(texNone, texMulti, Path.Combine(OutputDir, "multi-interactor-deformation.png"));
+
+            Color32[] a = texNone.GetPixels32();
+            Color32[] b = texMulti.GetPixels32();
+            int changedPx = 0;
+            for (int i = 0; i < a.Length; i++)
+            {
+                int diff = Mathf.Abs(a[i].r - b[i].r) + Mathf.Abs(a[i].g - b[i].g) + Mathf.Abs(a[i].b - b[i].b);
+                if (diff > 18) changedPx++;
+            }
+            float changedPct = changedPx / (float)a.Length * 100f;
+
+            CultureInfo pt = CultureInfo.GetCultureInfo("pt-BR");
+            StringBuilder md = new StringBuilder();
+            md.AppendLine("# Métricas de Deformação Multi-Interator — Sprint 11");
+            md.AppendLine();
+            md.AppendLine("- Cena: `CampoMultibioma.unity` (`Both9Bands`, `SmoothLod ON`, vento desligado).");
+            md.AppendLine("- **Isolamento metodológico:** os 3 interatores (Esfera em movimento `9 m/s`, Cápsula vertical e Caixa) não possuem `MeshRenderer`, garantindo que `100%` dos pixels alterados correspondem exclusivamente à deformação da vegetação.");
+            md.AppendLine();
+            md.AppendLine("| Métrica | Resultado |");
+            md.AppendLine("|---|---:|");
+            md.AppendLine($"| Interatores ativos simultâneos | `{ctrl.ActiveInteractorCount}` |");
+            md.AppendLine($"| Pixels exclusivos de vegetação deformados (`{W} × {H}`) | **`{changedPx:N0}`** (`{changedPct.ToString("F2", pt)}%` do quadro) |");
+            File.WriteAllText(Path.Combine(OutputDir, "sprint11-interaction-metrics.md"), md.ToString(), Encoding.UTF8);
+
+            Object.DestroyImmediate(texNone);
+            Object.DestroyImmediate(texMulti);
+        }
+        finally
+        {
+            if (goSphere != null) Object.DestroyImmediate(goSphere);
+            if (goCapsule != null) Object.DestroyImmediate(goCapsule);
+            if (goBox != null) Object.DestroyImmediate(goBox);
+            debugField.SetValue(ctrl, origDebug);
+            ctrl.SetPlayerInteraction(null, false);
+            ctrl.SyncShaderProperties();
+            GrassInteractionManager.ClearAllForTesting();
+        }
+
+        Debug.Log("[Sprint11ValidationExporter] Evidências da Sprint 11 exportadas com sucesso.");
+    }
+
+    private static void SettleStreamingOnly(GrassGenerationController ctrl, Camera cam, int maxSteps)
+    {
+        if (!ctrl.EnableProximityStreaming || !ctrl.StreamingManager.IsInitialized) return;
+        float maxR = ctrl.MaxRenderDistance;
+        for (int i = 0; i < maxSteps; i++)
+        {
+            ctrl.StreamingManager.UpdateStreaming(cam.transform.position, maxR, maxR + 32f, maxR + 64f,
+                16f, 8L * 1024L * 1024L, 0.7f, false, ctrl.LodSettings, ctrl.DistanceMetric, true, 15f, 40f);
+            if (ctrl.StreamingManager.PendingRequestCount == 0) break;
+        }
+    }
+
+    private static Texture2D RenderIsolatedGrassAndTerrain(GrassGenerationController ctrl, Camera cam, Terrain t, int width, int height)
+    {
+        RenderTexture rt = new RenderTexture(width, height, 24, RenderTextureFormat.ARGB32);
+        Texture2D tex = new Texture2D(width, height, TextureFormat.RGBA32, false);
+        try
+        {
+            // Renderiza terreno primeiro no RT
+            if (t != null) t.drawHeightmap = true;
+            cam.targetTexture = rt;
+            cam.Render();
+            cam.targetTexture = null;
+
+            // Prepara 1 única submissão de grama e grava via CommandBuffer explícito sobre o RT (depth preservado)
+            GrassCullingStats stats = ctrl.CullingStats;
+            Bounds wb = t != null && t.terrainData != null
+                ? new Bounds(t.GetPosition() + t.terrainData.size * 0.5f, t.terrainData.size + Vector3.one * 20f)
+                : new Bounds(Vector3.zero, Vector3.one * 512f);
+            ctrl.IndirectRenderer.RenderVisibleChunks(cam, ctrl.ShouldUseDistanceCulling, ctrl.MaxRenderDistance,
+                ctrl.ShouldUseFrustumCulling, ctrl.FrustumPadding, wb, ref stats, ctrl.LodSettings, !ctrl.EnableProximityStreaming, ctrl.DistanceMetric);
+
+            var cb = new UnityEngine.Rendering.CommandBuffer { name = "Sprint11_GrassPass" };
+            cb.SetRenderTarget(rt);
+            cb.SetViewProjectionMatrices(cam.worldToCameraMatrix, GL.GetGPUProjectionMatrix(cam.projectionMatrix, false));
+            cb.SetGlobalVector("_WorldSpaceCameraPos", cam.transform.position);
+            ctrl.IndirectRenderer.RecordLastFrameToCommandBufferForValidation(cb);
+            Graphics.ExecuteCommandBuffer(cb);
+            cb.Release();
+
+            RenderTexture.active = rt;
+            tex.ReadPixels(new Rect(0, 0, width, height), 0, 0);
+            tex.Apply();
+            RenderTexture.active = null;
+            return tex;
+        }
+        finally
+        {
+            Object.DestroyImmediate(rt);
+        }
+    }
+
+    private static void SaveSideBySide(Texture2D left, Texture2D right, string path)
+    {
+        int w = left.width;
+        int h = left.height;
+        int gap = 4;
+        Texture2D outTex = new Texture2D(w * 2 + gap, h, TextureFormat.RGBA32, false);
+        Color[] bg = new Color[outTex.width * outTex.height];
+        for (int i = 0; i < bg.Length; i++) bg[i] = new Color(0.12f, 0.12f, 0.12f, 1f);
+        outTex.SetPixels(bg);
+        outTex.SetPixels(0, 0, w, h, left.GetPixels());
+        outTex.SetPixels(w + gap, 0, w, h, right.GetPixels());
+        outTex.Apply();
+        File.WriteAllBytes(path, outTex.EncodeToPNG());
+        Object.DestroyImmediate(outTex);
+    }
+}

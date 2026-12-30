@@ -7,6 +7,7 @@ Shader "Grass/IndirectURP"
         _WindStrength ("Wind Strength", Float) = 0.5
         _InteractionPos ("Interaction Pos", Vector) = (0, 0, 0, 1)
         _InteractionRadius ("Interaction Radius", Float) = 3.0
+        _GrassInteractorCount ("Grass Interactor Count", Float) = 0
 
         _TerrainColorMap ("Terrain Color Map", 2D) = "white" {}
         _HasTerrainColorMap ("Has Terrain Color Map", Float) = 0
@@ -128,6 +129,9 @@ Shader "Grass/IndirectURP"
         float4 _LodWidthCurvePoints[12];         // x=bandMidDist, y=widthMult, z=bandLower, w=bandUpper
         float4 _LodSmoothBandParams[12];         // x=maxDist, y=densityFrac, z=geomTier, w=widthMult
         float4 _LodSmoothTransitionWindows[12];  // x=transStart, y=transEnd, z=nextDensityFrac, w=nextGeomTier
+        float4 _GrassInteractorPosRadius[16];    // xyz=worldCenter, w=radius
+        float4 _GrassInteractorVelStrength[16];  // xyz=velPushDir*speedNorm*inf, w=effectiveStrength
+        float4 _GrassInteractorShapeParams[16];  // x=shapeType(0=Sphere,1=Capsule,2=Box), yzw=halfHeight/extents
 
         CBUFFER_START(UnityPerMaterial)
             float _Smoothness;
@@ -135,6 +139,7 @@ Shader "Grass/IndirectURP"
             float _WindStrength;
             float4 _InteractionPos;
             float _InteractionRadius;
+            float _GrassInteractorCount;
 
             float _HasTerrainColorMap;
             float _HasTerrainNormalMap;
@@ -561,7 +566,79 @@ Shader "Grass/IndirectURP"
 
             float3 interactionDisp = float3(0.0, 0.0, 0.0);
             float interactionMask = 0.0;
-            if (_InteractionRadius > 0.0001 && _InteractionPos.w > 0.0001)
+            int interCount = min(16, (int)round(_GrassInteractorCount));
+            if (interCount > 0)
+            {
+                [loop]
+                for (int k = 0; k < interCount; k++)
+                {
+                    float4 pr = _GrassInteractorPosRadius[k];
+                    float radius = pr.w;
+                    float4 vs = _GrassInteractorVelStrength[k];
+                    float strength = vs.w;
+                    if (radius <= 0.0001 || strength <= 0.0001)
+                        continue;
+
+                    float3 center = pr.xyz;
+                    float4 sp = _GrassInteractorShapeParams[k];
+                    float shapeType = sp.x;
+                    float3 diff = baseWorldPos - center;
+
+                    float distToShape;
+                    float2 awayXZ;
+                    if (shapeType > 0.5 && shapeType < 1.5)
+                    {
+                        // Cápsula vertical
+                        float halfH = max(0.0, sp.y);
+                        float clampedY = clamp(diff.y, -halfH, halfH);
+                        float3 closest = float3(center.x, center.y + clampedY, center.z);
+                        float3 dVec = baseWorldPos - closest;
+                        distToShape = length(dVec);
+                        awayXZ = dVec.xz;
+                    }
+                    else if (shapeType >= 1.5)
+                    {
+                        // Caixa alinhada aos eixos (AABB)
+                        float3 ext = max(float3(0.1, 0.1, 0.1), sp.yzw);
+                        float3 q = max(float3(0.0, 0.0, 0.0), abs(diff) - ext);
+                        distToShape = length(q);
+                        awayXZ = diff.xz;
+                    }
+                    else
+                    {
+                        // Esfera
+                        distToShape = length(diff);
+                        awayXZ = diff.xz;
+                    }
+
+                    if (distToShape >= radius)
+                        continue;
+
+                    float normDist = saturate((radius - distToShape) / radius);
+                    float localMask = smoothstep(0.0, 1.0, normDist);
+                    interactionMask = max(interactionMask, localMask);
+
+                    float lenXZ = length(awayXZ);
+                    float2 radialDir = lenXZ > 0.0001 ? (awayXZ / lenXZ) : float2(1.0, 0.0);
+                    float2 velDirXZ = vs.xz;
+                    float velMag = length(velDirXZ);
+                    float2 combDir = radialDir + velDirXZ;
+                    float combLen = length(combDir);
+                    float2 pushDir = combLen > 0.0001 ? (combDir / combLen) : radialDir;
+
+                    float pushMag = localMask * strength * bendMask;
+                    interactionDisp += float3(pushDir.x * pushMag, -0.35 * pushMag * (1.0 + 0.25 * min(1.0, velMag)), pushDir.y * pushMag);
+                }
+
+                // Saturação suave para múltiplos interatores sobrepostos
+                float totalLen = length(interactionDisp);
+                float maxAllowed = max(0.001, 2.5 * bendMask);
+                if (totalLen > maxAllowed)
+                {
+                    interactionDisp *= (maxAllowed / totalLen);
+                }
+            }
+            else if (_InteractionRadius > 0.0001 && _InteractionPos.w > 0.0001)
             {
                 float distToPlayer = distance(baseWorldPos, _InteractionPos.xyz);
                 float normDist = saturate((_InteractionRadius - distToPlayer) / _InteractionRadius);

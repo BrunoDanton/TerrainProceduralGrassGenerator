@@ -6478,4 +6478,121 @@ public class GrassSystemTests
             CleanupTestTerrain(terrainGo, td, l0, l1);
         }
     }
+
+    [Test]
+    public void Sprint11_MultiInteractor_ShapesVelocityDirectionPriorityAndZeroGc()
+    {
+        GrassInteractionManager.ClearAllForTesting();
+        GrassInteractionManager.GlobalInteractionEnabled = true;
+
+        List<GameObject> created = new List<GameObject>();
+        try
+        {
+            // 1. Registra 20 interatores -> FillGpuInteractorBuffers deve priorizar os 16 mais próximos com 0 B GC
+            for (int i = 0; i < 20; i++)
+            {
+                GameObject go = new GameObject($"Interactor_{i}");
+                go.transform.position = new Vector3(i * 5f, 0f, 0f);
+                GrassInteractor inter = go.AddComponent<GrassInteractor>();
+                inter.Radius = 2.0f;
+                inter.Strength = 1.5f;
+                created.Add(go);
+            }
+
+            Vector4[] posRad = new Vector4[GrassInteractionManager.MaxGpuInteractors];
+            Vector4[] velStr = new Vector4[GrassInteractionManager.MaxGpuInteractors];
+            Vector4[] shapeP = new Vector4[GrassInteractionManager.MaxGpuInteractors];
+
+            int count = GrassInteractionManager.FillGpuInteractorBuffers(Vector3.zero, posRad, velStr, shapeP);
+            Assert.AreEqual(GrassInteractionManager.MaxGpuInteractors, count);
+
+            // Garante que nenhum dos 4 mais distantes (x >= 80) foi selecionado
+            for (int i = 0; i < count; i++)
+                Assert.Less(posRad[i].x, 80f, "Priorização espacial deve manter os 16 interatores mais próximos da câmera.");
+
+            // Verifica 0 B de alocação GC em 200 chamadas
+            bool okCount = true;
+            long gcBefore = System.GC.GetTotalMemory(false);
+            for (int k = 0; k < 200; k++)
+            {
+                if (GrassInteractionManager.FillGpuInteractorBuffers(Vector3.zero, posRad, velStr, shapeP) != GrassInteractionManager.MaxGpuInteractors)
+                    okCount = false;
+            }
+            long gcAfter = System.GC.GetTotalMemory(false);
+            Assert.IsTrue(okCount);
+            Assert.AreEqual(gcBefore, gcAfter, "FillGpuInteractorBuffers deve executar com 0 bytes de alocação GC.");
+
+            // Limpa para testar formatos e velocidade isoladamente
+            foreach (var g in created) Object.DestroyImmediate(g);
+            created.Clear();
+            GrassInteractionManager.ClearAllForTesting();
+
+            // 2. Esfera parada vs em movimento rápido (+X a 10 m/s) -> maior força e direção inclinada para +X
+            GameObject spGo = new GameObject("MovingSphere");
+            spGo.transform.position = new Vector3(10f, 0f, 10f);
+            GrassInteractor spInter = spGo.AddComponent<GrassInteractor>();
+            spInter.Shape = GrassInteractorShape.Sphere;
+            spInter.Radius = 3.0f;
+            spInter.Strength = 1.5f;
+            spInter.VelocityInfluence = 1.0f;
+            spInter.MaxSpeedReference = 10f;
+            created.Add(spGo);
+
+            Vector3 samplePt = new Vector3(10f, 0.5f, 11.2f); // ao norte do centro (+Z)
+
+            spInter.SetExternalVelocity(Vector3.zero);
+            int cStatic = GrassInteractionManager.FillGpuInteractorBuffers(Vector3.zero, posRad, velStr, shapeP);
+            Vector3 dispStatic = GrassInteractionManager.EvaluateCpuDisplacement(samplePt, 1f, cStatic, posRad, velStr, shapeP, out _);
+
+            spInter.SetExternalVelocity(new Vector3(10f, 0f, 0f));
+            int cFast = GrassInteractionManager.FillGpuInteractorBuffers(Vector3.zero, posRad, velStr, shapeP);
+            Vector3 dispFast = GrassInteractionManager.EvaluateCpuDisplacement(samplePt, 1f, cFast, posRad, velStr, shapeP, out _);
+
+            Assert.Greater(dispFast.magnitude, dispStatic.magnitude, "Movimento rápido deve amplificar a intensidade da deformação.");
+            Assert.Greater(dispFast.x, 0.3f, "Movimento em +X deve inclinar a vegetação na direção +X.");
+            Assert.AreEqual(0f, dispStatic.x, 1e-4f, "Esfera parada ao sul deve empurrar apenas em +Z.");
+
+            // Raiz fixa: bendMask = 0 -> deslocamento estritamente zero
+            Vector3 dispRoot = GrassInteractionManager.EvaluateCpuDisplacement(samplePt, 0f, cFast, posRad, velStr, shapeP, out _);
+            Assert.AreEqual(Vector3.zero, dispRoot);
+
+            // 3. Cápsula vertical alcança folha elevada em +halfHeight; Caixa alcança face estendida em +Z
+            spInter.Shape = GrassInteractorShape.Capsule;
+            spInter.Radius = 1.5f;
+            spInter.CapsuleHalfHeight = 2.0f;
+            spInter.SetExternalVelocity(Vector3.zero);
+            int cCap = GrassInteractionManager.FillGpuInteractorBuffers(Vector3.zero, posRad, velStr, shapeP);
+            Vector3 dispCapHigh = GrassInteractionManager.EvaluateCpuDisplacement(new Vector3(10.5f, 1.8f, 10f), 1f, cCap, posRad, velStr, shapeP, out float capMask);
+            Assert.Greater(capMask, 0.5f, "Cápsula vertical deve deformar vegetação na altura +1,8m.");
+            Assert.Greater(dispCapHigh.magnitude, 0.5f);
+
+            spInter.Shape = GrassInteractorShape.Box;
+            spInter.Radius = 1.2f;
+            spInter.BoxHalfExtents = new Vector3(0.8f, 1.0f, 3.5f);
+            int cBox = GrassInteractionManager.FillGpuInteractorBuffers(Vector3.zero, posRad, velStr, shapeP);
+            Vector3 dispBoxEnd = GrassInteractionManager.EvaluateCpuDisplacement(new Vector3(10f, 0.5f, 13.8f), 1f, cBox, posRad, velStr, shapeP, out float boxMask);
+            Assert.Greater(boxMask, 0.5f, "Caixa com extZ=3.5m deve deformar vegetação a 3.8m no eixo Z.");
+            Assert.Greater(dispBoxEnd.magnitude, 0.5f);
+
+            // 4. Múltiplos interatores sobrepostos -> saturação suave (sem explosão)
+            for (int m = 0; m < 4; m++)
+            {
+                GameObject ov = new GameObject($"Overlap_{m}");
+                ov.transform.position = new Vector3(10f, 0f, 10f);
+                var ovI = ov.AddComponent<GrassInteractor>();
+                ovI.Radius = 3f;
+                ovI.Strength = 4f;
+                created.Add(ov);
+            }
+            int cMulti = GrassInteractionManager.FillGpuInteractorBuffers(Vector3.zero, posRad, velStr, shapeP);
+            Vector3 dispMulti = GrassInteractionManager.EvaluateCpuDisplacement(samplePt, 1f, cMulti, posRad, velStr, shapeP, out _);
+            Assert.LessOrEqual(dispMulti.magnitude, 2.501f, "Múltiplos interatores sobrepostos devem respeitar saturação suave.");
+        }
+        finally
+        {
+            foreach (var g in created)
+                if (g != null) Object.DestroyImmediate(g);
+            GrassInteractionManager.ClearAllForTesting();
+        }
+    }
 }

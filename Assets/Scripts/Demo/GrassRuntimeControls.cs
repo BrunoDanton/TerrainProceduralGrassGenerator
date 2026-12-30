@@ -85,6 +85,12 @@ public sealed class GrassRuntimeControls
     public void ApplyInteractionToControllers(Transform target)
     {
         EnsureValidCache();
+        if (target != null && target.TryGetComponent<GrassInteractor>(out GrassInteractor ballInteractor))
+        {
+            ballInteractor.InteractionActive = InteractionEnabled;
+            ballInteractor.Radius = InteractionRadius;
+            ballInteractor.Strength = InteractionStrength;
+        }
         bool active = InteractionEnabled && target != null;
         for (int i = 0; i < _cachedControllers.Length; i++)
         {
