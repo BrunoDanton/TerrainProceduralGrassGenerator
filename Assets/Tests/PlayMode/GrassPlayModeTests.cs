@@ -607,4 +607,78 @@ public class GrassPlayModeTests
             DestroyTerrainBundle(terrainGo, td, layers, texs);
         }
     }
+
+    [UnityTest]
+    public IEnumerator Sprint05_PlayMode_FourSpeciesGrowthProfiles_DistinctLod0GeometriesAndRendering()
+    {
+        CreateSlopedDisplacedTerrain(Vector3.zero, new Vector3(128f, 16f, 128f), out var terrainGo, out _, out var td, out var layers, out var texs);
+        GameObject camGo = new GameObject("Sprint05PlayModeCam");
+        Camera cam = camGo.AddComponent<Camera>();
+        cam.tag = "MainCamera";
+        camGo.transform.position = new Vector3(64f, 10f, 18f);
+        camGo.transform.LookAt(new Vector3(64f, 4f, 72f));
+
+        try
+        {
+            GrassGenerationController ctrl = terrainGo.AddComponent<GrassGenerationController>();
+            ctrl.InjectDefaultTestData();
+            ctrl.BladeTypesList.Clear();
+            ctrl.GrassLayersList.Clear();
+            ctrl.GrassLayersList.Add(new GrassLayerConfig(0, true));
+            ctrl.GrassLayersList.Add(new GrassLayerConfig(1, true));
+
+            // 4 perfis distintos: 1 segmento, 2 segmentos fina, 2 segmentos larga, 3 segmentos alta
+            BladeType sp0 = new BladeType("Curta1Seg", new Vector2(0.04f, 0.28f), 5f,
+                new List<BladeSegment> { new BladeSegment(0.02f, 0.55f) }, GrassAppearancePreset.Autumn);
+            sp0.ClumpSettings.BladesPerClump = 4;
+            sp0.ClumpSettings.IndividualTiltVariationDegrees = 14f;
+
+            BladeType sp1 = new BladeType("Fina2Seg", new Vector2(0.03f, 0.50f), 5f,
+                new List<BladeSegment> { new BladeSegment(0.02f, 0.45f), new BladeSegment(0.008f, 0.35f) }, GrassAppearancePreset.DryVegetation);
+            sp1.ClumpSettings.BladesPerClump = 5;
+            sp1.ClumpSettings.IndividualTiltVariationDegrees = 12f;
+
+            BladeType sp2 = new BladeType("Larga2Seg", new Vector2(0.09f, 0.62f), 5f,
+                new List<BladeSegment> { new BladeSegment(0.06f, 0.45f), new BladeSegment(0.025f, 0.35f) }, GrassAppearancePreset.GreenMeadow);
+            sp2.ClumpSettings.BladesPerClump = 6;
+            sp2.ClumpSettings.IndividualTiltVariationDegrees = 8f;
+
+            BladeType sp3 = new BladeType("Alta3Seg", new Vector2(0.065f, 1.15f), 5f,
+                new List<BladeSegment> { new BladeSegment(0.05f, 0.30f), new BladeSegment(0.032f, 0.30f), new BladeSegment(0.014f, 0.25f) }, GrassAppearancePreset.GreenMeadow);
+            sp3.ClumpSettings.BladesPerClump = 3;
+            sp3.ClumpSettings.IndividualTiltVariationDegrees = 10f;
+
+            ctrl.BladeTypesList.Add(sp0);
+            ctrl.BladeTypesList.Add(sp1);
+            ctrl.BladeTypesList.Add(sp2);
+            ctrl.BladeTypesList.Add(sp3);
+
+            ctrl.ApplyLushFieldPreset(205f, enableExtendedFill11: false, nearDensityMultiplier: 1.0f, budgetMiB: 128f);
+            ctrl.SetReferenceCamera(cam);
+            ctrl.GenerateGrass();
+
+            for (int f = 0; f < 35; f++) yield return null;
+
+            Assert.IsTrue(ctrl.IsIndirectActive, "Modo indireto com 4 perfis geométricos deve permanecer ativo.");
+            Assert.AreEqual(4, ctrl.IndirectRenderer.SpeciesCount, "Deve inicializar as 4 espécies.");
+            Assert.Greater(ctrl.IndirectRenderer.ResidentInstanceCount, 100);
+            Assert.Greater(ctrl.IndirectRenderer.LastDrawnBladesCount, 0);
+
+            // Valida que cada espécie recebeu sua própria mesh de referência LOD 0 com contagem exata de triângulos (principais + preenchimento de raiz)
+            int[] expectedPrimaryTris = { 4 * 3, 5 * 5, 6 * 5, 3 * 7 };
+            for (int s = 0; s < 4; s++)
+            {
+                var rf = ctrl.BladeTypesList[s].ClumpSettings.RootFill;
+                int expectedFillTris = rf.Enabled ? ctrl.LodSettings.GetBand(0).ResolveFillBladeCount(rf.MaxFillBlades, true) : 0;
+                int expectedBand0Tris = expectedPrimaryTris[s] + expectedFillTris;
+                Assert.AreEqual(expectedBand0Tris, (int)(ctrl.IndirectRenderer.GetBandReferenceMesh(s, 0).GetIndexCount(0) / 3),
+                    $"Espécie {s} deve ter exatamente {expectedPrimaryTris[s]} tri principais + {expectedFillTris} tri de preenchimento na faixa 0.");
+            }
+        }
+        finally
+        {
+            Object.Destroy(camGo);
+            DestroyTerrainBundle(terrainGo, td, layers, texs);
+        }
+    }
 }

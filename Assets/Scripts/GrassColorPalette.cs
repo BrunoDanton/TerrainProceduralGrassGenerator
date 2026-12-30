@@ -192,6 +192,7 @@ public class GrassClumpSettings
     [Range(0f, 360f)] [SerializeField] private float _dominantDirectionDegrees = 0f;
     [Range(0f, 1f)] [SerializeField] private float _angularDispersion = 0.85f;
     [Range(0f, 45f)] [SerializeField] private float _tiltDegrees = 8f;
+    [Range(0f, 35f)] [SerializeField] private float _individualTiltVariationDegrees = 0f;
     [Range(5f, 75f)] [SerializeField] private float _maxSlopeForFullRadius = 35f;
     [SerializeField] private GrassRootFillSettings _rootFill = new GrassRootFillSettings();
 
@@ -231,6 +232,16 @@ public class GrassClumpSettings
         set => _tiltDegrees = Mathf.Clamp(value, 0f, 45f);
     }
 
+    /// <summary>
+    /// Variação individual determinística (± graus) combinada à inclinação base do tufo.
+    /// Valor padrão 0 preserva integralmente os perfis anteriores.
+    /// </summary>
+    public float IndividualTiltVariationDegrees
+    {
+        get => Mathf.Clamp(_individualTiltVariationDegrees, 0f, 35f);
+        set => _individualTiltVariationDegrees = Mathf.Clamp(value, 0f, 35f);
+    }
+
     public float MaxSlopeForFullRadius
     {
         get => Mathf.Clamp(_maxSlopeForFullRadius, 5f, 75f);
@@ -263,6 +274,7 @@ public class GrassClumpSettings
             _dominantDirectionDegrees = _dominantDirectionDegrees,
             _angularDispersion = _angularDispersion,
             _tiltDegrees = _tiltDegrees,
+            _individualTiltVariationDegrees = _individualTiltVariationDegrees,
             _maxSlopeForFullRadius = _maxSlopeForFullRadius,
             _rootFill = RootFill.Clone()
         };
@@ -1338,11 +1350,13 @@ public static class GrassPaletteLutBuilder
             Gradient grad = appearance.HeightGradient;
             int rowOffset = row * LutWidth;
 
+            float encodedSpeciesAlpha = (row + 0.5f) / MaxSupportedSpecies;
             for (int x = 0; x < LutWidth; x++)
             {
                 float t = x * invWidth;
                 Color c = grad.Evaluate(t);
-                c.a = 1f;
+                // Canal alfa linear carrega o índice da espécie [0..15] para paridade cromática no ShaderGraph (ChunkMeshes)
+                c.a = encodedSpeciesAlpha;
                 pixels[rowOffset + x] = c;
             }
 
@@ -1362,7 +1376,7 @@ public static class GrassPaletteLutBuilder
                     appearance.RegionalVariationStrength,
                     appearance.ClumpVariationStrength,
                     appearance.BladeVariationStrength,
-                    0f
+                    1f // Flag de presença: permite distinguir TerrainColorInfluence == 0 explícito de buffer vazio
                 );
             }
         }

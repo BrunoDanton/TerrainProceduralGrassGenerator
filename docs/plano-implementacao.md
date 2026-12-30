@@ -52,9 +52,9 @@ A sequência de calendário permite comparar mudanças isoladas. A sprint 09 dep
 
 ### Sprint 05 · #8 · 01–14 mar
 
-- [ ] Revisar `GrassModels`, `GrassColorPalette`, `GrassMeshBuilder` e `GrassIndirectRenderer`. Unificar a leitura de largura, altura, segmentos, variação cromática e inclinação individual nos dois caminhos de desenho.
-- [ ] Testar os menores e maiores perfis em células densas. Verificar limites de índices, dividir malhas quando necessário e comparar folhas solicitadas e emitidas antes do LOD.
-- **Aceite** — nenhuma célula truncada, índices válidos e perfis distinguíveis. Anexar contagens e comparativo das silhuetas.
+- [x] Revisar `GrassModels`, `GrassColorPalette`, `GrassMeshBuilder` e `GrassIndirectRenderer`. Unificar a leitura de largura, altura, segmentos, variação cromática e inclinação individual nos dois caminhos de desenho.
+- [x] Testar os menores e maiores perfis em células densas. Verificar limites de índices, dividir malhas quando necessário e comparar folhas solicitadas e emitidas antes do LOD.
+- **Aceite** — concluído em [docs/validacao/sprint-05/README.md](validacao/sprint-05/README.md): **72/72 Edit Mode** e **10/10 Play Mode** aprovados (`82/82`), paridade exata de segmentos/triângulos (`1, 3, 5, 7, 9 tri/folha`) e parâmetros cromáticos por espécie entre `ChunkMeshes` e `IndirectInstanced`, inclinação individual determinística combinada à orientação do tufo, divisão automática de células densas com **`0` truncamentos** e **`0` índices inválidos** (`UInt16` e `UInt32`), cena demonstrativa [CampoMultibioma.unity](../Assets/Scenes/CampoMultibioma.unity) (`33,6 KiB`) e evidências anexadas ([dense-cells-and-profiles-report.md](validacao/sprint-05/dense-cells-and-profiles-report.md), [species-silhouettes-comparison.png](validacao/sprint-05/species-silhouettes-comparison.png), [campo-multibioma-overview.png](validacao/sprint-05/campo-multibioma-overview.png)).
 
 ### Sprint 06 · #9 · 15–28 mar
 

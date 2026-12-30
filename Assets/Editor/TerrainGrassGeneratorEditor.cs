@@ -695,6 +695,7 @@ public class TerrainGrassGeneratorEditor : Editor
                     EditorGUILayout.PropertyField(clumpProp.FindPropertyRelative("_dominantDirectionDegrees"), new GUIContent("Direção dominante (°)"));
                     EditorGUILayout.PropertyField(clumpProp.FindPropertyRelative("_angularDispersion"), new GUIContent("Dispersão angular"));
                     EditorGUILayout.PropertyField(clumpProp.FindPropertyRelative("_tiltDegrees"), new GUIContent("Inclinação (°)"));
+                    EditorGUILayout.PropertyField(clumpProp.FindPropertyRelative("_individualTiltVariationDegrees"), new GUIContent("Variação individual de inclinação (°)"));
                     EditorGUILayout.PropertyField(clumpProp.FindPropertyRelative("_maxSlopeForFullRadius"), new GUIContent("Encosta máx. raio cheio (°)"));
 
                     EditorGUILayout.Space(3);

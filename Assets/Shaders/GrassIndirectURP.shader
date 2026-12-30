@@ -552,9 +552,10 @@ Shader "Grass/IndirectURP"
 
                 float4 spColParams = _GrassSpeciesColorParams[pIdx];
                 float4 spVarParams = _GrassSpeciesVariationParams[pIdx];
-                float terrainInf = spColParams.x > 0.0 ? spColParams.x : _TerrainColorInfluence;
-                float3 maxHsv = (spColParams.y + spColParams.z + spColParams.w) > 0.0 ? spColParams.yzw : _MaxHsvShifts.xyz;
-                float3 varStr = (spVarParams.x + spVarParams.y + spVarParams.z) > 0.0 ? spVarParams.xyz : _VariationStrengths.xyz;
+                float hasSpParams = step(0.5, spVarParams.w);
+                float terrainInf = lerp(_TerrainColorInfluence, spColParams.x, hasSpParams);
+                float3 maxHsv = lerp(_MaxHsvShifts.xyz, spColParams.yzw, hasSpParams);
+                float3 varStr = lerp(_VariationStrengths.xyz, spVarParams.xyz, hasSpParams);
 
                 float3 faceNormal = isFrontFace ? IN.normalWS : -IN.normalWS;
                 float3 baseColor;

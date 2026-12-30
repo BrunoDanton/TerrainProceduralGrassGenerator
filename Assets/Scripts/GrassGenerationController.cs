@@ -1035,9 +1035,20 @@ public class GrassGenerationController : MonoBehaviour
                     h = h * 31 + Mathf.RoundToInt(bt.ClumpSettings.ClumpRadius * 1000f);
                     h = h * 31 + Mathf.RoundToInt(bt.ClumpSettings.DominantDirectionDegrees * 10f);
                     h = h * 31 + Mathf.RoundToInt(bt.ClumpSettings.AngularDispersion * 1000f);
+                    h = h * 31 + Mathf.RoundToInt(bt.ClumpSettings.TiltDegrees * 10f);
+                    h = h * 31 + Mathf.RoundToInt(bt.ClumpSettings.OpeningAngleDegrees * 10f);
+                    h = h * 31 + Mathf.RoundToInt(bt.ClumpSettings.IndividualTiltVariationDegrees * 10f);
                     h = h * 31 + (bt.ClumpSettings.RootFill.Enabled ? 1 : 0);
                     h = h * 31 + bt.ClumpSettings.RootFill.MaxFillBlades;
                     h = h * 31 + (bt.SegmentsList != null ? bt.SegmentsList.Count : 0);
+                    if (bt.SegmentsList != null)
+                    {
+                        for (int sg = 0; sg < bt.SegmentsList.Count; sg++)
+                        {
+                            h = h * 31 + Mathf.RoundToInt(bt.SegmentsList[sg].TopVerticesDistance * 10000f);
+                            h = h * 31 + Mathf.RoundToInt(bt.SegmentsList[sg].HeightPercentage * 1000f);
+                        }
+                    }
                     GrassSpeciesHabitatSettings hab = bt.HabitatSettings;
                     h = h * 31 + (hab.UseAltitudeFilter ? 1 : 0);
                     h = h * 31 + Mathf.RoundToInt(hab.MinAltitudeMeters * 10f);
@@ -2020,6 +2031,8 @@ public class GrassGenerationController : MonoBehaviour
         ApplyCommonPropertiesToPropertyBlock(
             _terrainPropertyBlock, terrainWorldPos, terrainWorldSize, effectiveDistanceFadeEnabled, fallbackVec,
             paletteCount, primaryAppearance.TerrainColorInfluence, varStr, maxHsv, globalTintVec);
+        _terrainPropertyBlock.SetVectorArray(_speciesColorParamsId, _speciesColorParamsBuffer);
+        _terrainPropertyBlock.SetVectorArray(_speciesVariationParamsId, _speciesVariationParamsBuffer);
 
         for (int i = 0; i < _activeChunksList.Count; i++)
         {
@@ -2049,6 +2062,8 @@ public class GrassGenerationController : MonoBehaviour
                 ApplyCommonPropertiesToMaterial(
                     _grassMaterial, terrainWorldPos, terrainWorldSize, effectiveDistanceFadeEnabled, fallbackVec,
                     paletteCount, primaryAppearance.TerrainColorInfluence, varStr, maxHsv, globalTintVec);
+                _grassMaterial.SetVectorArray(_speciesColorParamsId, _speciesColorParamsBuffer);
+                _grassMaterial.SetVectorArray(_speciesVariationParamsId, _speciesVariationParamsBuffer);
             }
         }
 

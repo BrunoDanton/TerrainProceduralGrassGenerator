@@ -5145,6 +5145,290 @@ public class GrassSystemTests
         }
     }
 
+    [Test]
+    public void Sprint05_SpeciesProfiles_UnifiedWidthHeightSegmentsAndChromaticParamsAcrossBothPaths()
+    {
+        // 3 perfis distintos: 1 segmento (3 tri), 2 segmentos larga (5 tri) e 3 segmentos alta (7 tri)
+        BladeType sp1Seg = new BladeType("Compacta1Seg", new Vector2(0.03f, 0.30f), 5f,
+            new List<BladeSegment> { new BladeSegment(0.015f, 0.55f) }, GrassAppearancePreset.Autumn);
+        sp1Seg.ClumpSettings.BladesPerClump = 1;
+        sp1Seg.ClumpSettings.TiltDegrees = 0f;
+        sp1Seg.Appearance.TerrainColorInfluence = 0f; // 0 explícito deve ser preservado (não cair em fallback!)
+        sp1Seg.Appearance.MaxHueShift = 0.08f;
+
+        BladeType sp2Seg = new BladeType("Larga2Seg", new Vector2(0.10f, 0.60f), 5f,
+            new List<BladeSegment> { new BladeSegment(0.06f, 0.45f), new BladeSegment(0.025f, 0.35f) }, GrassAppearancePreset.GreenMeadow);
+        sp2Seg.ClumpSettings.BladesPerClump = 1;
+        sp2Seg.ClumpSettings.TiltDegrees = 0f;
+        sp2Seg.Appearance.TerrainColorInfluence = 0.45f;
+
+        BladeType sp3Seg = new BladeType("Alta3Seg", new Vector2(0.06f, 1.20f), 5f,
+            new List<BladeSegment> { new BladeSegment(0.048f, 0.30f), new BladeSegment(0.030f, 0.30f), new BladeSegment(0.012f, 0.25f) }, GrassAppearancePreset.DryVegetation);
+        sp3Seg.ClumpSettings.BladesPerClump = 1;
+        sp3Seg.ClumpSettings.TiltDegrees = 0f;
+        sp3Seg.Appearance.TerrainColorInfluence = 0.22f;
+
+        Mesh m1 = GrassMeshBuilder.BuildSharedLodReferenceMesh(sp1Seg, geometryTier: 0, clumpBladeCount: 1);
+        Mesh m2 = GrassMeshBuilder.BuildSharedLodReferenceMesh(sp2Seg, geometryTier: 0, clumpBladeCount: 1);
+        Mesh m3 = GrassMeshBuilder.BuildSharedLodReferenceMesh(sp3Seg, geometryTier: 0, clumpBladeCount: 1);
+        Mesh m3Tier1 = GrassMeshBuilder.BuildSharedLodReferenceMesh(sp3Seg, geometryTier: 1, clumpBladeCount: 1);
+        Mesh m3Tier2 = GrassMeshBuilder.BuildSharedLodReferenceMesh(sp3Seg, geometryTier: 2, clumpBladeCount: 1);
+
+        Texture2D lut = null;
+        CreateTestTerrain(Vector3.zero, new Vector3(16f, 4f, 16f), out var terrainGo, out var terrain, out var td, out var l0, out var l1);
+        GameObject container = new GameObject("__Sprint05_ParityContainer");
+
+        try
+        {
+            // 1. Paridade exata de contagem de triângulos (1 seg -> 3 tri, 2 seg -> 5 tri, 3 seg -> 7 tri) e redução por LOD
+            Assert.AreEqual(3, (int)(m1.GetIndexCount(0) / 3), "Perfil de 1 segmento deve gerar 3 triângulos no LOD 0.");
+            Assert.AreEqual(5, (int)(m2.GetIndexCount(0) / 3), "Perfil de 2 segmentos deve gerar 5 triângulos no LOD 0.");
+            Assert.AreEqual(7, (int)(m3.GetIndexCount(0) / 3), "Perfil de 3 segmentos deve preservar todos os 3 segmentos (7 tri) no LOD 0.");
+            Assert.AreEqual(5, (int)(m3Tier1.GetIndexCount(0) / 3), "Tier 1 para 3 segmentos deve simplificar para 2 segmentos (5 tri).");
+            Assert.AreEqual(1, (int)(m3Tier2.GetIndexCount(0) / 3), "Tier 2 deve simplificar para 1 triângulo.");
+
+            // Dimensões métricas distinguíveis nos bounds das meshes de referência
+            Assert.AreEqual(0.30f, m1.bounds.size.y, 0.01f);
+            Assert.AreEqual(0.60f, m2.bounds.size.y, 0.01f);
+            Assert.AreEqual(1.20f, m3.bounds.size.y, 0.01f);
+            Assert.AreEqual(0.03f, m1.bounds.size.x, 0.005f);
+            Assert.AreEqual(0.10f, m2.bounds.size.x, 0.005f);
+
+            // 2. Paridade exata com ChunkMeshes: mesmas contagens de triângulos e largura proporcional sob escala 2x (UV0 em [0..1])
+            TerrainDataProcessor proc = new TerrainDataProcessor();
+            Assert.IsTrue(proc.TryInitialize(terrain));
+            GrassMeshBuilder builder = new GrassMeshBuilder(proc, container.transform, null);
+            List<GrassLayerConfig> layers = new List<GrassLayerConfig> { new GrassLayerConfig(0, true) };
+
+            List<GrassChunk> chunks3 = builder.BuildGrassChunksList(
+                16, 1, 0f, layers, new List<BladeType> { sp3Seg }, 0.5f, 0.1f, 10f, 0f, 60000, 0f,
+                minScaleMultiplier: 2f, maxScaleMultiplier: 2f, hasTerrainColorMap: true, deformationBoundsPadding: 0f,
+                out GrassGenerationMetrics metrics3, randomSeed: 101, distributionMode: GrassDistributionMode.LegacyIndividual);
+
+            Assert.Greater(metrics3.ResidentBlades, 0);
+            Assert.AreEqual(metrics3.ResidentBlades * 7, metrics3.TotalTriangles,
+                "ChunkMeshes e IndirectInstanced (LOD 0) devem gerar exatamente 7 triângulos/folha para perfil de 3 segmentos.");
+
+            // Confirma largura do topo do segmento 0 escalada por 2x (0.048 * 2 = 0.096 m) e UV0 dentro de [0..1]
+            Mesh chunkMesh = chunks3[0].ChunkMeshFilter.sharedMesh;
+            Vector3[] verts = chunkMesh.vertices;
+            Vector2[] uv0 = chunkMesh.uv;
+            float seg0TopWidth = Vector3.Distance(verts[2], verts[3]);
+            Assert.AreEqual(0.048f * 2f, seg0TopWidth, 0.002f, "Largura superior dos segmentos deve escalar proporcionalmente com scale.");
+            for (int v = 0; v < uv0.Length; v++)
+            {
+                Assert.That(uv0[v].x, Is.InRange(0f, 1f), "UV0.x deve permanecer em [0..1] mesmo sob escala.");
+                Assert.That(uv0[v].y, Is.InRange(0f, 1f), "UV0.y deve permanecer em [0..1].");
+            }
+            for (int c = 0; c < chunks3.Count; c++)
+            {
+                Object.DestroyImmediate(chunks3[c].ChunkMeshFilter.sharedMesh);
+                Object.DestroyImmediate(chunks3[c].ChunkGameObject);
+            }
+
+            // 3. Paridade cromática por espécie: PaletteLUT.a codifica o índice [0..15] e varParams.w == 1 preserva TerrainColorInfluence == 0
+            Vector4[] colParams = new Vector4[GrassPaletteLutBuilder.MaxSupportedSpecies];
+            Vector4[] varParams = new Vector4[GrassPaletteLutBuilder.MaxSupportedSpecies];
+            GrassPaletteLutBuilder.BuildOrUpdateLut(new List<BladeType> { sp1Seg, sp2Seg, sp3Seg }, ref lut, colParams, varParams);
+
+            for (int row = 0; row < 3; row++)
+            {
+                float alpha = lut.GetPixel(128, row).a;
+                int decoded = Mathf.Clamp(Mathf.FloorToInt(alpha * GrassPaletteLutBuilder.MaxSupportedSpecies), 0, 15);
+                Assert.AreEqual(row, decoded, $"Canal alfa da linha {row} da PaletteLUT deve decodificar exatamente para o índice {row}.");
+                Assert.AreEqual(1f, varParams[row].w, 1e-4f, "Flag de presença de parâmetros por espécie deve ser 1.");
+            }
+            Assert.AreEqual(0f, colParams[0].x, 1e-5f, "TerrainColorInfluence == 0 explícito da espécie 0 deve ser preservado.");
+            Assert.AreEqual(0.45f, colParams[1].x, 1e-4f);
+            Assert.AreEqual(0.22f, colParams[2].x, 1e-4f);
+        }
+        finally
+        {
+            if (m1 != null) Object.DestroyImmediate(m1);
+            if (m2 != null) Object.DestroyImmediate(m2);
+            if (m3 != null) Object.DestroyImmediate(m3);
+            if (m3Tier1 != null) Object.DestroyImmediate(m3Tier1);
+            if (m3Tier2 != null) Object.DestroyImmediate(m3Tier2);
+            if (lut != null) Object.DestroyImmediate(lut);
+            Object.DestroyImmediate(container);
+            CleanupTestTerrain(terrainGo, td, l0, l1);
+        }
+    }
+
+    [Test]
+    public void Sprint05_ClumpOrientationAndIndividualTilt_CombinedDeterministicallyAndSharedAcrossPaths()
+    {
+        BladeType sp = new BladeType("TiltTest", new Vector2(0.06f, 0.8f), 5f,
+            new List<BladeSegment> { new BladeSegment(0.03f, 0.5f) }, GrassAppearancePreset.GreenMeadow);
+        sp.ClumpSettings.BladesPerClump = 5;
+        sp.ClumpSettings.DominantDirectionDegrees = 60f;
+        sp.ClumpSettings.AngularDispersion = 0.25f;
+        sp.ClumpSettings.TiltDegrees = 10f;
+        sp.ClumpSettings.IndividualTiltVariationDegrees = 0f;
+
+        // 1. Variação 0 preserva layout determinístico exato entre chamadas
+        ClumpBladeLayout[] baseLayoutA = GrassDistributionSampler.ComputeClumpBladeLayouts(sp.ClumpSettings, variantSeed: 42);
+        ClumpBladeLayout[] baseLayoutB = GrassDistributionSampler.ComputeClumpBladeLayouts(sp.ClumpSettings, variantSeed: 42);
+        Assert.AreEqual(5, baseLayoutA.Length);
+        for (int i = 0; i < 5; i++)
+        {
+            Assert.AreEqual(baseLayoutA[i].LocalRotation, baseLayoutB[i].LocalRotation);
+        }
+
+        // 2. Com IndividualTiltVariationDegrees > 0, cada folha recebe inclinação individual determinística combinada à orientação do tufo
+        sp.ClumpSettings.IndividualTiltVariationDegrees = 18f;
+        ClumpBladeLayout[] tiltedA = GrassDistributionSampler.ComputeClumpBladeLayouts(sp.ClumpSettings, variantSeed: 42);
+        ClumpBladeLayout[] tiltedB = GrassDistributionSampler.ComputeClumpBladeLayouts(sp.ClumpSettings, variantSeed: 42);
+
+        int changedRotations = 0;
+        for (int i = 0; i < 5; i++)
+        {
+            Assert.AreEqual(tiltedA[i].LocalRotation, tiltedB[i].LocalRotation, "Inclinação individual deve ser estritamente determinística.");
+            if (Quaternion.Angle(baseLayoutA[i].LocalRotation, tiltedA[i].LocalRotation) > 0.5f)
+                changedRotations++;
+            // Raiz local preservada sem deslocamento vertical
+            Assert.AreEqual(0f, tiltedA[i].LocalRootOffset.y, 1e-6f);
+        }
+        Assert.GreaterOrEqual(changedRotations, 4, "Variação individual de inclinação deve diversificar as folhas do tufo.");
+
+        // 3. Mesmo para perfil de 1 folha, inclinação base + variação individual são aplicadas na mesh de referência
+        sp.ClumpSettings.BladesPerClump = 1;
+        sp.ClumpSettings.TiltDegrees = 20f;
+        sp.ClumpSettings.IndividualTiltVariationDegrees = 5f;
+        Mesh singleMesh = GrassMeshBuilder.BuildSharedLodReferenceMesh(sp, geometryTier: 0, clumpBladeCount: 1, variantSeed: 42);
+        try
+        {
+            // Ponta da folha inclinada deve deslocar-se horizontalmente mantendo a raiz em y=0
+            Vector3[] verts = singleMesh.vertices;
+            Assert.AreEqual(0f, verts[0].y, 1e-5f, "Raiz da folha individual inclinada deve permanecer em Y=0.");
+            Vector3 tip = verts[verts.Length - 1];
+            Assert.Greater(new Vector2(tip.x, tip.z).magnitude, 0.15f, "Folha de 1 haste com TiltDegrees=20° deve inclinar visivelmente.");
+        }
+        finally
+        {
+            Object.DestroyImmediate(singleMesh);
+        }
+    }
+
+    [Test]
+    public void Sprint05_DenseCellsSmallestAndLargestProfiles_SplitsMeshesZeroTruncationValidIndices()
+    {
+        CreateTestTerrain(Vector3.zero, new Vector3(16f, 4f, 16f), out var terrainGo, out var terrain, out var td, out var l0, out var l1);
+        // Pinta 100% do terreno com camada 0 para maximizar densidade em todas as células
+        float[,,] allGrass = new float[32, 32, 2];
+        for (int z = 0; z < 32; z++)
+            for (int x = 0; x < 32; x++)
+                allGrass[z, x, 0] = 1f;
+        td.SetAlphamaps(0, 0, allGrass);
+
+        GameObject container = new GameObject("__Sprint05_DenseSplitContainer");
+
+        try
+        {
+            TerrainDataProcessor proc = new TerrainDataProcessor();
+            Assert.IsTrue(proc.TryInitialize(terrain));
+            List<GrassLayerConfig> layers = new List<GrassLayerConfig> { new GrassLayerConfig(0, true) };
+
+            // Menor perfil (0 segmentos · 3 vértices/folha · 3 folhas/tufo)
+            BladeType smallest = new BladeType("Menor0Seg", new Vector2(0.025f, 0.20f), 5f, new List<BladeSegment>(), GrassAppearancePreset.DryVegetation);
+            smallest.ClumpSettings.BladesPerClump = 3;
+
+            // Maior perfil (4 segmentos · 19 vértices/folha · 8 folhas/tufo = 152 vértices/tufo)
+            BladeType largest = new BladeType("Maior4Seg", new Vector2(0.10f, 1.35f), 5f,
+                new List<BladeSegment>
+                {
+                    new BladeSegment(0.08f, 0.22f),
+                    new BladeSegment(0.06f, 0.22f),
+                    new BladeSegment(0.04f, 0.22f),
+                    new BladeSegment(0.02f, 0.20f)
+                }, GrassAppearancePreset.GreenMeadow);
+            largest.ClumpSettings.BladesPerClump = 8;
+
+            GrassMeshBuilder builder = new GrassMeshBuilder(proc, container.transform, null);
+
+            void AssertProfileSplitsCleanly(BladeType profile, int maxVertsPerSubmesh, bool expectMultipleParts, bool expectUInt32 = false)
+            {
+                List<GrassChunk> chunks = builder.BuildGrassChunksList(
+                    chunkSize: 16,
+                    grassDensity: 4,
+                    leafDispersion: 0.2f,
+                    grassLayersList: layers,
+                    bladeTypesList: new List<BladeType> { profile },
+                    minTextureWeight: 0.1f,
+                    perlinNoiseScale: 0.1f,
+                    clumpingScale: 10f,
+                    minimumAcceptableNoise: 0f,
+                    maxVerticesPerChunk: maxVertsPerSubmesh,
+                    terrainNormalBlend: 0.7f,
+                    minScaleMultiplier: 0.9f,
+                    maxScaleMultiplier: 1.1f,
+                    hasTerrainColorMap: true,
+                    deformationBoundsPadding: 0.5f,
+                    out GrassGenerationMetrics metrics,
+                    randomSeed: 2027,
+                    distributionMode: GrassDistributionMode.Clumps,
+                    targetBladesPerSquareMeter: 40f,
+                    noiseSpaceMode: GrassNoiseSpaceMode.WorldMeters
+                );
+
+                Assert.Greater(metrics.PotentialBlades, 5000, $"[{profile.Name}] Deve amostrar célula densa.");
+                Assert.AreEqual(0, metrics.TruncatedBladesByVertexLimit, $"[{profile.Name}] Nenhuma célula/folha pode ser truncada pelo limite de vértices.");
+                Assert.AreEqual(metrics.PotentialBlades, metrics.ResidentBlades, $"[{profile.Name}] Folhas emitidas devem igualar exatamente as folhas solicitadas antes do LOD.");
+
+                if (expectMultipleParts)
+                    Assert.Greater(chunks.Count, 1, $"[{profile.Name}] Deve dividir automaticamente em múltiplas submalhas.");
+
+                bool sawUInt32 = false;
+                for (int c = 0; c < chunks.Count; c++)
+                {
+                    Mesh m = chunks[c].ChunkMeshFilter.sharedMesh;
+                    Assert.IsNotNull(m);
+                    Assert.Greater(m.vertexCount, 0);
+                    Assert.LessOrEqual(m.vertexCount, maxVertsPerSubmesh, $"[{profile.Name}] Submalha {c} excedeu maxVerticesPerChunk.");
+
+                    if (m.vertexCount > 65000)
+                    {
+                        Assert.AreEqual(UnityEngine.Rendering.IndexFormat.UInt32, m.indexFormat, "Malha > 65.000 vértices deve usar IndexFormat.UInt32.");
+                        sawUInt32 = true;
+                    }
+                    else
+                    {
+                        Assert.AreEqual(UnityEngine.Rendering.IndexFormat.UInt16, m.indexFormat);
+                    }
+
+                    int[] tris = m.triangles;
+                    Assert.Greater(tris.Length, 0);
+                    Assert.AreEqual(0, tris.Length % 3);
+                    for (int t = 0; t < tris.Length; t++)
+                    {
+                        Assert.GreaterOrEqual(tris[t], 0, "Índice negativo detectado.");
+                        Assert.Less(tris[t], m.vertexCount, "Índice fora do limite de vértices detectado.");
+                    }
+
+                    Object.DestroyImmediate(m);
+                    Object.DestroyImmediate(chunks[c].ChunkGameObject);
+                }
+
+                if (expectUInt32)
+                    Assert.IsTrue(sawUInt32, "Teste UInt32 deve exercitar efetivamente uma malha com > 65.000 vértices.");
+            }
+
+            // 1. Menor perfil com limite apertado (2.500 vértices) -> múltiplas submalhas UInt16, 0 truncamento
+            AssertProfileSplitsCleanly(smallest, maxVertsPerSubmesh: 2500, expectMultipleParts: true);
+
+            // 2. Maior perfil com limite apertado (4.000 vértices) -> dezenas de submalhas UInt16, 0 truncamento
+            AssertProfileSplitsCleanly(largest, maxVertsPerSubmesh: 4000, expectMultipleParts: true);
+
+            // 3. Maior perfil permitindo > 65.535 vértices (100.000) -> ativa UInt32 automaticamente com índices 100% válidos
+            AssertProfileSplitsCleanly(largest, maxVertsPerSubmesh: 100000, expectMultipleParts: true, expectUInt32: true);
+        }
+        finally
+        {
+            Object.DestroyImmediate(container);
+            CleanupTestTerrain(terrainGo, td, l0, l1);
+        }
+    }
+
     private static int CountLitPixels(Texture2D tex, int xMin, int xMax, int yMin, int yMax, out int minX, out int maxX, out int minY, out int maxY)
     {
         int count = 0;

@@ -1061,10 +1061,20 @@ public class GrassDistributionSampler
 
         if (baseCount <= 1 || clumpSettings == null)
         {
+            Quaternion singleRot = Quaternion.identity;
+            if (clumpSettings != null && (clumpSettings.TiltDegrees > 0.001f || clumpSettings.IndividualTiltVariationDegrees > 0.001f))
+            {
+                float rSingleTilt = DeterministicHash01((uint)(variantSeed + 101), 0, 17, 5, 15u);
+                float pitch = Mathf.Clamp(
+                    clumpSettings.TiltDegrees + (rSingleTilt * 2f - 1f) * clumpSettings.IndividualTiltVariationDegrees,
+                    0f, 75f);
+                singleRot = Quaternion.Euler(pitch, 0f, 0f);
+            }
+
             full[0] = new ClumpBladeLayout
             {
                 LocalRootOffset = Vector3.zero,
-                LocalRotation = Quaternion.identity,
+                LocalRotation = singleRot,
                 LocalScale = 1f,
                 WidthScale = 1f,
                 LocalRandom01 = 0.5f,
@@ -1079,6 +1089,7 @@ public class GrassDistributionSampler
         float dominantDirRad = clumpSettings.DominantDirectionDegrees * Mathf.Deg2Rad;
         float dispersion = clumpSettings.AngularDispersion;
         float baseTiltDeg = clumpSettings.TiltDegrees;
+        float individualTiltVarDeg = clumpSettings.IndividualTiltVariationDegrees;
 
         for (int i = 0; i < baseCount; i++)
         {
@@ -1102,9 +1113,17 @@ public class GrassDistributionSampler
 
             float radialNorm = radius > 0.0001f ? Mathf.Clamp01(radialDist / radius) : 0f;
             float flarePitch = baseTiltDeg + openingDeg * radialNorm;
+            float rollDeg = 0f;
+            if (individualTiltVarDeg > 0.001f)
+            {
+                float rTilt = DeterministicHash01((uint)(variantSeed + 101), i, 17, 5, 15u);
+                float rRoll = DeterministicHash01((uint)(variantSeed + 101), i, 17, 6, 16u);
+                flarePitch = Mathf.Clamp(flarePitch + (rTilt * 2f - 1f) * individualTiltVarDeg, 0f, 75f);
+                rollDeg = (rRoll * 2f - 1f) * (individualTiltVarDeg * 0.35f);
+            }
 
             Quaternion radialYaw = Quaternion.Euler(0f, angle * Mathf.Rad2Deg + 90f, 0f);
-            Quaternion flareRot = radialYaw * Quaternion.Euler(flarePitch, 0f, 0f);
+            Quaternion flareRot = radialYaw * Quaternion.Euler(flarePitch, 0f, rollDeg);
             Quaternion bladeYaw = Quaternion.Euler(0f, (yawRad - angle) * Mathf.Rad2Deg * 0.35f, 0f);
 
             // Folha central (i=0) recebe escala ligeiramente maior para sustentar a silhueta no LOD distante

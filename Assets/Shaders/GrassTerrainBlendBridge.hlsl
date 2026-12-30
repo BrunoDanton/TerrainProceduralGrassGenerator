@@ -19,6 +19,8 @@ float4 _GlobalMeanVegetationColor;
 float4 _ContinuousTerrainWorldPos;
 float4 _ContinuousTerrainWorldSize;
 float _UseHorizontalDistanceMetric;
+float4 _GrassSpeciesColorParams[16];     // x=terrainInfluence, y=maxHue, z=maxSat, w=maxVal
+float4 _GrassSpeciesVariationParams[16]; // x=regional, y=clump, z=blade, w=validFlag (1 = preenchido)
 
 void EvaluateGrassDistanceFade_float(float3 deformedOS, float4 rootOS,
     float enabled, float startD, float endD, float variation,
@@ -96,6 +98,15 @@ void EvaluateGrassTerrainBlend_float(
             meanVeg = SAMPLE_TEXTURE2D(_GrassMeanColorMap, sampler_GrassMeanColorMap, uv).rgb;
     }
 
+    // Resolve parametros cromaticos POR ESPECIE a partir do indice codificado em PaletteSample.a (paridade com IndirectInstanced)
+    int spIdx = PaletteSample.a < 0.99 ? clamp((int)floor(PaletteSample.a * 16.0), 0, 15) : 0;
+    float4 spColParams = _GrassSpeciesColorParams[spIdx];
+    float4 spVarParams = _GrassSpeciesVariationParams[spIdx];
+    float hasSpParams = step(0.5, spVarParams.w);
+    float effTerrainInfluence = lerp(TerrainColorInfluence, spColParams.x, hasSpParams);
+    float3 effMaxHsv = lerp(MaxHsvShifts.xyz, spColParams.yzw, hasSpParams);
+    float3 effVarStr = lerp(VariationStrengths.xyz, spVarParams.xyz, hasSpParams);
+
     EvaluateGrassSurfaceContinuous(
         TerrainColorSample.rgb,
         HasTerrainColorMap,
@@ -110,10 +121,10 @@ void EvaluateGrassTerrainBlend_float(
         frac(BladeRandom01 * 17.31 + dot(RootWorldPos.xz, float2(0.37, 0.73))),
         ColorSourceMode,
         PaletteSample.rgb,
-        TerrainColorInfluence,
+        effTerrainInfluence,
         RegionalVariationScale,
-        VariationStrengths.xyz,
-        MaxHsvShifts.xyz,
+        effVarStr,
+        effMaxHsv,
         GlobalTint.rgb,
         GlobalIntensity,
         GlobalSaturation,
