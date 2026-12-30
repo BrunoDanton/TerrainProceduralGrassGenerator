@@ -23,6 +23,49 @@ public static class GrassDevBuildRunner
         BuildSceneDevBuild("Assets/Scenes/SampleScene.unity", "SampleSceneDev.exe");
     }
 
+    [MenuItem("Tools/Grass Validation/Migrate CampoExuberante to WorldMeters (28m / 12m)")]
+    public static void MigrateCampoExuberanteToWorldMeters()
+    {
+        const string scenePath = "Assets/Scenes/CampoExuberante.unity";
+        Scene scene = EditorSceneManager.OpenScene(scenePath, OpenSceneMode.Single);
+        if (!scene.IsValid())
+        {
+            Debug.LogError("[GrassDevBuildRunner] Falha ao abrir CampoExuberante.unity.");
+            if (Application.isBatchMode) EditorApplication.Exit(1);
+            return;
+        }
+
+        GrassGenerationController ctrl = Object.FindFirstObjectByType<GrassGenerationController>();
+        if (ctrl == null)
+        {
+            Debug.LogError("[GrassDevBuildRunner] GrassGenerationController ausente em CampoExuberante.unity.");
+            if (Application.isBatchMode) EditorApplication.Exit(1);
+            return;
+        }
+
+        SerializedObject so = new SerializedObject(ctrl);
+        so.FindProperty("_noiseSpaceMode").enumValueIndex = (int)GrassNoiseSpaceMode.WorldMeters;
+        so.FindProperty("_perlinWorldScaleMeters").floatValue = 28f;
+        so.FindProperty("_clumpingWorldScaleMeters").floatValue = 12f;
+        so.ApplyModifiedPropertiesWithoutUndo();
+
+        ctrl.ValidateParameters();
+        ctrl.GenerateCoverageMap();
+        ctrl.SyncShaderProperties();
+
+        EditorUtility.SetDirty(ctrl);
+        EditorSceneManager.MarkSceneDirty(scene);
+        if (!EditorSceneManager.SaveScene(scene))
+        {
+            Debug.LogError("[GrassDevBuildRunner] Falha ao salvar CampoExuberante.unity.");
+            if (Application.isBatchMode) EditorApplication.Exit(1);
+            return;
+        }
+
+        AssetDatabase.SaveAssets();
+        Debug.Log($"[GrassDevBuildRunner] CampoExuberante migrado para {ctrl.NoiseSpaceMode} (Perlin={ctrl.PerlinWorldScaleMeters}m, Voronoi={ctrl.ClumpingWorldScaleMeters}m) com Coverage Map atualizado.");
+    }
+
     public static void VerifyAndSaveCleanedSampleScene()
     {
         const string scenePath = "Assets/Scenes/SampleScene.unity";

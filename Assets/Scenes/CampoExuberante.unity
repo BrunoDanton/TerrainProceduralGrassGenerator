@@ -307,9 +307,9 @@ MonoBehaviour:
       _profileId: 24e7a1778b024b26baeb791b14c28825
       _heightGradient:
         serializedVersion: 2
-        key0: {r: 0.0943722, g: 0.9528302, b: 0, a: 1}
-        key1: {r: 0.57254905, g: 0.68235296, b: 0.20784315, a: 1}
-        key2: {r: 0.6901961, g: 0.75294125, b: 0.227451, a: 0}
+        key0: {r: 0.14, g: 0.28, b: 0.09, a: 1}
+        key1: {r: 0.26, g: 0.5, b: 0.16, a: 1}
+        key2: {r: 0.46, g: 0.68, b: 0.24, a: 0}
         key3: {r: 0, g: 0, b: 0, a: 0}
         key4: {r: 0, g: 0, b: 0, a: 0}
         key5: {r: 0, g: 0, b: 0, a: 0}
@@ -332,10 +332,10 @@ MonoBehaviour:
         atime6: 0
         atime7: 0
         m_Mode: 0
-        m_ColorSpace: 0
+        m_ColorSpace: -1
         m_NumColorKeys: 3
         m_NumAlphaKeys: 2
-      _terrainColorInfluence: 0.8
+      _terrainColorInfluence: 0.575
       _regionalVariationStrength: 0.16
       _clumpVariationStrength: 0.12
       _bladeVariationStrength: 0.08
@@ -359,6 +359,62 @@ MonoBehaviour:
           _tiltDegrees: 55
           _radiusMultiplier: 1.15
           _windResponseScale: 0.25
+      _habitatSettings:
+        _layerWeights: []
+        _useAltitudeFilter: 0
+        _minAltitudeMeters: -1000
+        _maxAltitudeMeters: 10000
+        _altitudeCurve:
+          serializedVersion: 2
+          m_Curve:
+          - serializedVersion: 3
+            time: 0
+            value: 1
+            inSlope: 0
+            outSlope: 0
+            tangentMode: 0
+            weightedMode: 0
+            inWeight: 0
+            outWeight: 0
+          - serializedVersion: 3
+            time: 1
+            value: 1
+            inSlope: 0
+            outSlope: 0
+            tangentMode: 0
+            weightedMode: 0
+            inWeight: 0
+            outWeight: 0
+          m_PreInfinity: 2
+          m_PostInfinity: 2
+          m_RotationOrder: 4
+        _useSlopeFilter: 0
+        _minSlopeDegrees: 0
+        _maxSlopeDegrees: 90
+        _slopeCurve:
+          serializedVersion: 2
+          m_Curve:
+          - serializedVersion: 3
+            time: 0
+            value: 1
+            inSlope: 0
+            outSlope: 0
+            tangentMode: 0
+            weightedMode: 0
+            inWeight: 0
+            outWeight: 0
+          - serializedVersion: 3
+            time: 1
+            value: 1
+            inSlope: 0
+            outSlope: 0
+            tangentMode: 0
+            weightedMode: 0
+            inWeight: 0
+            outWeight: 0
+          m_PreInfinity: 2
+          m_PostInfinity: 2
+          m_RotationOrder: 4
   _distributionMode: 1
   _distributionVersion: 1
   _targetBladesPerSquareMeter: 40
@@ -372,6 +428,7 @@ MonoBehaviour:
   _useFixedSeed: 1
   _randomSeed: 1337
   _markRuntimeMeshesNoLongerReadable: 1
+  _autoGenerateChunkMeshesOnStart: 1
   _enableProximityStreaming: 1
   _streamingPreloadRadius: 233
   _streamingUnloadRadius: 265
@@ -505,8 +562,12 @@ MonoBehaviour:
   _windTurbulence: 0.3
   _interactionRadius: 3
   _interactionStrength: 1
+  _noiseSpaceMode: 1
   _perlinNoiseScale: 0.1
   _clumpingScale: 10
+  _perlinWorldScaleMeters: 28
+  _clumpingWorldScaleMeters: 12
+  _densityMap: {fileID: 0}
   _minimumAcceptableNoise: 0.16
   _terrainNormalBlend: 0.7
   _minScaleMultiplier: 0.8
@@ -515,12 +576,12 @@ MonoBehaviour:
     RequestedRenderingMode: 1
     ActiveRenderingMode: 1
     ActiveDistributionMode: 1
-    ActiveDistributionVersion: 0
+    ActiveDistributionVersion: 1
     ActiveInstanceFormat: 1
     FallbackReason: 
     IsStreamingEnabled: 1
     RandomSeed: 1337
-    TotalChunks: 0
+    TotalChunks: 1024
     ResidentChunks: 0
     VisibleChunks: 0
     PotentialBlades: 0
@@ -531,41 +592,41 @@ MonoBehaviour:
     DrawnClumps: 0
     TruncatedBladesByVertexLimit: 0
     EstimatedDrawnTriangles: 0
-    TotalVertices: 0
-    TotalTriangles: 0
-    OwnedMeshCount: 0
-    EstimatedMeshMemoryBytes: 0
+    TotalVertices: 76
+    TotalTriangles: 32
+    OwnedMeshCount: 9
+    EstimatedMeshMemoryBytes: 25580
     EstimatedUV1MemoryBytes: 0
     InstanceBufferCapacityBytes: 0
     InstanceBufferUsedBytes: 0
     ChunkTransformTableBytes: 0
     VisibilityBufferBytes: 0
     IndirectArgsBufferBytes: 0
-    CpuStagingBufferBytes: 0
-    PaletteLutMemoryBytes: 0
+    CpuStagingBufferBytes: 683968
+    PaletteLutMemoryBytes: 1024
     TextureMapsMemoryBytes: 27978411
-    CoverageMapMemoryBytes: 0
-    MeanColorMapMemoryBytes: 0
-    UniqueReferenceMeshCount: 0
+    CoverageMapMemoryBytes: 4194304
+    MeanColorMapMemoryBytes: 16384
+    UniqueReferenceMeshCount: 9
     DeferredLodUpgrades: 0
     ActiveNearSubcell4mCount: 0
     ActiveNearSubcell8mCount: 0
-    LastFrameCandidatesEvaluated: 0
+    LastFrameCandidatesEvaluated: 3584
     LastFrameCommandCount: 0
     PoolFragmentationRatio: 0
     MiddleEmptyBlockCount: 0
-    BatchOverrunCount: 0
+    BatchOverrunCount: 1
     TimeToFirstCoverageMs: 0
     TimeToFullQualityMs: 0
     DensityReducedByBudget: 0
     PeakGenerationMemoryBytes: 0
-    LastGenerationTimeMs: 0
-    GeneratedWithColorMap: 0
+    LastGenerationTimeMs: 5.543
+    GeneratedWithColorMap: 1
     HasLegacyMeshesWithoutUV1: 0
     BudgetExceeded: 0
     GenerationAbortedByBudget: 0
     AbortReason: 
-  _lastGeneratedConfigHash: 0
+  _lastGeneratedConfigHash: -1964954646
 --- !u!154 &1215575533
 TerrainCollider:
   m_ObjectHideFlags: 0
@@ -888,7 +949,7 @@ Material:
     - _BaseColor: {r: 1, g: 1, b: 1, a: 1}
     - _ContinuousTerrainWorldPos: {r: 0, g: 0, b: 0, a: 0}
     - _ContinuousTerrainWorldSize: {r: 1000, g: 600, b: 1000, a: 0}
-    - _GlobalMeanVegetationColor: {r: 0.2894855, g: 0.5928504, b: 0.032628015, a: 1}
+    - _GlobalMeanVegetationColor: {r: 0.076699816, g: 0.26066285, b: 0.027240774, a: 1}
   m_BuildTextureStacks: []
   m_AllowLocking: 1
 --- !u!1 &1905074651
