@@ -200,6 +200,8 @@ public class GrassIndirectRenderer : IDisposable
     private Vector4[] _activeInteractorPosRadius;
     private Vector4[] _activeInteractorShapeParams;
     public int LastInteractionAffectedChunkCount { get; private set; }
+    public bool LastInteractionAffectedChunkCountValid { get; private set; }
+    public int LastInteractionAffectedSliceCount { get; private set; }
     public int LastInteractionBucketCount { get; private set; }
     public int LastTotalActiveBucketCount { get; private set; }
     public float LastInteractionVegetationPercent { get; private set; }
@@ -1029,6 +1031,8 @@ public class GrassIndirectRenderer : IDisposable
         LastEstimatedDrawnTriangles = 0L;
         LastVisibleChunkCount = 0;
         LastInteractionAffectedChunkCount = 0;
+        LastInteractionAffectedChunkCountValid = true;
+        LastInteractionAffectedSliceCount = 0;
         LastInteractionBucketCount = 0;
         LastTotalActiveBucketCount = 0;
         LastInteractionVegetationPercent = 0f;
@@ -1169,6 +1173,8 @@ public class GrassIndirectRenderer : IDisposable
                         SliceIndex = s
                     });
                     blk.BucketInteractorMasks[bIdx] |= chunkInterMask;
+                    if (chunkInterMask != 0u)
+                        LastInteractionAffectedSliceCount++;
                 }
             }
             else
@@ -1180,6 +1186,8 @@ public class GrassIndirectRenderer : IDisposable
                     SliceIndex = -1
                 });
                 blk.BucketInteractorMasks[bIdx] |= chunkInterMask;
+                if (chunkInterMask != 0u)
+                    LastInteractionAffectedSliceCount++;
             }
 
             LastVisibleChunkCount++;
@@ -1521,16 +1529,10 @@ public class GrassIndirectRenderer : IDisposable
             }
         }
 
-        if (_activeInteractorCount > 0 && LastTotalActiveBucketCount > 0)
-        {
-            LastInteractionVegetationPercent = 100f;
-            LastAverageInteractorsPerActiveBucket = _activeInteractorCount;
-            LastInteractionAffectedChunkCount = LastVisibleChunkCount;
-        }
-
         // Telemetria assíncrona via AsyncGPUReadback (mantém desenhadas estritamente separadas de residentes!)
         GrassGpuCullingTelemetry tel = _gpuCulling.GetAggregatedTelemetry();
         cullingStats.ResidentChunks = _residentHandles.Count;
+        LastInteractionAffectedChunkCountValid = false; // GPU Culling contabiliza slices visíveis, não chunks únicos
         if (tel.HasValidSample)
         {
             LastVisibleSliceCount = tel.VisibleSlices;
@@ -1555,6 +1557,19 @@ public class GrassIndirectRenderer : IDisposable
             cullingStats.VisibleChunks = 0;
             cullingStats.DistanceCulledChunks = 0;
             cullingStats.FrustumCulledChunks = 0;
+        }
+
+        if (_activeInteractorCount > 0 && LastTotalActiveBucketCount > 0)
+        {
+            LastInteractionVegetationPercent = 100f;
+            LastAverageInteractorsPerActiveBucket = _activeInteractorCount;
+            LastInteractionAffectedSliceCount = LastVisibleSliceCount;
+            LastInteractionAffectedChunkCount = -1;
+        }
+        else
+        {
+            LastInteractionAffectedSliceCount = 0;
+            LastInteractionAffectedChunkCount = 0;
         }
     }
 

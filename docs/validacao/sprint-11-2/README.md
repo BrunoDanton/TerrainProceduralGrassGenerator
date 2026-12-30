@@ -48,18 +48,18 @@
 
 ## 3. Benchmark Controlado com Câmera Congelada (`CPU Culling` vs `GPU Compute Culling` × `0–16` Interatores)
 
-Para isolar diferenças sub-milissegundo com **vegetação residente e visível rigorosamente idêntica** (`759.685` folhas / `2.468.041` triângulos em todos os cenários ativos, `fila = 0/0`, `100/100` amostras válidas de GPU, câmera fixa no ponto de maior densidade da cena em `1920 × 1080`), o CSV agora registra `active_interactors`, `affected_chunks`, `interaction_buckets`, `interaction_veg_pct` e `avg_interactors_per_bucket`:
+Para isolar diferenças sub-milissegundo com **vegetação residente e visível rigorosamente idêntica em todas as 10 execuções** (`759.685` folhas / `2.468.041` triângulos inclusive em `N=0`, `fila = 0/0`, `100/100` amostras válidas de GPU, câmera fixa em `1920 × 1080`), o CSV registra `active_interactors`, `affected_chunks` (`N/A` no GPU Culling), `affected_slices`, `interaction_buckets`, `interaction_veg_pct` e `avg_interactors_per_bucket`:
 
-| Interatores | CPU Culling GPU p50 | GPU Compute Culling GPU p50 | Economia da máscara espacial (`CPU` vs `GPU`) | `vegPct` (`CPU` vs `GPU`) | `affectedChunks` / `interBuckets` (`CPU`) |
-|---:|---:|---:|---:|---:|---:|
-| **0** | `10,98 ms` | `11,20 ms` | `-0,22 ms` | `0,00%` vs `0,00%` | `0` / `0` |
-| **1** | **`11,11 ms`** (`+0,13 ms`) | `13,28 ms` (`+2,08 ms`) | **`-2,17 ms` (-16,3%)** | **`25,93%`** vs `100,00%` | `4` / `3` |
-| **4** | **`11,50 ms`** (`+0,52 ms`) | `14,17 ms` (`+2,97 ms`) | **`-2,67 ms` (-18,8%)** | **`25,93%`** vs `100,00%` | `4` / `3` |
-| **8** | **`12,28 ms`** (`+1,30 ms`) | `14,39 ms` (`+3,19 ms`) | **`-2,11 ms` (-14,7%)** | **`25,93%`** vs `100,00%` | `4` / `3` |
-| **16** | **`13,87 ms`** (`+2,89 ms`) | `16,64 ms` (`+5,44 ms`) | **`-2,77 ms` (-16,6%)** | **`25,93%`** vs `100,00%` | `4` / `3` |
+| Interatores | CPU Culling GPU p50 / p95 | GPU Compute Culling GPU p50 / p95 | Vantagem CPU Culling (p50) | `vegPct` (`CPU` vs `GPU`) | `chunks` / `slices` (`CPU`) | `chunks` / `slices` (`GPU`) |
+|---:|---:|---:|---:|---:|---:|---:|
+| **0** | `5,26 / 5,76 ms` | `5,21 / 5,63 ms` | `-0,9%` (empate) | `0,00%` vs `0,00%` | `0` / `0` | `N/A` / `0` |
+| **1** | **`5,15 / 5,81 ms`** | `5,63 / 6,13 ms` | **`-0,48 ms` (-8,5%)** | **`25,93%`** vs `100,00%` | `4` / `12` | `N/A` / `100` |
+| **4** | **`5,28 / 5,92 ms`** | `5,95 / 6,60 ms` | **`-0,67 ms` (-11,3%)** | **`25,93%`** vs `100,00%` | `4` / `12` | `N/A` / `100` |
+| **8** | **`5,60 / 6,17 ms`** | `6,58 / 7,18 ms` | **`-0,98 ms` (-14,9%)** | **`25,93%`** vs `100,00%` | `4` / `12` | `N/A` / `100` |
+| **16** | **`6,32 / 6,94 ms`** | `8,09 / 8,75 ms` | **`-1,77 ms` (-21,9%)** | **`25,93%`** vs `100,00%` | `4` / `12` | `N/A` / `100` |
 
 - Dados brutos completos: [`frozen-matrix/`](./frozen-matrix/).
-- **Achado quantitativo:** a máscara espacial de 16 bits no caminho CPU limita a variante `_GRASS_INTERACTION_ON` a **`25,93%` das instâncias** (`3` buckets, `4` chunks afetados), reduzindo o custo de `1` interator de `+2,08 ms` para **`+0,13 ms`** (`-2,17 ms` vs GPU Compute Culling sem seleção espacial). A extensão da máscara espacial por chunk para `GrassGpuCulling.compute` e para a tabela de chunks individuais fica registrada como otimização alvo da **Sprint 13**.
+- **Achado quantitativo:** mantendo exatamente `759.685` folhas em todas as 10 execuções, a máscara espacial de 16 bits no caminho CPU limita `_GRASS_INTERACTION_ON` a **`25,93%` das instâncias** (`4` chunks / `12` slices / `3` buckets), mantendo o overhead de `16` interatores simultâneos em apenas **`+1,06 ms`** (`6,32 ms` GPU p50, `6,94 ms` p95), contra `+2,88 ms` (`8,09 ms` p50) no GPU Compute Culling (`100%` das `100` slices). A máscara espacial por chunk no `GrassGpuCulling.compute` fica registrada para a **Sprint 13**.
 
 ---
 

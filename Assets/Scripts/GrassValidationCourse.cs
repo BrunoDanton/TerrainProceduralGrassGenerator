@@ -57,6 +57,8 @@ public class GrassValidationCourse : MonoBehaviour
         public int PendingRequests;
         public int ActiveInteractors;
         public int AffectedChunks;
+        public bool AffectedChunksValid;
+        public int AffectedSlices;
         public int InteractionBuckets;
         public float InteractionVegPct;
         public float AvgInteractorsPerBucket;
@@ -383,8 +385,17 @@ public class GrassValidationCourse : MonoBehaviour
     private void SetupBenchmarkInteractors()
     {
         CleanupBenchmarkInteractors();
-        if (_benchmarkInteractorCount <= 0 || _controller == null || _targetCamera == null)
+        if (_controller == null || _targetCamera == null)
             return;
+
+        if (_benchmarkInteractorCount <= 0)
+        {
+            // Em câmera congelada, mantém _canInteract=true mesmo com N=0 para preservar
+            // exatamente a mesma margem de culling e a mesma quantidade de folhas em N=0,1,4,8,16
+            if (_freezeCamera)
+                _controller.SetPlayerInteraction(null, true);
+            return;
+        }
 
         GrassInteractionManager.GlobalInteractionEnabled = true;
         for (int i = 0; i < _benchmarkInteractorCount; i++)
@@ -511,6 +522,8 @@ public class GrassValidationCourse : MonoBehaviour
                 PendingRequests = c.PendingLoadChunks,
                 ActiveInteractors = _controller != null ? _controller.ActiveInteractorCount : 0,
                 AffectedChunks = ir != null ? ir.LastInteractionAffectedChunkCount : 0,
+                AffectedChunksValid = ir == null || ir.LastInteractionAffectedChunkCountValid,
+                AffectedSlices = ir != null ? ir.LastInteractionAffectedSliceCount : 0,
                 InteractionBuckets = ir != null ? ir.LastInteractionBucketCount : 0,
                 InteractionVegPct = ir != null ? ir.LastInteractionVegetationPercent : 0f,
                 AvgInteractorsPerBucket = ir != null ? ir.LastAverageInteractorsPerActiveBucket : 0f
@@ -597,22 +610,23 @@ public class GrassValidationCourse : MonoBehaviour
 
         CultureInfo inv = CultureInfo.InvariantCulture;
         StringBuilder csv = new StringBuilder(16384);
-        csv.AppendLine("frame,segment,cam_x,cam_y,cam_z,cpu_ms,cpu_valid,gpu_ms,gpu_valid,wall_ms,resident_chunks,visible_chunks,drawn_blades,est_triangles,draw_calls,own_mib,pending_requests,active_interactors,affected_chunks,interaction_buckets,interaction_veg_pct,avg_interactors_per_bucket");
+        csv.AppendLine("frame,segment,cam_x,cam_y,cam_z,cpu_ms,cpu_valid,gpu_ms,gpu_valid,wall_ms,resident_chunks,visible_chunks,drawn_blades,est_triangles,draw_calls,own_mib,pending_requests,active_interactors,affected_chunks,affected_slices,interaction_buckets,interaction_veg_pct,avg_interactors_per_bucket");
         for (int i = 0; i < _samples.Count; i++)
         {
             FrameSample s = _samples[i];
             string cpuStr = s.HasValidCpuTiming ? s.CpuFrameMs.ToString("F3", inv) : "";
             string gpuStr = s.HasValidGpuTiming ? s.GpuFrameMs.ToString("F3", inv) : "";
+            string affectedChunksStr = s.AffectedChunksValid ? s.AffectedChunks.ToString(inv) : "N/A";
             csv.AppendFormat(
                 inv,
-                "{0},{1},{2:F3},{3:F3},{4:F3},{5},{6},{7},{8},{9:F3},{10},{11},{12},{13},{14},{15:F3},{16},{17},{18},{19},{20:F2},{21:F2}\n",
+                "{0},{1},{2:F3},{3:F3},{4:F3},{5},{6},{7},{8},{9:F3},{10},{11},{12},{13},{14},{15:F3},{16},{17},{18},{19},{20},{21:F2},{22:F2}\n",
                 s.FrameIndex, s.Segment,
                 s.CameraPosition.x, s.CameraPosition.y, s.CameraPosition.z,
                 cpuStr, s.HasValidCpuTiming ? 1 : 0,
                 gpuStr, s.HasValidGpuTiming ? 1 : 0,
                 s.WallFrameMs,
                 s.ResidentChunks, s.VisibleChunks, s.DrawnBlades, s.EstimatedTriangles, s.DrawCalls, s.OwnMemoryMiB, s.PendingRequests,
-                s.ActiveInteractors, s.AffectedChunks, s.InteractionBuckets, s.InteractionVegPct, s.AvgInteractorsPerBucket
+                s.ActiveInteractors, affectedChunksStr, s.AffectedSlices, s.InteractionBuckets, s.InteractionVegPct, s.AvgInteractorsPerBucket
             );
         }
         File.WriteAllText(Path.Combine(dir, "course-frames.csv"), csv.ToString(), Encoding.UTF8);
