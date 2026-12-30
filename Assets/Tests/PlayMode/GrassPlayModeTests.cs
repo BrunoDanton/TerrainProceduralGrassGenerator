@@ -1132,34 +1132,74 @@ public class GrassPlayModeTests
             }
 
             System.Text.StringBuilder report = new System.Text.StringBuilder();
-            report.AppendLine("# Validação Temporal de Popping (6 Cenários) — Sprint 07.1");
+            report.AppendLine("# Validação Temporal de Popping (6 Cenários · Smooth OFF vs. Smooth ON) — Sprint 07.1");
             report.AppendLine();
-            report.AppendLine("- Vento desligado (`_WindStrength = 0`), iluminação constante (`UnlitFinalColor`), `Compact16Bytes`, `SmoothLod ON`.");
+            report.AppendLine("- Vento desligado (`_WindStrength = 0`), iluminação constante (`UnlitFinalColor`), `Compact16Bytes`.");
+            report.AppendLine("- Indicadores separados: `BladeCountChanges` (mudanças legítimas de contagem), `LodTransitions` (trocas efetivas de faixa), `LodOscillations` (alternâncias repetidas `A -> B -> A`), `UnexpectedRootLoss` (quadros vazios ou quedas abruptas > 40% em 1 quadro) e `TemporalPixelDelta` (média/máx. quadro-a-quadro em Smooth OFF vs. Smooth ON).");
             report.AppendLine();
-            report.AppendLine("| Cenário | Quadros | Diferença média quadro-a-quadro | Diferença máx. | Quadros 0 folhas | Oscilações de LOD |");
-            report.AppendLine("|---|---:|---:|---:|---:|---:|");
+            report.AppendLine("| Cenário | Modo | Quadros | `TemporalPixelDelta` (méd. / máx.) | `BladeCountChanges` | `LodTransitions` | `LodOscillations` | `UnexpectedRootLoss` |");
+            report.AppendLine("|---|---|---:|---:|---:|---:|---:|---:|");
 
-            // Auxiliar para rodar cenário de câmera
-            IEnumerator RunScenario(string name, int frames, System.Func<int, (Vector3 pos, Vector3 look)> poseAt, System.Action<float, float, int, int> onDone)
+            int EvaluateCameraPrimaryBand(GrassLodSettings lod, float distMeters, int prevBand)
             {
+                return lod.SmoothLod.Enabled
+                    ? lod.EvaluateBandIndexConservative(distMeters, prevBand)
+                    : lod.EvaluateBandIndex(distMeters, prevBand);
+            }
+
+            // Executa um cenário e coleta os 5 indicadores separados
+            IEnumerator RunScenarioMode(
+                string name,
+                bool smoothEnabled,
+                int frames,
+                System.Func<int, (Vector3 pos, Vector3 look, float refBandDist)> poseAt,
+                System.Action<float, float, int, int, int, int> onDone)
+            {
+                ctrl.LodSettings.SmoothLod.Enabled = smoothEnabled;
+                ctrl.SyncShaderProperties();
+                yield return null;
+
                 float diffSum = 0f;
                 float diffMax = 0f;
-                int zeroBlades = 0;
+                int bladeCountChanges = 0;
+                int lodTransitions = 0;
                 int lodOscillations = 0;
+                int unexpectedRootLoss = 0;
+
                 int prevBlades = -1;
+                int prevBand = -1;
+                int prevPrevBand = -1;
                 Color32[] prevPx = null;
 
                 for (int f = 0; f < frames; f++)
                 {
-                    var (pos, look) = poseAt(f);
+                    var (pos, look, refBandDist) = poseAt(f);
                     camGo.transform.position = pos;
                     camGo.transform.LookAt(look);
                     yield return null;
 
                     int drawn = ctrl.LastGenerationMetrics.DrawnBlades;
-                    if (drawn == 0) zeroBlades++;
-                    if (prevBlades >= 0 && drawn != prevBlades) lodOscillations++;
+                    if (drawn == 0)
+                    {
+                        unexpectedRootLoss++;
+                    }
+                    else if (prevBlades > 0)
+                    {
+                        if (drawn != prevBlades) bladeCountChanges++;
+                        float dropRatio = (prevBlades - drawn) / (float)prevBlades;
+                        if (dropRatio > 0.40f) unexpectedRootLoss++;
+                    }
                     prevBlades = drawn;
+
+                    int curBand = EvaluateCameraPrimaryBand(ctrl.LodSettings, refBandDist, prevBand);
+                    if (prevBand >= 0 && curBand != prevBand)
+                    {
+                        lodTransitions++;
+                        if (prevPrevBand >= 0 && curBand == prevPrevBand)
+                            lodOscillations++;
+                    }
+                    prevPrevBand = prevBand;
+                    prevBand = curBand;
 
                     Color32[] curPx = CaptureFrame(f % 2 == 0 ? readA : readB);
                     if (prevPx != null)
@@ -1172,57 +1212,87 @@ public class GrassPlayModeTests
                 }
 
                 float diffMean = frames > 1 ? diffSum / (frames - 1) : 0f;
-                report.AppendLine($"| {name} | {frames} | `{diffMean:F3}%` | `{diffMax:F3}%` | `{zeroBlades}` | `{lodOscillations}` |");
-                onDone?.Invoke(diffMean, diffMax, zeroBlades, lodOscillations);
+                string modeLabel = smoothEnabled ? "Smooth ON" : "Smooth OFF";
+                report.AppendLine($"| {name} | {modeLabel} | {frames} | `{diffMean:F3}%` / `{diffMax:F3}%` | `{bladeCountChanges}` | `{lodTransitions}` | `{lodOscillations}` | `{unexpectedRootLoss}` |");
+                onDone?.Invoke(diffMean, diffMax, bladeCountChanges, lodTransitions, lodOscillations, unexpectedRootLoss);
             }
 
-            // 1. Câmera a 0,5 m/s (60 fps -> 0.0083 m/quadro)
-            yield return RunScenario("Câmera lenta (0,5 m/s)", 10, f =>
+            // 1. Câmera lenta (0,5 m/s) — compara Smooth OFF vs Smooth ON
+            System.Func<int, (Vector3, Vector3, float)> slowPose = f =>
             {
                 float z = 30f + f * (0.5f / 60f);
-                return (new Vector3(96f, GroundY(96f, z) + 1.8f, z), new Vector3(96f, GroundY(96f, z + 40f) + 1.0f, z + 40f));
-            }, (mean, max, zb, _) =>
+                return (new Vector3(96f, GroundY(96f, z) + 1.8f, z), new Vector3(96f, GroundY(96f, z + 40f) + 1.0f, z + 40f), 45f - (z - 30f));
+            };
+            yield return RunScenarioMode("Câmera lenta (0,5 m/s)", false, 10, slowPose, null);
+            yield return RunScenarioMode("Câmera lenta (0,5 m/s)", true, 10, slowPose, (mean, max, _, _, osc, loss) =>
             {
-                Assert.AreEqual(0, zb, "Câmera 0,5 m/s não pode ter quadros vazios.");
+                Assert.AreEqual(0, loss, "Câmera 0,5 m/s não pode ter perda inesperada de raízes.");
+                Assert.AreEqual(0, osc, "Câmera 0,5 m/s não pode oscilar entre faixas.");
                 Assert.Less(max, 5.0f, "Câmera 0,5 m/s não deve apresentar salto brusco de silhueta.");
             });
 
-            // 2. Câmera a 5 m/s (caminhada/corrida -> 0.083 m/quadro)
-            yield return RunScenario("Câmera caminhada/corrida (5 m/s)", 10, f =>
+            // 2. Câmera caminhada/corrida (5 m/s) — Smooth OFF vs Smooth ON
+            System.Func<int, (Vector3, Vector3, float)> walkPose = f =>
             {
                 float z = 30f + f * (5f / 60f);
-                return (new Vector3(96f, GroundY(96f, z) + 1.8f, z), new Vector3(96f, GroundY(96f, z + 40f) + 1.0f, z + 40f));
-            }, (_, _, zb, _) => Assert.AreEqual(0, zb));
+                return (new Vector3(96f, GroundY(96f, z) + 1.8f, z), new Vector3(96f, GroundY(96f, z + 40f) + 1.0f, z + 40f), 45f - (z - 30f));
+            };
+            yield return RunScenarioMode("Câmera caminhada/corrida (5 m/s)", false, 10, walkPose, null);
+            yield return RunScenarioMode("Câmera caminhada/corrida (5 m/s)", true, 10, walkPose, (_, _, _, _, osc, loss) =>
+            {
+                Assert.AreEqual(0, loss);
+                Assert.AreEqual(0, osc);
+            });
 
-            // 3. Câmera a 30 m/s (veículo -> 0.5 m/quadro)
-            yield return RunScenario("Câmera veículo (30 m/s)", 10, f =>
+            // 3. Câmera veículo (30 m/s) — Smooth OFF vs Smooth ON
+            System.Func<int, (Vector3, Vector3, float)> fastPose = f =>
             {
                 float z = 30f + f * (30f / 60f);
-                return (new Vector3(96f, GroundY(96f, z) + 2.2f, z), new Vector3(96f, GroundY(96f, z + 50f) + 1.0f, z + 50f));
-            }, (_, _, zb, _) => Assert.AreEqual(0, zb));
+                return (new Vector3(96f, GroundY(96f, z) + 2.2f, z), new Vector3(96f, GroundY(96f, z + 50f) + 1.0f, z + 50f), 45f - (z - 30f));
+            };
+            yield return RunScenarioMode("Câmera veículo (30 m/s)", false, 10, fastPose, null);
+            yield return RunScenarioMode("Câmera veículo (30 m/s)", true, 10, fastPose, (_, _, _, _, osc, loss) =>
+            {
+                Assert.AreEqual(0, loss);
+                Assert.AreEqual(0, osc);
+            });
 
-            // 4. Câmera elevada (detectar fronteiras retangulares)
-            yield return RunScenario("Câmera elevada (y + 28 m)", 8, f =>
+            // 4. Câmera elevada (y + 28 m) — Smooth OFF vs Smooth ON
+            System.Func<int, (Vector3, Vector3, float)> elevPose = f =>
             {
                 float z = 25f + f * 0.5f;
-                return (new Vector3(96f, GroundY(96f, z) + 28f, z), new Vector3(96f, GroundY(96f, z + 70f) + 1.0f, z + 70f));
-            }, (_, _, zb, _) => Assert.AreEqual(0, zb));
-
-            // 5. Movimento de ida e volta na fronteira de LOD (histerese)
-            yield return RunScenario("Ida e volta na fronteira", 12, f =>
+                return (new Vector3(96f, GroundY(96f, z) + 28f, z), new Vector3(96f, GroundY(96f, z + 70f) + 1.0f, z + 70f), 50f);
+            };
+            yield return RunScenarioMode("Câmera elevada (y + 28 m)", false, 8, elevPose, null);
+            yield return RunScenarioMode("Câmera elevada (y + 28 m)", true, 8, elevPose, (_, _, _, _, osc, loss) =>
             {
-                float osc = Mathf.Sin(f * 0.6f) * 4f;
+                Assert.AreEqual(0, loss);
+                Assert.AreEqual(0, osc);
+            });
+
+            // 5. Movimento de ida e volta na fronteira (histerese) — Smooth OFF vs Smooth ON
+            System.Func<int, (Vector3, Vector3, float)> pingPongPose = f =>
+            {
+                float osc = Mathf.Sin(f * 0.6f) * 2.0f; // oscila ±2m dentro da banda de histerese
                 float z = 45f + osc;
-                return (new Vector3(96f, GroundY(96f, z) + 2.0f, z), new Vector3(96f, GroundY(96f, z + 45f) + 1.0f, z + 45f));
-            }, (_, _, zb, _) => Assert.AreEqual(0, zb));
+                return (new Vector3(96f, GroundY(96f, z) + 2.0f, z), new Vector3(96f, GroundY(96f, z + 45f) + 1.0f, z + 45f), 45f + osc);
+            };
+            yield return RunScenarioMode("Ida e volta na fronteira (±2 m)", false, 12, pingPongPose, null);
+            yield return RunScenarioMode("Ida e volta na fronteira (±2 m)", true, 12, pingPongPose, (_, _, _, _, osc, loss) =>
+            {
+                Assert.AreEqual(0, loss);
+                Assert.AreEqual(0, osc, "Oscilação de ±2 m na fronteira deve ser absorvida pela histerese sem alternar faixas.");
+            });
 
-            // 6. Câmera parada exatamente na fronteira de LOD (45 m) -> ZERO oscilações e ZERO diferença de pixel!
-            yield return RunScenario("Parada na fronteira (45 m)", 10, _ =>
+            // 6. Câmera parada exatamente na fronteira de LOD (45 m) -> ZERO oscilações e 0,000% de delta!
+            System.Func<int, (Vector3, Vector3, float)> staticPose = _ =>
+                (new Vector3(96f, GroundY(96f, 45f) + 2.0f, 45f), new Vector3(96f, GroundY(96f, 90f) + 1.0f, 90f), 45f);
+            yield return RunScenarioMode("Parada na fronteira (45 m)", false, 10, staticPose, null);
+            yield return RunScenarioMode("Parada na fronteira (45 m)", true, 10, staticPose, (mean, max, changes, trans, osc, loss) =>
             {
-                return (new Vector3(96f, GroundY(96f, 45f) + 2.0f, 45f), new Vector3(96f, GroundY(96f, 90f) + 1.0f, 90f));
-            }, (mean, max, zb, osc) =>
-            {
-                Assert.AreEqual(0, zb);
+                Assert.AreEqual(0, loss);
+                Assert.AreEqual(0, changes);
+                Assert.AreEqual(0, trans);
                 Assert.AreEqual(0, osc, "Câmera parada na fronteira não pode oscilar entre LODs.");
                 Assert.AreEqual(0f, max, 1e-4f, "Câmera parada sem vento deve produzir 0,000% de variação entre quadros.");
             });

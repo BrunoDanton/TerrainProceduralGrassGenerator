@@ -37,18 +37,18 @@ Mantém chunks como unidade de memória, streaming e culling, e individualiza to
 
 > **Nota sobre o ganho do early-out:** o `break` antecipado em `EvaluateSmoothLodForRoot` reduziu o tempo de GPU p50 de `9,32 ms` para **`4,46 ms`** (`-52,1%`) e o Frame Wall p95 global para **`13,92 ms`** (abaixo de `16,67 ms` para 60 FPS).
 
-### 2.1 Validação temporal quantitativa de popping (6 cenários — [temporal-popping-report.md](temporal-popping-report.md))
+### 2.1 Validação temporal quantitativa de popping (6 cenários · Smooth OFF vs. Smooth ON — [temporal-popping-report.md](temporal-popping-report.md))
 
-Vento desligado (`_WindStrength = 0`), iluminação constante (`UnlitFinalColor`), `Compact16Bytes`, `SmoothLod ON`:
+Vento desligado (`_WindStrength = 0`), iluminação constante (`UnlitFinalColor`), `Compact16Bytes`, com os 5 indicadores separados (`TemporalPixelDelta`, `BladeCountChanges`, `LodTransitions`, `LodOscillations`, `UnexpectedRootLoss`):
 
-| Cenário | Quadros | Diferença média quadro-a-quadro | Diferença máx. | Quadros 0 folhas | Oscilações de LOD |
-|---|---:|---:|---:|---:|---:|
-| Câmera lenta (`0,5 m/s`) | 10 | `0,043%` | `0,068%` | `0` | `0` |
-| Câmera caminhada/corrida (`5 m/s`) | 10 | `0,236%` | `0,259%` | `0` | `0` |
-| Câmera veículo (`30 m/s`) | 10 | `0,280%` | `0,386%` | `0` | `3` |
-| Câmera elevada (`y + 28 m`) | 8 | `0,034%` | `0,042%` | `0` | `0` |
-| Ida e volta na fronteira | 12 | `0,497%` | `0,705%` | `0` | `3` |
-| Parada na fronteira (`45 m`) | 10 | **`0,000%`** | **`0,000%`** | `0` | **`0`** |
+| Cenário | Modo | `TemporalPixelDelta` (méd. / máx.) | `BladeCountChanges` | `LodTransitions` | `LodOscillations` | `UnexpectedRootLoss` |
+|---|---|---:|---:|---:|---:|---:|
+| Câmera lenta (`0,5 m/s`) | Smooth OFF / **ON** | `0,044%` / **`0,043%`** | `0` / **`0`** | `0` / **`0`** | `0` / **`0`** | `0` / **`0`** |
+| Caminhada (`5 m/s`) | Smooth OFF / **ON** | `0,236%` / **`0,234%`** | `0` / **`0`** | `0` / **`0`** | `0` / **`0`** | `0` / **`0`** |
+| Veículo (`30 m/s`) | Smooth OFF / **ON** | `0,282%` / **`0,280%`** | `4` / **`3`** | `1` / **`0`** | `0` / **`0`** | `0` / **`0`** |
+| Câmera elevada (`y + 28 m`) | Smooth OFF / **ON** | `0,044%` / **`0,034%` (-22,7%)** | `0` / **`0`** | `0` / **`0`** | `0` / **`0`** | `0` / **`0`** |
+| Ida e volta (`±2 m`) | Smooth OFF / **ON** | `0,518%` / **`0,507%`** (máx.) | `0` / **`0`** | `1` / **`0`** | `0` / **`0`** | `0` / **`0`** |
+| Parada na fronteira (`45 m`) | Smooth OFF / **ON** | `0,000%` / **`0,000%`** | `0` / **`0`** | `0` / **`0`** | `0` / **`0`** | `0` / **`0`** |
 
 Relatórios completos por trecho e CSVs:
 - [Smooth ON (`devbuild-smooth-on`)](devbuild-smooth-on/course-summary.md) (`196/200` amostras GPU válidas, `0` quadros com `0` folhas)
@@ -79,12 +79,13 @@ Relatórios completos por trecho e CSVs:
 
 | Suíte | Executados | Aprovados | Falhas | Ignorados | XML |
 |---|---:|---:|---:|---:|---|
-| Edit Mode | 80 | **80** | 0 | 0 | [editmode-results.xml](editmode-results.xml) |
+| Edit Mode | 81 | **81** | 0 | 0 | [editmode-results.xml](editmode-results.xml) |
 | Play Mode | 16 | **16** | 0 | 0 | [playmode-results.xml](playmode-results.xml) |
-| **Total** | **96** | **96** | **0** | **0** | **100% aprovado** |
+| **Total** | **97** | **97** | **0** | **0** | **100% aprovado** |
 
 Novos testes adicionados nesta sprint:
 - `Sprint07_1_SmoothLod_PerRootDensityFade_Geomorphing_WidthCompensation_AndConservativeSelection` (Edit Mode — valida janelas, seleção conservadora, cobertura 100%, redução estocástica determinística, geomorphing monotônico, compensação de largura e `0 B` de alocação GC).
 - `Sprint07_1_GeomorphingExactEdgeProjection_AndStreamingLodSync` (Edit Mode — valida projeção exata `< 1e-4 m` dos vértices intermediários sobre as arestas de LOD 1 e LOD 2 via `UV5` e coerência da seleção conservadora streaming ↔ renderizador).
+- `Sprint07_1_NearSubcells4mAnd8m_UnloadBoundaryRespectsFadeWindow` (Edit Mode — confirma que o fade `_LayerFadeRange` das subcélulas próximas de `4 m` e `8 m` encerra antes dos raios de descarga `unload4m`/`unload8m`, sem perda de cobertura ao cruzar fronteiras).
 - `Sprint07_1_PlayMode_SmoothLod_Compact16B_GpuSync_AndTransitionHeatmap` (Play Mode — valida compatibilidade com `Compact16Bytes`, sincronização GPU e renderização do modo diagnóstico `LodTransitionHeatmap`).
-- `Sprint07_1_PlayMode_TemporalPoppingValidation_SixCameraScenarios` (Play Mode — valida 6 cenários temporais sem vento e com iluminação constante, gerando [temporal-popping-report.md](temporal-popping-report.md)).
+- `Sprint07_1_PlayMode_TemporalPoppingValidation_SixCameraScenarios` (Play Mode — valida 6 cenários temporais em `Smooth OFF` vs. `Smooth ON` com 5 indicadores separados, gerando [temporal-popping-report.md](temporal-popping-report.md)).

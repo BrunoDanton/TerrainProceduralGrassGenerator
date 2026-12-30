@@ -6123,4 +6123,105 @@ public class GrassSystemTests
             prevBand = conservative;
         }
     }
+
+    [Test]
+    public void Sprint07_1_NearSubcells4mAnd8m_UnloadBoundaryRespectsFadeWindow()
+    {
+        if (!GrassIndirectRenderer.IsPlatformSupported())
+        {
+            Assert.Ignore("Plataforma sem suporte a RenderMeshIndirect.");
+            return;
+        }
+
+        CreateTestTerrain(Vector3.zero, new Vector3(128f, 10f, 128f), out GameObject terrainGo, out Terrain terrain, out TerrainData td, out TerrainLayer l0, out TerrainLayer l1);
+        float[,,] allGrass = new float[32, 32, 2];
+        for (int z = 0; z < 32; z++)
+            for (int x = 0; x < 32; x++)
+                allGrass[z, x, 0] = 1f;
+        td.SetAlphamaps(0, 0, allGrass);
+
+        GrassIndirectRenderer renderer = new GrassIndirectRenderer();
+        try
+        {
+            TerrainDataProcessor proc = new TerrainDataProcessor();
+            Assert.IsTrue(proc.TryInitialize(terrain));
+
+            BladeType sp = new BladeType("SubcellFadeSp", new Vector2(0.06f, 0.8f), 1f,
+                new List<BladeSegment> { new BladeSegment(0.03f, 0.5f), new BladeSegment(0.01f, 0.3f) });
+            sp.ClumpSettings.BladesPerClump = 5;
+
+            GrassDistributionSettings settings = new GrassDistributionSettings
+            {
+                ChunkSize = 32,
+                GrassDensity = 1,
+                TargetBladesPerSquareMeter = 15f,
+                DistributionMode = GrassDistributionMode.Clumps,
+                DistributionVersion = GrassDistributionVersion.ProgressiveV2,
+                LeafDispersion = 0.25f,
+                MinTextureWeight = 0.5f,
+                PerlinNoiseScale = 0.1f,
+                ClumpingScale = 10f,
+                MinimumAcceptableNoise = 0f,
+                TerrainNormalBlend = 0.7f,
+                MinScaleMultiplier = 0.9f,
+                MaxScaleMultiplier = 1.1f,
+                HasTerrainColorMap = true,
+                Seed = 7104
+            };
+
+            GrassLodSettings lod9 = new GrassLodSettings();
+            lod9.ApplyPreset(GrassLodPreset.LushField9Bands, targetFadeEnd: 120f, nearMultiplier: 3f);
+            lod9.SmoothLod.Enabled = true;
+
+            GrassDistributionSampler sampler = new GrassDistributionSampler(
+                proc, new List<GrassLayerConfig> { new GrassLayerConfig(0, true) }, new List<BladeType> { sp }, settings);
+            Assert.IsTrue(renderer.Initialize(
+                new[] { sp }, null, 64L * 1024L * 1024L, 16384,
+                GrassInstanceFormat.Compact16Bytes, distributionMode: GrassDistributionMode.Clumps, lodSettings: lod9));
+
+            GrassStreamingManager streaming = new GrassStreamingManager();
+            streaming.Initialize(sampler, renderer, chunkSize: 32, maxBladeHeight: 1f, deformationMargin: 0.5f);
+
+            const float r4m = 15f;
+            const float r8m = 40f;
+            Vector3 startPos = new Vector3(64f, 0f, 32f);
+
+            // Estabiliza subcélulas de 4m e 8m ao redor do ponto inicial
+            for (int step = 0; step < 30; step++)
+            {
+                streaming.UpdateStreaming(startPos, 100f, 120f, 140f, 16f, 8L * 1024L * 1024L, 0.7f, false, lod9,
+                    GrassDistanceMetric.Distance3D, enableNearSubcells: true, nearSubcell4mRadius: r4m, nearSubcell8mRadius: r8m);
+            }
+
+            int initial4m = streaming.ActiveNearSubcell4mCount;
+            int initial8m = streaming.ActiveNearSubcell8mCount;
+            Assert.Greater(initial4m, 0, "Subcélulas de 4 m devem estar ativas na origem.");
+            Assert.Greater(initial8m, 0, "Subcélulas de 8 m devem estar ativas na origem.");
+
+            // Confere que as janelas de fade das faixas de enriquecimento (0, 1, 2) terminam ANTES dos raios de descarga (r4m + 4m e r8m + 6m)
+            for (int b = 0; b <= 2; b++)
+            {
+                lod9.GetOutgoingTransitionWindow(b, out float fStart, out float fEnd);
+                Assert.Less(fStart, fEnd, $"Janela de fade da faixa {b} deve ter fStart < fEnd.");
+                if (b == 0)
+                    Assert.LessOrEqual(fEnd, r4m + 4f, "Fade da faixa 0 (4m) deve encerrar antes do raio de descarga unload4m.");
+                else
+                    Assert.LessOrEqual(fEnd, r8m + 6f, $"Fade da faixa {b} (8m) deve encerrar antes do raio de descarga unload8m.");
+            }
+
+            // Afasta a câmera passo a passo cruzando as fronteiras de 4m (15m) e 8m (40m) -> zero erros e zero desaparecimento total
+            for (float offset = 0f; offset <= 55f; offset += 5f)
+            {
+                Vector3 camPos = startPos + new Vector3(0f, 0f, offset);
+                streaming.UpdateStreaming(camPos, 100f, 120f, 140f, 16f, 8L * 1024L * 1024L, 0.7f, false, lod9,
+                    GrassDistanceMetric.Distance3D, enableNearSubcells: true, nearSubcell4mRadius: r4m, nearSubcell8mRadius: r8m);
+                Assert.Greater(renderer.ResidentInstanceCount, 0, $"Ao cruzar fronteira em offset={offset}m, instâncias residentes não podem zerar.");
+            }
+        }
+        finally
+        {
+            renderer.Dispose();
+            CleanupTestTerrain(terrainGo, td, l0, l1);
+        }
+    }
 }
