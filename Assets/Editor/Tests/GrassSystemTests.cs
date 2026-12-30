@@ -5653,6 +5653,113 @@ public class GrassSystemTests
         }
     }
 
+    [Test]
+    public void DemoMode_RepeatedToggleCameraRecoveryWindWithoutRegenAndNoDuplicates()
+    {
+        // Desativa temporariamente qualquer Main Camera pré-existente da cena de EditMode
+        List<Camera> preExistingCams = new List<Camera>();
+        foreach (Camera c in Object.FindObjectsByType<Camera>(FindObjectsSortMode.None))
+        {
+            if (c != null && c.enabled)
+            {
+                c.enabled = false;
+                preExistingCams.Add(c);
+            }
+        }
+
+        CreateTestTerrain(Vector3.zero, new Vector3(64f, 8f, 64f), out var terrainGo, out var terrain, out var td, out var l0, out var l1);
+        GameObject camGo1 = new GameObject("DemoCam1");
+        Camera cam1 = camGo1.AddComponent<Camera>();
+        cam1.tag = "MainCamera";
+        camGo1.transform.position = new Vector3(20f, 6f, 20f);
+        camGo1.transform.LookAt(new Vector3(32f, 0f, 32f));
+
+        GameObject camGo2 = null;
+        GrassDemoController demo = null;
+
+        try
+        {
+            GrassGenerationController ctrl = AddLegacyController(terrainGo);
+            ctrl.InjectDefaultTestData();
+
+            demo = GrassDemoController.EnsureSingletonInstance();
+            // Chamar EnsureSingletonInstance novamente ou tentar criar duplicata nunca gera dois controladores
+            GrassDemoController demoAgain = GrassDemoController.EnsureSingletonInstance();
+            Assert.AreSame(demo, demoAgain);
+            GameObject dupGo = new GameObject("DupDemo");
+            dupGo.AddComponent<GrassDemoController>();
+            Assert.AreSame(demo, GrassDemoController.EnsureSingletonInstance());
+            Assert.AreEqual(1, Object.FindObjectsByType<GrassDemoController>(FindObjectsSortMode.None).Length,
+                "Nunca deve existir mais de um GrassDemoController na cena.");
+
+            // 1. Alternância repetida (12x) entre Inspetor e Jogador (Bola) -> sem objetos duplicados
+            for (int i = 0; i < 12; i++)
+            {
+                demo.ToggleControlMode();
+                demo.StepSimulation(0.016f, Vector3.forward, Vector2.up, Vector2.zero, false, 0f, false, false);
+            }
+
+            Assert.AreEqual(GrassDemoController.ControlMode.Inspector, demo.CurrentMode);
+            int ballCount = 0;
+            foreach (GameObject go in Object.FindObjectsByType<GameObject>(FindObjectsSortMode.None))
+            {
+                if (go.name == GrassBallController.BallObjectName) ballCount++;
+            }
+            Assert.AreEqual(1, ballCount, "Alternância repetida entre modos nunca pode criar esferas duplicadas.");
+
+            // 2. Alteração de vento em tempo real não invalida o hash de geração (0 regeneração)
+            int hashBefore = ctrl.ComputeGenerationConfigHash();
+            demo.SetWindRuntime(false, 0f);
+            Assert.IsFalse(ctrl.IsWindEnabled);
+            Assert.AreEqual(0f, ctrl.WindStrength, 1e-4f);
+            demo.SetWindRuntime(true, 1.9f);
+            Assert.IsTrue(ctrl.IsWindEnabled);
+            Assert.AreEqual(1.9f, ctrl.WindStrength, 1e-4f);
+            Assert.AreEqual(hashBefore, ctrl.ComputeGenerationConfigHash(),
+                "Alteração de vento em runtime não deve exigir regeneração.");
+
+            // 3. Recuperação da câmera após troca de cena com esfera ativa
+            demo.SetControlMode(GrassDemoController.ControlMode.PlayerBall);
+            Assert.IsNotNull(demo.BallController.BallObject);
+
+            Object.DestroyImmediate(camGo1);
+            camGo1 = null;
+
+            camGo2 = new GameObject("DemoCam2");
+            Camera cam2 = camGo2.AddComponent<Camera>();
+            cam2.tag = "MainCamera";
+            camGo2.transform.position = new Vector3(40f, 10f, 40f);
+            camGo2.transform.LookAt(new Vector3(32f, 0f, 32f));
+
+            demo.HandleSceneTransition();
+            Assert.AreSame(cam2, demo.FreeCamera.TrackedCamera, "Câmera deve ser recuperada automaticamente após troca de cena.");
+            Assert.IsNotNull(demo.BallController.BallObject, "Esfera deve ser recriada no novo terreno quando em Modo Jogador.");
+            Assert.IsTrue(ctrl.CanInteract);
+            Assert.AreSame(demo.BallController.BallTransform, ctrl.PlayerTransform);
+
+            // Confirma apenas 1 esfera após troca de cena
+            int ballsAfterSwitch = 0;
+            foreach (GameObject go in Object.FindObjectsByType<GameObject>(FindObjectsSortMode.None))
+            {
+                if (go.name == GrassBallController.BallObjectName) ballsAfterSwitch++;
+            }
+            Assert.AreEqual(1, ballsAfterSwitch, "Troca de cena com esfera ativa não pode deixar esferas duplicadas.");
+        }
+        finally
+        {
+            if (demo != null)
+            {
+                demo.BallController.Dispose();
+                Object.DestroyImmediate(demo.gameObject);
+            }
+            if (camGo1 != null) Object.DestroyImmediate(camGo1);
+            if (camGo2 != null) Object.DestroyImmediate(camGo2);
+            foreach (Camera c in preExistingCams)
+                if (c != null) c.enabled = true;
+            CleanupTestTerrain(terrainGo, td, l0, l1);
+        }
+    }
+
     private static int CountLitPixels(Texture2D tex, int xMin, int xMax, int yMin, int yMax, out int minX, out int maxX, out int minY, out int maxY)
     {
         int count = 0;

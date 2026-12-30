@@ -756,4 +756,163 @@ public class GrassPlayModeTests
             DestroyTerrainBundle(terrainGo, td, layers, texs);
         }
     }
+
+    [UnityTest]
+    public IEnumerator DemoMode_PlayMode_BallMotionDisableInteractionMidMotionAndWindWithoutRegen()
+    {
+        CreateSlopedDisplacedTerrain(Vector3.zero, new Vector3(128f, 12f, 128f), out var terrainGo, out _, out var td, out var layers, out var texs);
+        GameObject camGo = new GameObject("DemoPlayCam");
+        Camera cam = camGo.AddComponent<Camera>();
+        cam.tag = "MainCamera";
+        camGo.transform.position = new Vector3(40f, 8f, 40f);
+        camGo.transform.LookAt(new Vector3(64f, 2f, 64f));
+
+        GrassDemoController demo = null;
+        try
+        {
+            GrassGenerationController ctrl = terrainGo.AddComponent<GrassGenerationController>();
+            ctrl.InjectDefaultTestData();
+            ctrl.ApplyLushFieldPreset(205f, enableExtendedFill11: false, nearDensityMultiplier: 1.0f, budgetMiB: 128f);
+            ctrl.SetReferenceCamera(cam);
+            ctrl.GenerateGrass();
+
+            for (int f = 0; f < 25; f++) yield return null;
+
+            int initialInstances = ctrl.IndirectRenderer.ResidentInstanceCount;
+            int initialHash = ctrl.ComputeGenerationConfigHash();
+            Assert.Greater(initialInstances, 50);
+
+            demo = GrassDemoController.EnsureSingletonInstance();
+            demo.SetControlMode(GrassDemoController.ControlMode.PlayerBall);
+            Assert.IsNotNull(demo.BallController.BallObject);
+            Assert.IsTrue(ctrl.CanInteract);
+
+            Vector3 startBallPos = demo.BallController.BallTransform.position;
+            for (int f = 0; f < 20; f++)
+            {
+                demo.StepSimulation(0.03f, Vector3.zero, Vector2.up, Vector2.zero, false, 0f, sprint: false, jumpPressed: false);
+                yield return null;
+            }
+
+            Vector3 midBallPos = demo.BallController.BallTransform.position;
+            Assert.Greater(Vector3.Distance(startBallPos, midBallPos), 1.5f, "Esfera jogável deve se deslocar sobre o terreno.");
+
+            // Desativa a interação DURANTE o movimento da esfera
+            demo.SetInteractionRuntime(false, 2.8f);
+            Assert.IsFalse(ctrl.CanInteract);
+            Assert.AreEqual(0f, ctrl.IndirectRenderer.IndirectMaterial.GetFloat("_InteractionRadius"), 1e-4f);
+
+            for (int f = 0; f < 10; f++)
+            {
+                demo.StepSimulation(0.03f, Vector3.zero, Vector2.up, Vector2.zero, false, 0f, sprint: true, jumpPressed: false);
+                yield return null;
+            }
+
+            Assert.Greater(Vector3.Distance(midBallPos, demo.BallController.BallTransform.position), 1.0f,
+                "Esfera deve continuar se movendo normalmente com interação desativada.");
+
+            // Reativa interação e altera vento em tempo real sem regenerar o campo
+            demo.SetInteractionRuntime(true, 3.6f);
+            Assert.IsTrue(ctrl.CanInteract);
+            Assert.AreEqual(3.6f, ctrl.InteractionRadius, 1e-3f);
+
+            demo.SetWindRuntime(false, 0f);
+            yield return null;
+            Assert.AreEqual(0f, ctrl.IndirectRenderer.IndirectMaterial.GetFloat("_WindStrength"), 1e-4f);
+
+            demo.SetWindRuntime(true, 2.1f);
+            yield return null;
+            Assert.AreEqual(2.1f, ctrl.IndirectRenderer.IndirectMaterial.GetFloat("_WindStrength"), 1e-3f);
+            Assert.AreEqual(initialHash, ctrl.ComputeGenerationConfigHash(), "Alterar vento em runtime não pode invalidar hash.");
+        }
+        finally
+        {
+            if (demo != null) Object.Destroy(demo.gameObject);
+            Object.Destroy(camGo);
+            DestroyTerrainBundle(terrainGo, td, layers, texs);
+        }
+    }
+
+    [UnityTest]
+    public IEnumerator DemoMode_PlayMode_SceneTransitionWithActiveBall_RecoversCameraAndPreventsDuplicates()
+    {
+        CreateSlopedDisplacedTerrain(Vector3.zero, new Vector3(128f, 10f, 128f), out var terrainGoA, out _, out var tdA, out var layersA, out var texsA);
+        GameObject camGoA = new GameObject("DemoSceneCamA");
+        Camera camA = camGoA.AddComponent<Camera>();
+        camA.tag = "MainCamera";
+        camGoA.transform.position = new Vector3(32f, 6f, 32f);
+
+        GameObject terrainGoB = null;
+        TerrainData tdB = null;
+        TerrainLayer[] layersB = null;
+        Texture2D[] texsB = null;
+        GameObject camGoB = null;
+        GrassDemoController demo = null;
+
+        try
+        {
+            GrassGenerationController ctrlA = terrainGoA.AddComponent<GrassGenerationController>();
+            ctrlA.InjectDefaultTestData();
+            ctrlA.SetReferenceCamera(camA);
+
+            demo = GrassDemoController.EnsureSingletonInstance();
+            demo.SetControlMode(GrassDemoController.ControlMode.PlayerBall);
+            yield return null;
+
+            Assert.IsNotNull(demo.BallController.BallObject);
+
+            // Simula troca de cena: destrói cena A e cria cena B com nova câmera e novo Terrain
+            Object.Destroy(camGoA);
+            camGoA = null;
+            DestroyTerrainBundle(terrainGoA, tdA, layersA, texsA);
+            terrainGoA = null; tdA = null; layersA = null; texsA = null;
+            yield return null; // Completa destruição de UnityEngine.Object
+
+            CreateSlopedDisplacedTerrain(new Vector3(50f, 0f, 50f), new Vector3(128f, 12f, 128f), out terrainGoB, out _, out tdB, out layersB, out texsB);
+            camGoB = new GameObject("DemoSceneCamB");
+            Camera camB = camGoB.AddComponent<Camera>();
+            camB.tag = "MainCamera";
+            camGoB.transform.position = new Vector3(90f, 10f, 90f);
+            camGoB.transform.LookAt(new Vector3(114f, 2f, 114f));
+
+            GrassGenerationController ctrlB = terrainGoB.AddComponent<GrassGenerationController>();
+            ctrlB.InjectDefaultTestData();
+            ctrlB.SetReferenceCamera(camB);
+
+            demo.HandleSceneTransition();
+            yield return null;
+
+            // Executa passo de simulação na nova cena com a nova câmera recuperada
+            demo.StepSimulation(0.03f, Vector3.zero, Vector2.right, Vector2.zero, false, 0f, false, false);
+            yield return null;
+
+            Assert.AreSame(camB, demo.FreeCamera.TrackedCamera, "Câmera da cena B deve ser recuperada após troca de cena.");
+            Assert.IsNotNull(demo.BallController.BallObject, "Esfera deve existir na cena B.");
+            Assert.IsTrue(ctrlB.CanInteract, "Interação da esfera deve reconectar-se ao controller da cena B.");
+            Assert.AreSame(demo.BallController.BallTransform, ctrlB.PlayerTransform);
+
+            // Alternância repetida pós-troca de cena e conferência de zero duplicatas
+            for (int k = 0; k < 6; k++)
+            {
+                demo.ToggleControlMode();
+                yield return null;
+            }
+
+            Assert.AreEqual(1, Object.FindObjectsByType<GrassDemoController>(FindObjectsSortMode.None).Length, "Deve existir exatamente 1 GrassDemoController.");
+            int balls = 0;
+            foreach (GameObject go in Object.FindObjectsByType<GameObject>(FindObjectsSortMode.None))
+            {
+                if (go.name == GrassBallController.BallObjectName) balls++;
+            }
+            Assert.AreEqual(1, balls, "Deve existir exatamente 1 esfera jogável após troca de cena e alternâncias.");
+        }
+        finally
+        {
+            if (demo != null) Object.Destroy(demo.gameObject);
+            if (camGoA != null) Object.Destroy(camGoA);
+            if (camGoB != null) Object.Destroy(camGoB);
+            if (terrainGoA != null) DestroyTerrainBundle(terrainGoA, tdA, layersA, texsA);
+            if (terrainGoB != null) DestroyTerrainBundle(terrainGoB, tdB, layersB, texsB);
+        }
+    }
 }
