@@ -27,7 +27,7 @@ struct GrassChunkTransformGPU
 
 // Buffers de entrada (atualizados apenas quando chunks entram/saem do bloco)
 StructuredBuffer<GpuCandidateSlice> _Candidates;
-StructuredBuffer<uint4> _MeshArgsBySpeciesBand; // x=indexCount, y=startIndex, z=baseVertex, w=unused
+StructuredBuffer<uint4> _MeshArgsBySpeciesBand; // x=indexCount, y=startIndex, z=baseVertex, w=bladesPerInstance
 StructuredBuffer<uint> _BucketBaseOffsets;      // offset inicial no buffer de comandos para cada bucket
 StructuredBuffer<uint> _BucketCapacities;       // capacidade máxima de comandos para cada bucket
 
@@ -35,9 +35,9 @@ StructuredBuffer<uint> _BucketCapacities;       // capacidade máxima de comando
 RWStructuredBuffer<IndirectDrawIndexedArgsGPU> _OutputCommands;
 RWStructuredBuffer<GrassChunkTransformGPU> _OutputTransforms;
 RWStructuredBuffer<uint> _BucketWriteCounters;
-// Telemetria assíncrona (8 uints = 32 B):
+// Telemetria assíncrona (9 uints = 36 B):
 // [0]=Candidates, [1]=VisibleSlices, [2]=DistCulled, [3]=FrustumCulled,
-// [4]=OcclusionCulled, [5]=DrawnInstances, [6]=DrawnTriangles, [7]=ActiveCommands
+// [4]=OcclusionCulled, [5]=DrawnInstances, [6]=DrawnTriangles, [7]=ActiveCommands, [8]=EstimatedBlades
 RWStructuredBuffer<uint> _TelemetryCounters;
 
 // Parâmetros por quadro
@@ -69,7 +69,7 @@ float4 _TerrainWorldSize;
 void CSClearCommands(uint3 id : SV_DispatchThreadID)
 {
     uint idx = id.x;
-    if (idx < 8u)
+    if (idx < 9u)
     {
         _TelemetryCounters[idx] = 0u;
     }
@@ -278,4 +278,5 @@ void CSCullAndCompact(uint3 id : SV_DispatchThreadID)
     InterlockedAdd(_TelemetryCounters[5], drawInstances);
     InterlockedAdd(_TelemetryCounters[6], drawInstances * (meshArgs.x / 3u));
     InterlockedAdd(_TelemetryCounters[7], 1u);
+    InterlockedAdd(_TelemetryCounters[8], drawInstances * max(1u, meshArgs.w));
 }

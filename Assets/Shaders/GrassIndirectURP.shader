@@ -67,6 +67,7 @@ Shader "Grass/IndirectURP"
         _SmoothLodFlags ("Smooth LOD Flags (Enable, PerRoot, DensityFade, GeomMorph)", Vector) = (1, 1, 1, 1)
         _SmoothLodParams ("Smooth LOD Params (Jitter, Softness, WidthStrength, ContWidth)", Vector) = (0.15, 0.08, 0.85, 1)
         _SmoothLodBandCount ("Smooth LOD Band Count", Float) = 0
+        [HideInInspector] _CommandStartOffset ("Command Start Offset", Float) = 0
         [HideInInspector] _SrcBlend ("Src Blend", Float) = 1
         [HideInInspector] _DstBlend ("Dst Blend", Float) = 0
         [HideInInspector] _ZWrite ("ZWrite", Float) = 1
@@ -188,6 +189,7 @@ Shader "Grass/IndirectURP"
             float4 _SmoothLodFlags;
             float4 _SmoothLodParams;
             float _SmoothLodBandCount;
+            float _CommandStartOffset;
         CBUFFER_END
 
         void EvaluateSmoothLodForRoot(
@@ -351,7 +353,7 @@ Shader "Grass/IndirectURP"
 
             DecodedInstance d;
             #ifdef _GRASS_COMPACT_INSTANCES
-                uint cmdId = GetCommandID(0);
+                uint cmdId = GetCommandID(0) + (uint)round(max(0.0, _CommandStartOffset));
                 uint4 w = _GrassCompactInstances[instanceIndex];
                 GrassChunkTransformGPU xf = _GrassChunkTransforms[cmdId];
 

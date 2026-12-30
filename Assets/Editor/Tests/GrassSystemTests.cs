@@ -6395,4 +6395,87 @@ public class GrassSystemTests
             CleanupTestTerrain(terrainGo, td, l0, l1);
         }
     }
+
+    [Test]
+    public void Sprint08_1_CpuVsGpuCommandIdentityParity_ZeroMissingZeroExtra()
+    {
+        if (!GrassGpuCullingSystem.IsPlatformSupported())
+        {
+            Assert.Ignore("Plataforma sem suporte a Compute Shaders.");
+            return;
+        }
+
+        CreateTestTerrain(Vector3.zero, new Vector3(256f, 10f, 256f), out GameObject terrainGo, out Terrain terrain, out TerrainData td, out TerrainLayer l0, out TerrainLayer l1);
+        GameObject camGo = new GameObject("Sprint08_1_IdentityCam");
+        Camera cam = camGo.AddComponent<Camera>();
+        cam.farClipPlane = 400f;
+        camGo.transform.position = new Vector3(64f, 12f, 20f);
+        camGo.transform.LookAt(new Vector3(128f, 0f, 160f));
+
+        GrassIndirectRenderer renderer = new GrassIndirectRenderer();
+        try
+        {
+            BladeType sp0 = new BladeType("IdSp0", new Vector2(0.06f, 0.8f), 1f, new List<BladeSegment> { new BladeSegment(0.03f, 0.5f) });
+            BladeType sp1 = new BladeType("IdSp1", new Vector2(0.08f, 1.1f), 1f, new List<BladeSegment> { new BladeSegment(0.04f, 0.5f) });
+            sp0.ClumpSettings.BladesPerClump = 3;
+            sp1.ClumpSettings.BladesPerClump = 5;
+
+            GrassLodSettings lod = new GrassLodSettings();
+            lod.ApplyPreset(GrassLodPreset.LushField9Bands, targetFadeEnd: 200f, nearMultiplier: 1f);
+            lod.SmoothLod.Enabled = true;
+
+            Assert.IsTrue(renderer.Initialize(
+                new[] { sp0, sp1 }, null, 32L * 1024L * 1024L, 16384,
+                GrassInstanceFormat.Compact16Bytes, distributionMode: GrassDistributionMode.Clumps, lodSettings: lod));
+
+            // Aloca 16 chunks espalhados (alguns visíveis, alguns fora do frustum, alguns distantes)
+            for (int gz = 0; gz < 4; gz++)
+            {
+                for (int gx = 0; gx < 4; gx++)
+                {
+                    var samples = new List<GrassBladeSample>();
+                    for (int k = 0; k < 16; k++)
+                    {
+                        samples.Add(new GrassBladeSample
+                        {
+                            RootWorldPosition = new Vector3(gx * 64f + 8f + (k % 4) * 4f, 0f, gz * 64f + 8f + (k / 4) * 4f),
+                            TerrainNormal = Vector3.up,
+                            YawRadians = k * 0.3f,
+                            Scale = 1f,
+                            BladeRandom01 = (k + 0.5f) / 16f,
+                            BladeTypeIndex = k % 2,
+                            BaseColor = Color.white
+                        });
+                    }
+                    Bounds b = new Bounds(new Vector3(gx * 64f + 16f, 0.5f, gz * 64f + 16f), new Vector3(32f, 2f, 32f));
+                    Assert.IsTrue(renderer.TryAllocateAndUploadChunk(samples, b, Vector3.zero, 0.7f, false, out _, residentLodBand: 0));
+                }
+            }
+
+            GrassCullingStats stats = default;
+            Bounds worldBounds = new Bounds(new Vector3(128f, 5f, 128f), new Vector3(256f, 20f, 256f));
+
+            // CPU
+            renderer.RenderVisibleChunks(cam, true, 200f, true, 2f, worldBounds, ref stats, lod, false, GrassDistanceMetric.Distance3D, useGpuComputeCulling: false);
+            var cpuIds = renderer.CollectLastFrameCommandIdentitiesForValidation();
+            Assert.Greater(cpuIds.Count, 0);
+
+            // GPU sobre o mesmo conjunto
+            renderer.RenderVisibleChunks(cam, true, 200f, true, 2f, worldBounds, ref stats, lod, false, GrassDistanceMetric.Distance3D, useGpuComputeCulling: true);
+            var gpuIds = renderer.CollectLastFrameCommandIdentitiesForValidation();
+
+            var cpuSet = new HashSet<GrassIndirectRenderer.ValidatedCommandIdentity>(cpuIds);
+            var gpuSet = new HashSet<GrassIndirectRenderer.ValidatedCommandIdentity>(gpuIds);
+
+            Assert.AreEqual(cpuSet.Count, gpuSet.Count, "CPU e GPU devem emitir exatamente a mesma quantidade de comandos únicos.");
+            foreach (var c in cpuSet)
+                Assert.IsTrue(gpuSet.Contains(c), $"Comando ausente na GPU: block={c.BlockIndex}, sp={c.SpeciesIndex}, lod={c.LodBand}, start={c.StartInstance}, count={c.InstanceCount}.");
+        }
+        finally
+        {
+            renderer.Dispose();
+            Object.DestroyImmediate(camGo);
+            CleanupTestTerrain(terrainGo, td, l0, l1);
+        }
+    }
 }

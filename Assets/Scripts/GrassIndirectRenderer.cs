@@ -113,7 +113,9 @@ public class GrassIndirectRenderer : IDisposable
         public readonly int[] BucketCmdCounts;
         public readonly MaterialPropertyBlock[] LodPropertyBlocks;
         public readonly MaterialPropertyBlock[] EnrichmentLodPropertyBlocks;
+        public readonly MaterialPropertyBlock[] BucketPropertyBlocks;
         public readonly int BandCount;
+        public readonly int SpeciesCount;
 
         public int Capacity;
         public int UsedInstances;
@@ -126,16 +128,19 @@ public class GrassIndirectRenderer : IDisposable
 
         public GpuInstanceBlock(int speciesCount, int bandCount)
         {
+            SpeciesCount = Mathf.Max(1, speciesCount);
             BandCount = Mathf.Clamp(bandCount, 1, GrassLodSettings.MaxSupportedBands);
-            int bucketCount = Mathf.Max(1, speciesCount) * BandCount * 2;
+            int bucketCount = SpeciesCount * BandCount * 2;
             BucketDraws = new List<PendingSliceDraw>[bucketCount];
             BucketStartCmd = new int[bucketCount];
             BucketCmdCounts = new int[bucketCount];
             LodPropertyBlocks = new MaterialPropertyBlock[BandCount];
             EnrichmentLodPropertyBlocks = new MaterialPropertyBlock[BandCount];
+            BucketPropertyBlocks = new MaterialPropertyBlock[bucketCount];
             for (int i = 0; i < bucketCount; i++)
             {
                 BucketDraws[i] = new List<PendingSliceDraw>(32);
+                BucketPropertyBlocks[i] = new MaterialPropertyBlock();
             }
         }
 
@@ -169,6 +174,7 @@ public class GrassIndirectRenderer : IDisposable
     private static readonly int _currentLodBandId = Shader.PropertyToID("_CurrentLodBand");
     private static readonly int _lodBandCountId = Shader.PropertyToID("_LodBandCount");
     private static readonly int _layerFadeRangeId = Shader.PropertyToID("_LayerFadeRange");
+    private static readonly int _commandStartOffsetId = Shader.PropertyToID("_CommandStartOffset");
 
     private readonly List<GpuInstanceBlock> _blocks = new List<GpuInstanceBlock>(16);
     private readonly List<ChunkAllocationHandle> _residentHandles = new List<ChunkAllocationHandle>(256);
@@ -204,6 +210,8 @@ public class GrassIndirectRenderer : IDisposable
     public GrassGpuCullingSystem GpuCullingSystem => _gpuCulling;
     public bool LastFrameUsedGpuCulling { get; private set; }
     public bool LastFrameGpuCullingFallback { get; private set; }
+    public int LastVisibleSliceCount { get; private set; }
+    public int LastGpuTelemetryAgeFrames { get; private set; }
 
     public GrassInstanceLayoutInfo ActiveLayout => _layout;
     public Material IndirectMaterial => _indirectMaterial;
@@ -987,10 +995,12 @@ public class GrassIndirectRenderer : IDisposable
         LastDrawnBladesCount = 0;
         LastEstimatedDrawnTriangles = 0L;
         LastVisibleChunkCount = 0;
+        LastVisibleSliceCount = 0;
         LastDrawCallCount = 0;
         LastSubmittedCommandCount = 0;
         LastFrameUsedGpuCulling = false;
         LastFrameGpuCullingFallback = false;
+        LastGpuTelemetryAgeFrames = 0;
 
         if (_speciesBandMeshes == null || _speciesCount <= 0 || _indirectMaterial == null || _residentHandles.Count == 0 || _blocks.Count == 0)
             return;
@@ -1154,7 +1164,14 @@ public class GrassIndirectRenderer : IDisposable
                         continue;
                     lodSettings.GetOutgoingTransitionWindow(l, out float fStart, out float fEnd);
                     float jitter = Mathf.Clamp((fEnd - fStart) * 0.45f, 0.5f, 2.5f);
-                    block.EnrichmentLodPropertyBlocks[l].SetVector(_layerFadeRangeId, new Vector4(fStart, fEnd, jitter, 1f));
+                    Vector4 fadeVec = new Vector4(fStart, fEnd, jitter, 1f);
+                    block.EnrichmentLodPropertyBlocks[l].SetVector(_layerFadeRangeId, fadeVec);
+                    for (int sp = 0; sp < _speciesCount; sp++)
+                    {
+                        int bIdx = layerStride + sp * bandCount + l;
+                        if (bIdx < block.BucketPropertyBlocks.Length && block.BucketPropertyBlocks[bIdx] != null)
+                            block.BucketPropertyBlocks[bIdx].SetVector(_layerFadeRangeId, fadeVec);
+                    }
                 }
             }
 
@@ -1274,22 +1291,27 @@ public class GrassIndirectRenderer : IDisposable
                             continue;
 
                         Mesh lodMesh = _speciesBandMeshes[sp, l];
+                        int startCmd = block.BucketStartCmd[bucketIdx];
+                        MaterialPropertyBlock bucketMpb = block.BucketPropertyBlocks[bucketIdx];
+                        // Em Graphics.RenderMeshIndirect, GetCommandID(0) já inclui startCmd!
+                        bucketMpb.SetFloat(_commandStartOffsetId, 0f);
 
                         RenderParams rp = new RenderParams(_indirectMaterial)
                         {
                             worldBounds = worldRenderBounds,
                             shadowCastingMode = ShadowCastingMode.Off,
                             receiveShadows = true,
-                            matProps = layerMpbs[l]
+                            matProps = bucketMpb
                         };
 
-                        Graphics.RenderMeshIndirect(rp, lodMesh, block.CommandBuffer, cmdCount, block.BucketStartCmd[bucketIdx]);
+                        Graphics.RenderMeshIndirect(rp, lodMesh, block.CommandBuffer, cmdCount, startCmd);
                         LastDrawCallCount++;
                     }
                 }
             }
         }
 
+        LastVisibleSliceCount = LastSubmittedCommandCount;
         cullingStats.ResidentChunks = _residentHandles.Count;
         cullingStats.VisibleChunks = LastVisibleChunkCount;
         cullingStats.DistanceCulledChunks = distanceCulled;
@@ -1328,7 +1350,7 @@ public class GrassIndirectRenderer : IDisposable
             if (block == null || block.IsReleased || block.ReservedChunkCount <= 0)
                 continue;
 
-            _gpuCulling.SyncBlockMetadataIfDirty(b, _residentHandles, _speciesBandMeshes, _speciesCount, bandCount);
+            _gpuCulling.SyncBlockMetadataIfDirty(b, _residentHandles, _speciesBandMeshes, _speciesBladesPerClump, _speciesCount, bandCount);
             GrassGpuCullingSystem.BlockGpuState state = _gpuCulling.GetOrCreateBlockState(b);
             if (state.CandidateCount <= 0 || state.TotalCommandSlots <= 0)
                 continue;
@@ -1344,7 +1366,14 @@ public class GrassIndirectRenderer : IDisposable
                         continue;
                     lodSettings.GetOutgoingTransitionWindow(l, out float fStart, out float fEnd);
                     float jitter = Mathf.Clamp((fEnd - fStart) * 0.45f, 0.5f, 2.5f);
-                    block.EnrichmentLodPropertyBlocks[l].SetVector(_layerFadeRangeId, new Vector4(fStart, fEnd, jitter, 1f));
+                    Vector4 fadeVec = new Vector4(fStart, fEnd, jitter, 1f);
+                    block.EnrichmentLodPropertyBlocks[l].SetVector(_layerFadeRangeId, fadeVec);
+                    for (int sp = 0; sp < _speciesCount; sp++)
+                    {
+                        int bIdx = layerStride + sp * bandCount + l;
+                        if (bIdx < block.BucketPropertyBlocks.Length && block.BucketPropertyBlocks[bIdx] != null)
+                            block.BucketPropertyBlocks[bIdx].SetVector(_layerFadeRangeId, fadeVec);
+                    }
                 }
             }
 
@@ -1384,15 +1413,19 @@ public class GrassIndirectRenderer : IDisposable
                             continue;
 
                         Mesh lodMesh = _speciesBandMeshes[sp, l];
+                        int startCmd = (int)state.BucketBaseOffsets[bucketIdx];
+                        MaterialPropertyBlock bucketMpb = block.BucketPropertyBlocks[bucketIdx];
+                        // Em Graphics.RenderMeshIndirect, GetCommandID(0) já inclui startCmd!
+                        bucketMpb.SetFloat(_commandStartOffsetId, 0f);
                         RenderParams rp = new RenderParams(_indirectMaterial)
                         {
                             worldBounds = worldRenderBounds,
                             shadowCastingMode = ShadowCastingMode.Off,
                             receiveShadows = true,
-                            matProps = layerMpbs[l]
+                            matProps = bucketMpb
                         };
 
-                        Graphics.RenderMeshIndirect(rp, lodMesh, block.CommandBuffer, cap, (int)state.BucketBaseOffsets[bucketIdx]);
+                        Graphics.RenderMeshIndirect(rp, lodMesh, block.CommandBuffer, cap, startCmd);
                         LastDrawCallCount++;
                     }
                 }
@@ -1404,10 +1437,12 @@ public class GrassIndirectRenderer : IDisposable
         cullingStats.ResidentChunks = _residentHandles.Count;
         if (tel.HasValidSample)
         {
+            LastVisibleSliceCount = tel.VisibleSlices;
             LastVisibleChunkCount = tel.VisibleSlices;
             LastDrawnInstanceCount = tel.DrawnInstances;
-            LastDrawnBladesCount = tel.DrawnInstances * Mathf.Max(1, _clumpBladeCount);
+            LastDrawnBladesCount = tel.EstimatedBlades;
             LastEstimatedDrawnTriangles = tel.DrawnTriangles;
+            LastGpuTelemetryAgeFrames = tel.TelemetryAgeFrames;
             cullingStats.VisibleChunks = tel.VisibleSlices;
             cullingStats.DistanceCulledChunks = tel.DistanceCulledSlices;
             cullingStats.FrustumCulledChunks = tel.FrustumCulledSlices + tel.OcclusionCulledSlices;
@@ -1415,13 +1450,180 @@ public class GrassIndirectRenderer : IDisposable
         else
         {
             // Antes do primeiro retorno assíncrono, não confunde residentes com desenhadas
+            LastVisibleSliceCount = 0;
             LastVisibleChunkCount = 0;
             LastDrawnInstanceCount = 0;
             LastDrawnBladesCount = 0;
             LastEstimatedDrawnTriangles = 0L;
+            LastGpuTelemetryAgeFrames = 0;
             cullingStats.VisibleChunks = 0;
             cullingStats.DistanceCulledChunks = 0;
             cullingStats.FrustumCulledChunks = 0;
+        }
+    }
+
+    /// <summary>
+    /// Identidade única de um comando indireto emitido (para validação exata CPU vs GPU por chunk/espécie/camada/LOD).
+    /// </summary>
+    public struct ValidatedCommandIdentity : IEquatable<ValidatedCommandIdentity>
+    {
+        public int BlockIndex;
+        public int Layer;
+        public int SpeciesIndex;
+        public int LodBand;
+        public uint StartInstance;
+        public uint InstanceCount;
+        public uint IndexCountPerInstance;
+
+        public bool Equals(ValidatedCommandIdentity other)
+        {
+            return BlockIndex == other.BlockIndex &&
+                   Layer == other.Layer &&
+                   SpeciesIndex == other.SpeciesIndex &&
+                   LodBand == other.LodBand &&
+                   StartInstance == other.StartInstance &&
+                   InstanceCount == other.InstanceCount &&
+                   IndexCountPerInstance == other.IndexCountPerInstance;
+        }
+
+        public override bool Equals(object obj) => obj is ValidatedCommandIdentity other && Equals(other);
+
+        public override int GetHashCode()
+        {
+            unchecked
+            {
+                int h = BlockIndex;
+                h = (h * 397) ^ Layer;
+                h = (h * 397) ^ SpeciesIndex;
+                h = (h * 397) ^ LodBand;
+                h = (h * 397) ^ (int)StartInstance;
+                h = (h * 397) ^ (int)InstanceCount;
+                return h;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Coleta a lista exata de identidades de comandos ativos do último frame (CPU ou GPU, exclusivo para validação offline).
+    /// </summary>
+    public List<ValidatedCommandIdentity> CollectLastFrameCommandIdentitiesForValidation()
+    {
+        List<ValidatedCommandIdentity> list = new List<ValidatedCommandIdentity>(256);
+        int bandCount = _activeBandCount;
+        int layerStride = _speciesCount * bandCount;
+
+        for (int b = 0; b < _blocks.Count; b++)
+        {
+            GpuInstanceBlock block = _blocks[b];
+            if (block == null || block.IsReleased || block.CommandCount <= 0)
+                continue;
+
+            GraphicsBuffer.IndirectDrawIndexedArgs[] cmds;
+            int[] baseOffsets;
+            int[] counts;
+
+            if (LastFrameUsedGpuCulling && _gpuCulling != null)
+            {
+                var st = _gpuCulling.GetOrCreateBlockState(b);
+                if (st == null || st.TotalCommandSlots <= 0)
+                    continue;
+                cmds = new GraphicsBuffer.IndirectDrawIndexedArgs[st.TotalCommandSlots];
+                block.CommandBuffer.GetData(cmds, 0, 0, st.TotalCommandSlots);
+                baseOffsets = new int[st.BucketCount];
+                counts = new int[st.BucketCount];
+                for (int k = 0; k < st.BucketCount; k++)
+                {
+                    baseOffsets[k] = (int)st.BucketBaseOffsets[k];
+                    counts[k] = (int)st.BucketCapacities[k];
+                }
+            }
+            else
+            {
+                cmds = block.CommandStaging;
+                baseOffsets = block.BucketStartCmd;
+                counts = block.BucketCmdCounts;
+            }
+
+            for (int layer = 0; layer < 2; layer++)
+            {
+                int layerOffset = layer * layerStride;
+                for (int sp = 0; sp < _speciesCount; sp++)
+                {
+                    for (int l = 0; l < bandCount; l++)
+                    {
+                        int bucketIdx = layerOffset + sp * bandCount + l;
+                        if (bucketIdx >= baseOffsets.Length) continue;
+                        int start = baseOffsets[bucketIdx];
+                        int cnt = counts[bucketIdx];
+                        for (int c = 0; c < cnt; c++)
+                        {
+                            int idx = start + c;
+                            if (idx >= cmds.Length) break;
+                            var arg = cmds[idx];
+                            if (arg.instanceCount == 0u) continue;
+                            list.Add(new ValidatedCommandIdentity
+                            {
+                                BlockIndex = b,
+                                Layer = layer,
+                                SpeciesIndex = sp,
+                                LodBand = l,
+                                StartInstance = arg.startInstance,
+                                InstanceCount = arg.instanceCount,
+                                IndexCountPerInstance = arg.indexCountPerInstance
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        return list;
+    }
+
+    /// <summary>
+    /// Grava EXATAMENTE 1 passe de todos os comandos ativos do último frame em um CommandBuffer explícito
+    /// (sem passar pela fila de Graphics.RenderMeshIndirect do Editor — garante 0 acúmulo entre capturas).
+    /// </summary>
+    public void RecordLastFrameToCommandBufferForValidation(CommandBuffer cb)
+    {
+        if (cb == null || _speciesBandMeshes == null || _indirectMaterial == null)
+            return;
+
+        int bandCount = _activeBandCount;
+        int layerStride = _speciesCount * bandCount;
+
+        for (int b = 0; b < _blocks.Count; b++)
+        {
+            GpuInstanceBlock block = _blocks[b];
+            if (block == null || block.IsReleased || block.CommandCount <= 0)
+                continue;
+
+            bool isGpu = LastFrameUsedGpuCulling && _gpuCulling != null;
+            GrassGpuCullingSystem.BlockGpuState st = isGpu ? _gpuCulling.GetOrCreateBlockState(b) : null;
+
+            for (int layer = 0; layer < 2; layer++)
+            {
+                int layerOffset = layer * layerStride;
+                for (int sp = 0; sp < _speciesCount; sp++)
+                {
+                    for (int l = 0; l < bandCount; l++)
+                    {
+                        int bucketIdx = layerOffset + sp * bandCount + l;
+                        int startCmd = isGpu ? (int)st.BucketBaseOffsets[bucketIdx] : block.BucketStartCmd[bucketIdx];
+                        int cmdCount = isGpu ? (int)st.BucketCapacities[bucketIdx] : block.BucketCmdCounts[bucketIdx];
+                        if (cmdCount <= 0)
+                            continue;
+
+                        Mesh lodMesh = _speciesBandMeshes[sp, l];
+                        MaterialPropertyBlock mpb = block.BucketPropertyBlocks[bucketIdx];
+                        for (int c = 0; c < cmdCount; c++)
+                        {
+                            int argByteOffset = (startCmd + c) * GraphicsBuffer.IndirectDrawIndexedArgs.size;
+                            mpb.SetFloat(_commandStartOffsetId, startCmd + c);
+                            cb.DrawMeshInstancedIndirect(lodMesh, 0, _indirectMaterial, 0, block.CommandBuffer, argByteOffset, mpb);
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -1485,6 +1687,20 @@ public class GrassIndirectRenderer : IDisposable
                 if (blk.EnrichmentLodPropertyBlocks[l] == null)
                     blk.EnrichmentLodPropertyBlocks[l] = new MaterialPropertyBlock();
                 ApplyCommonToBlockMpb(blk, blk.EnrichmentLodPropertyBlocks[l], l, isEnrichment: true, applyCallback);
+
+                int layerStride = blk.SpeciesCount * blk.BandCount;
+                for (int sp = 0; sp < blk.SpeciesCount; sp++)
+                {
+                    int baseIdx = sp * blk.BandCount + l;
+                    if (blk.BucketPropertyBlocks[baseIdx] == null)
+                        blk.BucketPropertyBlocks[baseIdx] = new MaterialPropertyBlock();
+                    ApplyCommonToBlockMpb(blk, blk.BucketPropertyBlocks[baseIdx], l, isEnrichment: false, applyCallback);
+
+                    int enIdx = layerStride + baseIdx;
+                    if (blk.BucketPropertyBlocks[enIdx] == null)
+                        blk.BucketPropertyBlocks[enIdx] = new MaterialPropertyBlock();
+                    ApplyCommonToBlockMpb(blk, blk.BucketPropertyBlocks[enIdx], l, isEnrichment: true, applyCallback);
+                }
             }
         }
     }
@@ -1732,6 +1948,7 @@ public class GrassIndirectRenderer : IDisposable
 
     private void BindBlockPropertyBlocks(GpuInstanceBlock block)
     {
+        int layerStride = block.SpeciesCount * block.BandCount;
         for (int l = 0; l < block.BandCount; l++)
         {
             MaterialPropertyBlock mpb = block.LodPropertyBlocks[l] ?? new MaterialPropertyBlock();
@@ -1741,6 +1958,19 @@ public class GrassIndirectRenderer : IDisposable
             MaterialPropertyBlock enMpb = block.EnrichmentLodPropertyBlocks[l] ?? new MaterialPropertyBlock();
             BindSingleMpb(block, enMpb, l, isEnrichment: true);
             block.EnrichmentLodPropertyBlocks[l] = enMpb;
+
+            for (int sp = 0; sp < block.SpeciesCount; sp++)
+            {
+                int baseIdx = sp * block.BandCount + l;
+                MaterialPropertyBlock bMpb = block.BucketPropertyBlocks[baseIdx] ?? new MaterialPropertyBlock();
+                BindSingleMpb(block, bMpb, l, isEnrichment: false);
+                block.BucketPropertyBlocks[baseIdx] = bMpb;
+
+                int enIdx = layerStride + baseIdx;
+                MaterialPropertyBlock eMpb = block.BucketPropertyBlocks[enIdx] ?? new MaterialPropertyBlock();
+                BindSingleMpb(block, eMpb, l, isEnrichment: true);
+                block.BucketPropertyBlocks[enIdx] = eMpb;
+            }
         }
     }
 

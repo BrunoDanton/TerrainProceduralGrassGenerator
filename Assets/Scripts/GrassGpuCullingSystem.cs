@@ -17,9 +17,11 @@ public struct GrassGpuCullingTelemetry
     public int FrustumCulledSlices;
     public int OcclusionCulledSlices;
     public int DrawnInstances;
+    public int EstimatedBlades;
     public long DrawnTriangles;
     public int ActiveCommands;
     public int TotalCommandSlots;
+    public int TelemetryAgeFrames;
     public int EmptyCommandSlots => Mathf.Max(0, TotalCommandSlots - ActiveCommands);
 }
 
@@ -56,6 +58,7 @@ public sealed class GrassGpuCullingSystem : IDisposable
         public GraphicsBuffer MeshArgsBuffer;
         public GraphicsBuffer TelemetryBuffer;
         public bool TelemetryReadbackPending;
+        public int LastTelemetryFrame;
         public GrassGpuCullingTelemetry LastTelemetry;
 
         public GpuCandidateSlice[] CandidateStaging;
@@ -170,6 +173,7 @@ public sealed class GrassGpuCullingSystem : IDisposable
     public GrassGpuCullingTelemetry GetAggregatedTelemetry()
     {
         GrassGpuCullingTelemetry agg = default;
+        int maxAge = 0;
         for (int i = 0; i < _blockStates.Count; i++)
         {
             BlockGpuState st = _blockStates[i];
@@ -182,10 +186,14 @@ public sealed class GrassGpuCullingSystem : IDisposable
             agg.FrustumCulledSlices += st.LastTelemetry.FrustumCulledSlices;
             agg.OcclusionCulledSlices += st.LastTelemetry.OcclusionCulledSlices;
             agg.DrawnInstances += st.LastTelemetry.DrawnInstances;
+            agg.EstimatedBlades += st.LastTelemetry.EstimatedBlades;
             agg.DrawnTriangles += st.LastTelemetry.DrawnTriangles;
             agg.ActiveCommands += st.LastTelemetry.ActiveCommands;
             agg.TotalCommandSlots += st.LastTelemetry.TotalCommandSlots;
+            int age = Mathf.Max(0, _frameCounter - st.LastTelemetryFrame);
+            if (age > maxAge) maxAge = age;
         }
+        agg.TelemetryAgeFrames = maxAge;
         return agg;
     }
 
@@ -195,7 +203,7 @@ public sealed class GrassGpuCullingSystem : IDisposable
     public GrassGpuCullingTelemetry ReadTelemetryForValidationSync()
     {
         GrassGpuCullingTelemetry agg = default;
-        uint[] tmp = new uint[8];
+        uint[] tmp = new uint[9];
         for (int i = 0; i < _blockStates.Count; i++)
         {
             BlockGpuState st = _blockStates[i];
@@ -211,6 +219,7 @@ public sealed class GrassGpuCullingSystem : IDisposable
             agg.DrawnInstances += (int)tmp[5];
             agg.DrawnTriangles += tmp[6];
             agg.ActiveCommands += (int)tmp[7];
+            agg.EstimatedBlades += (int)tmp[8];
             agg.TotalCommandSlots += st.TotalCommandSlots;
         }
         return agg;
@@ -327,6 +336,7 @@ public sealed class GrassGpuCullingSystem : IDisposable
         int blockIndex,
         IReadOnlyList<GrassIndirectRenderer.ChunkAllocationHandle> handles,
         Mesh[,] speciesBandMeshes,
+        int[] speciesBladesPerClump,
         int speciesCount,
         int bandCount)
     {
@@ -445,7 +455,8 @@ public sealed class GrassGpuCullingSystem : IDisposable
                 state.MeshArgsStaging[base4 + 0] = m != null ? m.GetIndexCount(0) : 0u;
                 state.MeshArgsStaging[base4 + 1] = m != null ? m.GetIndexStart(0) : 0u;
                 state.MeshArgsStaging[base4 + 2] = m != null ? m.GetBaseVertex(0) : 0u;
-                state.MeshArgsStaging[base4 + 3] = 0u;
+                int bpc = (speciesBladesPerClump != null && sp < speciesBladesPerClump.Length) ? Mathf.Max(1, speciesBladesPerClump[sp]) : 1;
+                state.MeshArgsStaging[base4 + 3] = (uint)bpc;
             }
         }
 
@@ -460,7 +471,7 @@ public sealed class GrassGpuCullingSystem : IDisposable
         state.BucketCapacitiesBuffer.SetData(state.BucketCapacities);
 
         EnsureBuffer(ref state.BucketWriteCountersBuffer, bucketCount, sizeof(uint));
-        EnsureBuffer(ref state.TelemetryBuffer, 8, sizeof(uint));
+        EnsureBuffer(ref state.TelemetryBuffer, 9, sizeof(uint));
 
         EnsureBuffer(ref state.MeshArgsBuffer, meshPairs, sizeof(uint) * 4);
         state.MeshArgsBuffer.SetData(state.MeshArgsStaging);
@@ -551,7 +562,7 @@ public sealed class GrassGpuCullingSystem : IDisposable
         _computeShader.SetBuffer(_clearKernel, _bucketWriteCountersId, state.BucketWriteCountersBuffer);
         _computeShader.SetBuffer(_clearKernel, _telemetryCountersId, state.TelemetryBuffer);
         _computeShader.SetBuffer(_clearKernel, _outputCommandsId, outputCommandBuffer);
-        int clearGroups = Mathf.CeilToInt(Mathf.Max(8, Mathf.Max(state.TotalCommandSlots, state.BucketCount)) / 64f);
+        int clearGroups = Mathf.CeilToInt(Mathf.Max(9, Mathf.Max(state.TotalCommandSlots, state.BucketCount)) / 64f);
         _computeShader.Dispatch(_clearKernel, Mathf.Max(1, clearGroups), 1, 1);
 
         // Pass 2: filtra bounds (distância + frustum + oclusão opcional) e compacta comandos na GPU sem readback
@@ -576,14 +587,16 @@ public sealed class GrassGpuCullingSystem : IDisposable
         {
             state.TelemetryReadbackPending = true;
             int totalSlotsSnapshot = state.TotalCommandSlots;
+            int reqFrame = _frameCounter;
             AsyncGPUReadback.Request(state.TelemetryBuffer, req =>
             {
                 state.TelemetryReadbackPending = false;
                 if (_isDisposed || req.hasError)
                     return;
                 var data = req.GetData<uint>();
-                if (data.Length < 8)
+                if (data.Length < 9)
                     return;
+                state.LastTelemetryFrame = reqFrame;
                 state.LastTelemetry = new GrassGpuCullingTelemetry
                 {
                     HasValidSample = true,
@@ -595,6 +608,7 @@ public sealed class GrassGpuCullingSystem : IDisposable
                     DrawnInstances = (int)data[5],
                     DrawnTriangles = data[6],
                     ActiveCommands = (int)data[7],
+                    EstimatedBlades = (int)data[8],
                     TotalCommandSlots = totalSlotsSnapshot
                 };
             });
