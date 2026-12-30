@@ -13,24 +13,42 @@ Mantém chunks como unidade de memória, streaming e culling, e individualiza to
 1. **Distância individual por raiz (`PerRootDistance`):** reutiliza `metricDist` a partir de `bladeRootWS` (`inst.pivotWS + worldBladeRootOffset`) com variação determinística por `inst.clumpRandom01` (`RootDistanceJitter`).
 2. **Janelas parametrizadas de transição ([GrassColorPalette.cs](../../../Assets/Scripts/GrassColorPalette.cs)):** `GrassSmoothLodSettings` (`TransitionRatio`, `MinimumTransitionWidth`, `MaximumTransitionWidth`) com seleção conservadora de faixa por chunk (`EvaluateBandIndexConservative` em [GrassIndirectRenderer.cs](../../../Assets/Scripts/GrassIndirectRenderer.cs)) — o chunk só troca para a faixa simplificada após seu ponto mais próximo ultrapassar o fim da janela `transitionEnd`.
 3. **Redução estocástica determinística (`DeterministicDensityFade`):** cada tufo encolhe suavemente em torno de sua própria raiz conforme `smoothstep(rand01 - halfSoft, rand01 + halfSoft, relTarget)` com cobertura integral garantida em `100%` (`relTarget >= 0.999`).
-4. **Geomorphing contínuo das folhas (`GeometryMorphing`):** atenua progressivamente curvatura Bézier e torção axial ao cruzar transições de `GeometryTier`, preservando raiz estritamente imóvel (`0,0000 m`), normais unitárias, vento e interação.
-5. **Compensação contínua de largura (`ContinuousWidthCompensation`):** sincronizada com a densidade efetiva por raiz via `rsqrt(max(effectiveDensity, 0.1))` e limitada por `_MaxWidthMultiplier`.
-6. **Diagnóstico e Inspector:** novo modo `GrassDebugVisualizationMode.LodTransitionHeatmap` ([GrassModels.cs](../../../Assets/Scripts/GrassModels.cs)) e subseção **LOD — Transições suaves** em [TerrainGrassGeneratorEditor.cs](../../../Assets/Editor/TerrainGrassGeneratorEditor.cs).
+4. **Geomorphing geométrico completo das folhas (`GeometryMorphing` + `UV5`):** [GrassMeshBuilder.cs](../../../Assets/Scripts/GrassMeshBuilder.cs) grava em `UV5` as razões exatas de projeção lateral (`ratioToTier1Edge`, `ratioToTier2Edge`) para cada vértice; o vertex shader projeta progressivamente os vértices excedentes exatamente sobre a aresta da malha do próximo LOD (`erro < 0,0001 m`, verificado em teste), atenuando curvatura Bézier e torção axial enquanto mantém raiz imóvel (`0,0000 m`), normais unitárias, vento e interação.
+5. **Early-out no loop do vertex shader:** como as janelas são crescentes, o loop encerra imediatamente quando `d + winW * jitterRatio <= win.x`, reduzindo drasticamente as iterações para folhas próximas.
+6. **Sincronização streaming ↔ LOD visual:** os chunks base de `32 × 32 m` em [GrassStreamingManager.cs](../../../Assets/Scripts/GrassStreamingManager.cs) usam a mesma `EvaluateBandIndexConservative` do renderizador, evitando remoção prematura de instâncias residentes antes do fim da transição visual.
+7. **Compensação contínua de largura (`ContinuousWidthCompensation`):** sincronizada com a densidade efetiva por raiz via `rsqrt(max(effectiveDensity, 0.1))` e limitada por `_MaxWidthMultiplier`.
+8. **Diagnóstico e Inspector:** novo modo `GrassDebugVisualizationMode.LodTransitionHeatmap` ([GrassModels.cs](../../../Assets/Scripts/GrassModels.cs)) e subseção **LOD — Transições suaves** em [TerrainGrassGeneratorEditor.cs](../../../Assets/Editor/TerrainGrassGeneratorEditor.cs).
 
 ---
 
 ## 2. Benchmark Full HD (`1920 × 1080`, D3D12, RTX 5060, fila inicial = 0) vs. Metas da Sprint 07.1
 
-| Métrica | Referência Sprint 07 (estabilizada) | Meta Sprint 07.1 | **Observado Sprint 07.1 (`Smooth ON`)** | Controle mesma build (`Smooth OFF`) | Status |
+| Métrica | Referência Sprint 07 (estabilizada) | Meta Sprint 07.1 | **Observado Final (`Smooth ON` + early-out)** | Controle (`Smooth OFF`) | Status |
 |---|---:|---:|---:|---:|---|
-| **GPU p50** | `9,21 ms` | `≤ 10,13 ms` | **`9,32 ms`** | `9,71 ms` | ✅ **Aprovado** |
-| **GPU p95** | `12,59 ms` | `≤ 13,85 ms` | **`12,33 ms`** | `12,66 ms` | ✅ **Aprovado** |
-| **CPU p50 / p95** | `9,52 / 15,98 ms` | — | **`9,69 / 14,04 ms`** | `9,89 / 15,53 ms` | ✅ **Melhorado** |
-| **Wall p95 com fila vazia** | `12,47 ms` | `≤ 13,72 ms` | **`12,39 ms` (`0/45` > 16,67 ms)** | `13,68 ms` (`0/42` > 16,67 ms) | ✅ **Aprovado** |
+| **GPU p50** | `9,21 ms` | `≤ 10,13 ms` | **`4,46 ms` (-51,6%)** | `9,71 ms` | ✅ **Aprovado** |
+| **GPU p95** | `12,59 ms` | `≤ 13,85 ms` | **`5,33 ms` (-57,7%)** | `12,66 ms` | ✅ **Aprovado** |
+| **CPU p50 / p95** | `9,52 / 15,98 ms` | — | **`4,72 / 12,84 ms`** | `9,89 / 15,53 ms` | ✅ **Melhorado** |
+| **Frame Wall p50 / p95 (global)** | `9,03 / 19,03 ms` | — | **`4,62 / 13,92 ms` (< 16,67 ms)** | `9,69 / 20,25 ms` | ✅ **60 FPS p95** |
+| **Wall p95 com fila vazia** | `12,47 ms` | `≤ 13,72 ms` | **`5,20 ms` (`0/58` > 16,67 ms)** | `13,68 ms` (`0/42` > 16,67 ms) | ✅ **Aprovado** |
 | **Memória própria** | `5,44 MiB` | `≤ 6,00 MiB` | **`5,44 MiB`** (`+0,00 MiB`) | `5,44 MiB` | ✅ **Aprovado** |
 | **Alocações GC / frame estável** | — | `0 B` | **`0 B`** (verificado em teste) | `0 B` | ✅ **Aprovado** |
-| **Estabilização inicial** | `315` q (`4,47 s`, fila `0`) | fila `0` | **`319` q (`4,55 s`, fila `0`)** | `321` q (`4,91 s`, fila `0`) | ✅ **Aprovado** |
+| **Estabilização inicial** | `315` q (`4,47 s`, fila `0`) | fila `0` | **`326` q (`3,34 s`, fila `0`)** | `321` q (`4,91 s`, fila `0`) | ✅ **Aprovado** |
 | **Fronteiras visíveis entre chunks** | Perceptíveis | Eliminadas | **Eliminadas** | Presentes | ✅ **Aprovado** |
+
+> **Nota sobre o ganho do early-out:** o `break` antecipado em `EvaluateSmoothLodForRoot` reduziu o tempo de GPU p50 de `9,32 ms` para **`4,46 ms`** (`-52,1%`) e o Frame Wall p95 global para **`13,92 ms`** (abaixo de `16,67 ms` para 60 FPS).
+
+### 2.1 Validação temporal quantitativa de popping (6 cenários — [temporal-popping-report.md](temporal-popping-report.md))
+
+Vento desligado (`_WindStrength = 0`), iluminação constante (`UnlitFinalColor`), `Compact16Bytes`, `SmoothLod ON`:
+
+| Cenário | Quadros | Diferença média quadro-a-quadro | Diferença máx. | Quadros 0 folhas | Oscilações de LOD |
+|---|---:|---:|---:|---:|---:|
+| Câmera lenta (`0,5 m/s`) | 10 | `0,043%` | `0,068%` | `0` | `0` |
+| Câmera caminhada/corrida (`5 m/s`) | 10 | `0,236%` | `0,259%` | `0` | `0` |
+| Câmera veículo (`30 m/s`) | 10 | `0,280%` | `0,386%` | `0` | `3` |
+| Câmera elevada (`y + 28 m`) | 8 | `0,034%` | `0,042%` | `0` | `0` |
+| Ida e volta na fronteira | 12 | `0,497%` | `0,705%` | `0` | `3` |
+| Parada na fronteira (`45 m`) | 10 | **`0,000%`** | **`0,000%`** | `0` | **`0`** |
 
 Relatórios completos por trecho e CSVs:
 - [Smooth ON (`devbuild-smooth-on`)](devbuild-smooth-on/course-summary.md) (`196/200` amostras GPU válidas, `0` quadros com `0` folhas)
@@ -61,10 +79,12 @@ Relatórios completos por trecho e CSVs:
 
 | Suíte | Executados | Aprovados | Falhas | Ignorados | XML |
 |---|---:|---:|---:|---:|---|
-| Edit Mode | 79 | **79** | 0 | 0 | [editmode-results.xml](editmode-results.xml) |
-| Play Mode | 15 | **15** | 0 | 0 | [playmode-results.xml](playmode-results.xml) |
-| **Total** | **94** | **94** | **0** | **0** | **100% aprovado** |
+| Edit Mode | 80 | **80** | 0 | 0 | [editmode-results.xml](editmode-results.xml) |
+| Play Mode | 16 | **16** | 0 | 0 | [playmode-results.xml](playmode-results.xml) |
+| **Total** | **96** | **96** | **0** | **0** | **100% aprovado** |
 
 Novos testes adicionados nesta sprint:
 - `Sprint07_1_SmoothLod_PerRootDensityFade_Geomorphing_WidthCompensation_AndConservativeSelection` (Edit Mode — valida janelas, seleção conservadora, cobertura 100%, redução estocástica determinística, geomorphing monotônico, compensação de largura e `0 B` de alocação GC).
+- `Sprint07_1_GeomorphingExactEdgeProjection_AndStreamingLodSync` (Edit Mode — valida projeção exata `< 1e-4 m` dos vértices intermediários sobre as arestas de LOD 1 e LOD 2 via `UV5` e coerência da seleção conservadora streaming ↔ renderizador).
 - `Sprint07_1_PlayMode_SmoothLod_Compact16B_GpuSync_AndTransitionHeatmap` (Play Mode — valida compatibilidade com `Compact16Bytes`, sincronização GPU e renderização do modo diagnóstico `LodTransitionHeatmap`).
+- `Sprint07_1_PlayMode_TemporalPoppingValidation_SixCameraScenarios` (Play Mode — valida 6 cenários temporais sem vento e com iluminação constante, gerando [temporal-popping-report.md](temporal-popping-report.md)).

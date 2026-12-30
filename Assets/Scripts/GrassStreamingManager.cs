@@ -558,7 +558,7 @@ public class GrassStreamingManager
                 }
                 else
                 {
-                    targetLod = lodSettings.EvaluateBandIndex(
+                    targetLod = lodSettings.EvaluateBandIndexConservative(
                         Mathf.Sqrt(sqrDist),
                         state == ChunkResidencyState.Resident ? _gridSlots[slotIdx].ResidentLodBand : -1);
                 }

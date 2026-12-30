@@ -1068,4 +1068,176 @@ public class GrassPlayModeTests
             DestroyTerrainBundle(terrainGo, td, layers, texs);
         }
     }
+
+    [UnityTest]
+    public IEnumerator Sprint07_1_PlayMode_TemporalPoppingValidation_SixCameraScenarios()
+    {
+        CreateSlopedDisplacedTerrain(Vector3.zero, new Vector3(192f, 10f, 192f), out var terrainGo, out Terrain terrain, out var td, out var layers, out var texs);
+        GameObject camGo = new GameObject("Sprint07_1_PoppingCam");
+        Camera cam = camGo.AddComponent<Camera>();
+        cam.tag = "MainCamera";
+        cam.clearFlags = CameraClearFlags.SolidColor;
+        cam.backgroundColor = new Color(0.2f, 0.3f, 0.4f, 1f);
+        cam.farClipPlane = 400f;
+
+        RenderTexture rt = new RenderTexture(160, 90, 24, RenderTextureFormat.ARGB32);
+        Texture2D readA = new Texture2D(160, 90, TextureFormat.RGBA32, false);
+        Texture2D readB = new Texture2D(160, 90, TextureFormat.RGBA32, false);
+
+        try
+        {
+            GrassGenerationController ctrl = terrainGo.AddComponent<GrassGenerationController>();
+            ctrl.InjectDefaultTestData();
+            ctrl.SetReferenceCamera(cam);
+            var modeField = typeof(GrassGenerationController).GetField("_renderingMode", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+            var fmtField = typeof(GrassGenerationController).GetField("_instanceFormat", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+            var colorField = typeof(GrassGenerationController).GetField("_colorSourceMode", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+            var streamField = typeof(GrassGenerationController).GetField("_enableProximityStreaming", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+            var debugField = typeof(GrassGenerationController).GetField("_debugVisualizationMode", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+
+            modeField.SetValue(ctrl, GrassRenderingMode.IndirectInstanced);
+            fmtField.SetValue(ctrl, GrassInstanceFormat.Compact16Bytes);
+            colorField.SetValue(ctrl, GrassColorSourceMode.PalettePlusTerrain);
+            streamField.SetValue(ctrl, false);
+            debugField.SetValue(ctrl, GrassDebugVisualizationMode.UnlitFinalColor); // Iluminação constante
+
+            ctrl.SetWindRuntime(false, 0f); // Vento desligado para isolar popping
+            ctrl.LodSettings.ApplyPreset(GrassLodPreset.LushField9Bands, targetFadeEnd: 160f, nearMultiplier: 1f);
+            ctrl.LodSettings.SmoothLod.Enabled = true;
+            ctrl.GenerateGrass();
+            yield return null;
+
+            float GroundY(float x, float z) => terrain.GetPosition().y + terrain.SampleHeight(new Vector3(x, 0f, z));
+
+            Color32[] CaptureFrame(Texture2D dst)
+            {
+                cam.targetTexture = rt;
+                cam.Render();
+                RenderTexture.active = rt;
+                dst.ReadPixels(new Rect(0, 0, dst.width, dst.height), 0, 0);
+                dst.Apply();
+                RenderTexture.active = null;
+                cam.targetTexture = null;
+                return dst.GetPixels32();
+            }
+
+            float MeanFrameDiffPct(Color32[] a, Color32[] b)
+            {
+                double sum = 0d;
+                for (int i = 0; i < a.Length; i++)
+                {
+                    sum += (Mathf.Abs(a[i].r - b[i].r) + Mathf.Abs(a[i].g - b[i].g) + Mathf.Abs(a[i].b - b[i].b)) / (3.0 * 255.0);
+                }
+                return (float)(sum / a.Length * 100.0);
+            }
+
+            System.Text.StringBuilder report = new System.Text.StringBuilder();
+            report.AppendLine("# Validação Temporal de Popping (6 Cenários) — Sprint 07.1");
+            report.AppendLine();
+            report.AppendLine("- Vento desligado (`_WindStrength = 0`), iluminação constante (`UnlitFinalColor`), `Compact16Bytes`, `SmoothLod ON`.");
+            report.AppendLine();
+            report.AppendLine("| Cenário | Quadros | Diferença média quadro-a-quadro | Diferença máx. | Quadros 0 folhas | Oscilações de LOD |");
+            report.AppendLine("|---|---:|---:|---:|---:|---:|");
+
+            // Auxiliar para rodar cenário de câmera
+            IEnumerator RunScenario(string name, int frames, System.Func<int, (Vector3 pos, Vector3 look)> poseAt, System.Action<float, float, int, int> onDone)
+            {
+                float diffSum = 0f;
+                float diffMax = 0f;
+                int zeroBlades = 0;
+                int lodOscillations = 0;
+                int prevBlades = -1;
+                Color32[] prevPx = null;
+
+                for (int f = 0; f < frames; f++)
+                {
+                    var (pos, look) = poseAt(f);
+                    camGo.transform.position = pos;
+                    camGo.transform.LookAt(look);
+                    yield return null;
+
+                    int drawn = ctrl.LastGenerationMetrics.DrawnBlades;
+                    if (drawn == 0) zeroBlades++;
+                    if (prevBlades >= 0 && drawn != prevBlades) lodOscillations++;
+                    prevBlades = drawn;
+
+                    Color32[] curPx = CaptureFrame(f % 2 == 0 ? readA : readB);
+                    if (prevPx != null)
+                    {
+                        float d = MeanFrameDiffPct(prevPx, curPx);
+                        diffSum += d;
+                        if (d > diffMax) diffMax = d;
+                    }
+                    prevPx = curPx;
+                }
+
+                float diffMean = frames > 1 ? diffSum / (frames - 1) : 0f;
+                report.AppendLine($"| {name} | {frames} | `{diffMean:F3}%` | `{diffMax:F3}%` | `{zeroBlades}` | `{lodOscillations}` |");
+                onDone?.Invoke(diffMean, diffMax, zeroBlades, lodOscillations);
+            }
+
+            // 1. Câmera a 0,5 m/s (60 fps -> 0.0083 m/quadro)
+            yield return RunScenario("Câmera lenta (0,5 m/s)", 10, f =>
+            {
+                float z = 30f + f * (0.5f / 60f);
+                return (new Vector3(96f, GroundY(96f, z) + 1.8f, z), new Vector3(96f, GroundY(96f, z + 40f) + 1.0f, z + 40f));
+            }, (mean, max, zb, _) =>
+            {
+                Assert.AreEqual(0, zb, "Câmera 0,5 m/s não pode ter quadros vazios.");
+                Assert.Less(max, 5.0f, "Câmera 0,5 m/s não deve apresentar salto brusco de silhueta.");
+            });
+
+            // 2. Câmera a 5 m/s (caminhada/corrida -> 0.083 m/quadro)
+            yield return RunScenario("Câmera caminhada/corrida (5 m/s)", 10, f =>
+            {
+                float z = 30f + f * (5f / 60f);
+                return (new Vector3(96f, GroundY(96f, z) + 1.8f, z), new Vector3(96f, GroundY(96f, z + 40f) + 1.0f, z + 40f));
+            }, (_, _, zb, _) => Assert.AreEqual(0, zb));
+
+            // 3. Câmera a 30 m/s (veículo -> 0.5 m/quadro)
+            yield return RunScenario("Câmera veículo (30 m/s)", 10, f =>
+            {
+                float z = 30f + f * (30f / 60f);
+                return (new Vector3(96f, GroundY(96f, z) + 2.2f, z), new Vector3(96f, GroundY(96f, z + 50f) + 1.0f, z + 50f));
+            }, (_, _, zb, _) => Assert.AreEqual(0, zb));
+
+            // 4. Câmera elevada (detectar fronteiras retangulares)
+            yield return RunScenario("Câmera elevada (y + 28 m)", 8, f =>
+            {
+                float z = 25f + f * 0.5f;
+                return (new Vector3(96f, GroundY(96f, z) + 28f, z), new Vector3(96f, GroundY(96f, z + 70f) + 1.0f, z + 70f));
+            }, (_, _, zb, _) => Assert.AreEqual(0, zb));
+
+            // 5. Movimento de ida e volta na fronteira de LOD (histerese)
+            yield return RunScenario("Ida e volta na fronteira", 12, f =>
+            {
+                float osc = Mathf.Sin(f * 0.6f) * 4f;
+                float z = 45f + osc;
+                return (new Vector3(96f, GroundY(96f, z) + 2.0f, z), new Vector3(96f, GroundY(96f, z + 45f) + 1.0f, z + 45f));
+            }, (_, _, zb, _) => Assert.AreEqual(0, zb));
+
+            // 6. Câmera parada exatamente na fronteira de LOD (45 m) -> ZERO oscilações e ZERO diferença de pixel!
+            yield return RunScenario("Parada na fronteira (45 m)", 10, _ =>
+            {
+                return (new Vector3(96f, GroundY(96f, 45f) + 2.0f, 45f), new Vector3(96f, GroundY(96f, 90f) + 1.0f, 90f));
+            }, (mean, max, zb, osc) =>
+            {
+                Assert.AreEqual(0, zb);
+                Assert.AreEqual(0, osc, "Câmera parada na fronteira não pode oscilar entre LODs.");
+                Assert.AreEqual(0f, max, 1e-4f, "Câmera parada sem vento deve produzir 0,000% de variação entre quadros.");
+            });
+
+            string outDir = System.IO.Path.Combine(Application.dataPath, "..", "docs", "validacao", "sprint-07-1");
+            System.IO.Directory.CreateDirectory(outDir);
+            System.IO.File.WriteAllText(System.IO.Path.Combine(outDir, "temporal-popping-report.md"), report.ToString(), System.Text.Encoding.UTF8);
+        }
+        finally
+        {
+            Object.Destroy(rt);
+            Object.Destroy(readA);
+            Object.Destroy(readB);
+            Object.Destroy(camGo);
+            DestroyTerrainBundle(terrainGo, td, layers, texs);
+        }
+    }
 }

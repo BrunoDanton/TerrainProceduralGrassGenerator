@@ -682,6 +682,7 @@ public class GrassMeshBuilder
         List<Vector4> uv2RefMeta = new List<Vector4>(safePrimary * (maxSegments * 4 + 3) + safeFill * 3);
         List<Vector4> uv3Lateral = new List<Vector4>(safePrimary * (maxSegments * 4 + 3) + safeFill * 3);
         List<Vector4> uv4CurveFrame = new List<Vector4>(safePrimary * (maxSegments * 4 + 3) + safeFill * 3);
+        List<Vector2> uv5MorphRatios = new List<Vector2>(safePrimary * (maxSegments * 4 + 3) + safeFill * 3);
         List<Color> cols = new List<Color>(safePrimary * (maxSegments * 4 + 3) + safeFill * 3);
 
         // 1. Folhas principais (ordem determinística preservando silhueta para subconjuntos aninhados)
@@ -695,7 +696,8 @@ public class GrassMeshBuilder
                 singleLayout.LocalRootOffset, singleLayout.LocalRandom01, 0.5f, singleLayout.LocalRandom01,
                 singleLayout.LocalRotation, Color.white, singleLayout.LocalScale, type, maxSegments,
                 widthScale: singleLayout.WidthScale, uv3LateralList: uv3Lateral, uv4CurveFrameList: uv4CurveFrame,
-                bendAmount: bakedCurvatureStrength, signedTwistDegrees: bakedSignedTwistDegrees
+                bendAmount: bakedCurvatureStrength, signedTwistDegrees: bakedSignedTwistDegrees,
+                uv5MorphList: uv5MorphRatios
             );
             Vector4 meta = new Vector4(0f, 1f, 99999f, 99999f);
             for (int v = vStart; v < verts.Count; v++) uv2RefMeta.Add(meta);
@@ -717,7 +719,8 @@ public class GrassMeshBuilder
                     bl.LocalRootOffset, bl.LocalRandom01, 0.5f, bl.LocalRandom01,
                     bl.LocalRotation, Color.white, bl.LocalScale, type, maxSegments,
                     widthScale: bl.WidthScale, uv3LateralList: uv3Lateral, uv4CurveFrameList: uv4CurveFrame,
-                    bendAmount: bakedCurvatureStrength, signedTwistDegrees: bTwist
+                    bendAmount: bakedCurvatureStrength, signedTwistDegrees: bTwist,
+                    uv5MorphList: uv5MorphRatios
                 );
 
                 bool willDrop = nextBandPrimaryCount > 0 && b >= nextBandPrimaryCount && shrinkEndDist > shrinkStartDist;
@@ -745,7 +748,8 @@ public class GrassMeshBuilder
                     verts, tris, uv0, uv1, uv2Unused, cols,
                     fl.LocalRootOffset, fl.LocalRandom01, 0.5f, fl.LocalRandom01,
                     fl.LocalRotation, Color.white, fl.LocalScale, type, maxSegments: 0,
-                    widthScale: fl.WidthScale, uv3LateralList: uv3Lateral, uv4CurveFrameList: uv4CurveFrame
+                    widthScale: fl.WidthScale, uv3LateralList: uv3Lateral, uv4CurveFrameList: uv4CurveFrame,
+                    uv5MorphList: uv5MorphRatios
                 );
 
                 bool willDrop = nextBandFillCount >= 0 && f >= nextBandFillCount && shrinkEndDist > shrinkStartDist;
@@ -770,6 +774,7 @@ public class GrassMeshBuilder
         mesh.SetUVs(2, uv2RefMeta);    // UV2 = (isFillBlade, windResponseScale, shrinkStartDist, shrinkEndDist)
         mesh.SetUVs(3, uv3Lateral);    // UV3 = (lateralOffset.xyz, isSegmented)
         mesh.SetUVs(4, uv4CurveFrame); // UV4 = (bladeForwardDir.xyz, totalBladeHeight)
+        mesh.SetUVs(5, uv5MorphRatios); // UV5 = (ratioToTier1Edge, ratioToTier2Edge) para geomorphing geométrico completo
         mesh.SetColors(cols);
         mesh.RecalculateNormals();
         mesh.RecalculateBounds();
@@ -798,6 +803,40 @@ public class GrassMeshBuilder
         return sum;
     }
 
+    /// <summary>
+    /// Calcula as razões exatas de projeção lateral (ratioToTier1, ratioToTier2) que projetam um vértice
+    /// intermediário da malha detalhada sobre as arestas exatas das malhas simplificadas LOD 1 (3 tri) e LOD 2 (1 tri).
+    /// </summary>
+    public static Vector2 ComputeTargetMorphRatios(
+        float height01,
+        float currentWidth,
+        float originalBaseWidth,
+        float effectiveWidthScale,
+        BladeType type)
+    {
+        float h = Mathf.Clamp01(height01);
+        float wTier2 = originalBaseWidth * (1f - h);
+        float wTier1 = wTier2;
+
+        if (type != null && type.SegmentsList != null && type.SegmentsList.Count >= 1)
+        {
+            BladeSegment seg0 = type.SegmentsList[0];
+            float h1 = Mathf.Clamp(seg0.HeightPercentage, 0.01f, 0.99f);
+            float w1 = Mathf.Max(0f, seg0.TopVerticesDistance * effectiveWidthScale);
+            wTier1 = h <= h1
+                ? Mathf.Lerp(originalBaseWidth, w1, h / h1)
+                : Mathf.Lerp(w1, 0f, (h - h1) / (1f - h1));
+        }
+
+        if (currentWidth <= 1e-5f)
+            return Vector2.one;
+
+        return new Vector2(
+            Mathf.Clamp(wTier1 / currentWidth, 0f, 4f),
+            Mathf.Clamp(wTier2 / currentWidth, 0f, 4f)
+        );
+    }
+
     private static void BuildBladeGeometry(
         List<Vector3> verticesList, List<int> trianglesList,
         List<Vector2> uvsList, List<Vector4> uv1List, List<Vector2> uv2List, List<Color> colorsList,
@@ -807,7 +846,8 @@ public class GrassMeshBuilder
         List<Vector4> uv3LateralList = null,
         List<Vector4> uv4CurveFrameList = null,
         float bendAmount = 0f,
-        float signedTwistDegrees = 0f)
+        float signedTwistDegrees = 0f,
+        List<Vector2> uv5MorphList = null)
     {
         Color.RGBToHSV(baseColor, out float hue, out float saturation, out float brightnessValue);
 
@@ -824,7 +864,7 @@ public class GrassMeshBuilder
 
         BuildBladeRecursive(
             verticesList, trianglesList, uvsList, uv1List, uv2List, colorsList,
-            uv3LateralList, uv4CurveFrameList, isSegmentedFlag, curveFrame,
+            uv3LateralList, uv4CurveFrameList, uv5MorphList, isSegmentedFlag, curveFrame,
             baseVertexIndex, rootPosition, rootData, speciesUv, rotation,
             hue, saturation, brightnessValue,
             0, effectiveSegmentCount, originalBaseWidth, 0f, 0f, totalBladeHeight, originalBaseWidth, effectiveWidthScale,
@@ -865,7 +905,7 @@ public class GrassMeshBuilder
     private static void BuildBladeRecursive(
         List<Vector3> verticesList, List<int> trianglesList,
         List<Vector2> uvsList, List<Vector4> uv1List, List<Vector2> uv2List, List<Color> colorsList,
-        List<Vector4> uv3LateralList, List<Vector4> uv4CurveFrameList, float isSegmentedFlag, Vector4 curveFrame,
+        List<Vector4> uv3LateralList, List<Vector4> uv4CurveFrameList, List<Vector2> uv5MorphList, float isSegmentedFlag, Vector4 curveFrame,
         int baseVertexIndex, Vector3 rootPosition, Vector4 rootData, Vector2 speciesUv, Quaternion rotation,
         float hue, float saturation, float brightnessValue,
         int segmentIndex, int effectiveSegmentCount, float baseWidth, float baseHeight,
@@ -896,6 +936,12 @@ public class GrassMeshBuilder
         }
 
         float vertexHeightNormalized = Mathf.Clamp01(baseHeight / totalBladeHeight);
+        if (uv5MorphList != null)
+        {
+            Vector2 baseMorph = ComputeTargetMorphRatios(vertexHeightNormalized, baseWidth, originalBaseWidth, effectiveWidthScale, type);
+            uv5MorphList.Add(baseMorph);
+            uv5MorphList.Add(baseMorph);
+        }
         float baseVertexBrightness = type.HasGradient
             ? Mathf.Lerp(type.BaseBrightness, type.TipBrightness, vertexHeightNormalized)
             : 1f;
@@ -930,6 +976,8 @@ public class GrassMeshBuilder
                 uv3LateralList.Add(new Vector4(0f, 0f, 0f, isSegmentedFlag));
             if (uv4CurveFrameList != null)
                 uv4CurveFrameList.Add(curveFrame);
+            if (uv5MorphList != null)
+                uv5MorphList.Add(Vector2.one);
 
             float tipBrightness = type.HasGradient ? type.TipBrightness : 1f;
             Color tipColor = Color.HSVToRGB(hue, saturation, Mathf.Clamp01(brightnessValue * tipBrightness));
@@ -974,6 +1022,12 @@ public class GrassMeshBuilder
         }
 
         float vertexHeightNormalizedTop = Mathf.Clamp01(topHeight / totalBladeHeight);
+        if (uv5MorphList != null)
+        {
+            Vector2 topMorph = ComputeTargetMorphRatios(vertexHeightNormalizedTop, topWidth, originalBaseWidth, effectiveWidthScale, type);
+            uv5MorphList.Add(topMorph);
+            uv5MorphList.Add(topMorph);
+        }
         float topVertexBrightness = type.HasGradient
             ? Mathf.Lerp(type.BaseBrightness, type.TipBrightness, vertexHeightNormalizedTop)
             : 1f;
@@ -1001,7 +1055,7 @@ public class GrassMeshBuilder
 
         BuildBladeRecursive(
             verticesList, trianglesList, uvsList, uv1List, uv2List, colorsList,
-            uv3LateralList, uv4CurveFrameList, isSegmentedFlag, curveFrame,
+            uv3LateralList, uv4CurveFrameList, uv5MorphList, isSegmentedFlag, curveFrame,
             baseVertexIndex, rootPosition, rootData, speciesUv, rotation,
             hue, saturation, brightnessValue,
             segmentIndex + 1, effectiveSegmentCount, topWidth, topHeight,

@@ -225,6 +225,10 @@ Shader "Grass/IndirectURP"
             {
                 float4 win = _LodSmoothTransitionWindows[i];
                 float winW = max(0.05, win.y - win.x);
+                // Interrupção antecipada: janelas são crescentes, se mesmo o jitter máximo está antes de win.x, encerra
+                if (d + winW * jitterRatio <= win.x)
+                    break;
+
                 float jitter = (rand01 - 0.5) * 2.0 * winW * jitterRatio;
                 float u = smoothstep(win.x, win.y, d + jitter);
 
@@ -399,6 +403,7 @@ Shader "Grass/IndirectURP"
             float4 refBladeMeta, // x=isFill, y=windScale, z=shrinkStartDist, w=shrinkEndDist
             float4 lateralAndSeg, // xyz=lateralOffset em espaço do tufo, w=isSegmented
             float4 curveFrame,    // xyz=bladeForwardDir em espaço do tufo, w=totalBladeHeight
+            float2 morphRatios,   // x=ratioToTier1Edge, y=ratioToTier2Edge (geomorphing geométrico completo)
             uint svInstanceID)
         {
             DecodedInstance inst = DecodeInstance(svInstanceID);
@@ -451,7 +456,11 @@ Shader "Grass/IndirectURP"
                 ? clamp(max(curveWidth, continuousWidth), 1.0, maxCap)
                 : curveWidth;
             float widthMult = lerp(targetWidth, 1.0, isFill);
-            float3 scaledLateral = lateralAndSeg.xyz * widthMult;
+            // Geomorphing geométrico completo: projeta vértices excedentes exatamente sobre a aresta do LOD destino
+            float hasMorphUv = step(0.001, morphRatios.x + morphRatios.y);
+            float targetLatRatio = morphTargetTier >= 1.5 ? morphRatios.y : morphRatios.x;
+            float morphedLatRatio = lerp(1.0, lerp(1.0, max(0.0, targetLatRatio), hasMorphUv), geomMorph);
+            float3 scaledLateral = lateralAndSeg.xyz * (widthMult * morphedLatRatio);
             float3 sectionCenter = localPos - lateralAndSeg.xyz;
             float3 shapedLocalNormal = localNormal;
 
@@ -641,6 +650,7 @@ Shader "Grass/IndirectURP"
                 float4 uv2        : TEXCOORD2;
                 float4 uv3        : TEXCOORD3;
                 float4 uv4        : TEXCOORD4;
+                float2 uv5        : TEXCOORD5;
                 uint instanceID   : SV_InstanceID;
             };
 
@@ -661,7 +671,7 @@ Shader "Grass/IndirectURP"
 
             Varyings VertForward(Attributes IN)
             {
-                ReconstructedBladeVertex v = ReconstructGrassVertex(IN.positionOS.xyz, IN.normalOS, IN.color, IN.uv1, IN.uv2, IN.uv3, IN.uv4, IN.instanceID);
+                ReconstructedBladeVertex v = ReconstructGrassVertex(IN.positionOS.xyz, IN.normalOS, IN.color, IN.uv1, IN.uv2, IN.uv3, IN.uv4, IN.uv5, IN.instanceID);
 
                 Varyings OUT;
                 OUT.positionWS = v.positionWS;
@@ -838,6 +848,7 @@ Shader "Grass/IndirectURP"
                 float4 uv2        : TEXCOORD2;
                 float4 uv3        : TEXCOORD3;
                 float4 uv4        : TEXCOORD4;
+                float2 uv5        : TEXCOORD5;
                 uint instanceID   : SV_InstanceID;
             };
 
@@ -848,7 +859,7 @@ Shader "Grass/IndirectURP"
 
             Varyings VertDepth(Attributes IN)
             {
-                ReconstructedBladeVertex v = ReconstructGrassVertex(IN.positionOS.xyz, IN.normalOS, IN.color, IN.uv1, IN.uv2, IN.uv3, IN.uv4, IN.instanceID);
+                ReconstructedBladeVertex v = ReconstructGrassVertex(IN.positionOS.xyz, IN.normalOS, IN.color, IN.uv1, IN.uv2, IN.uv3, IN.uv4, IN.uv5, IN.instanceID);
                 Varyings OUT;
                 OUT.positionCS = TransformWorldToHClip(GetCameraRelativePositionWS(v.positionWS));
                 return OUT;
@@ -886,6 +897,7 @@ Shader "Grass/IndirectURP"
                 float4 uv2        : TEXCOORD2;
                 float4 uv3        : TEXCOORD3;
                 float4 uv4        : TEXCOORD4;
+                float2 uv5        : TEXCOORD5;
                 uint instanceID   : SV_InstanceID;
             };
 
@@ -897,7 +909,7 @@ Shader "Grass/IndirectURP"
 
             Varyings VertDepthNormals(Attributes IN)
             {
-                ReconstructedBladeVertex v = ReconstructGrassVertex(IN.positionOS.xyz, IN.normalOS, IN.color, IN.uv1, IN.uv2, IN.uv3, IN.uv4, IN.instanceID);
+                ReconstructedBladeVertex v = ReconstructGrassVertex(IN.positionOS.xyz, IN.normalOS, IN.color, IN.uv1, IN.uv2, IN.uv3, IN.uv4, IN.uv5, IN.instanceID);
                 Varyings OUT;
                 OUT.positionCS = TransformWorldToHClip(GetCameraRelativePositionWS(v.positionWS));
                 OUT.normalWS = v.normalWS;

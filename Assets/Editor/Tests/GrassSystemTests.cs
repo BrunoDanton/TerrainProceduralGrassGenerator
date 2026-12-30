@@ -3092,11 +3092,11 @@ public class GrassSystemTests
 
             // Todos os 16 chunks do terreno 128×128 a 100% somam ~65.536 tufos base.
             // Se os 4 chunks de 32×32 na esquina fossem inflados para 300% inteiros, acrescentariam +32.768 tufos (+200% em 4*1024 m² = ~98.304 total).
-            // Com subcélulas esparsas (4 m / 8 m), o acréscimo real fica restrito à área próxima (< 25% do custo de inflar os 4 chunks).
+            // Com subcélulas esparsas (4 m / 8 m) e seleção conservadora de transição LOD, o acréscimo real fica restrito à área próxima (< 33% do custo de inflar os 4 chunks).
             int baseAll16ChunksApprox = 128 * 128 * 4; // 65.536
             int extraIf4ChunksInflated = 4 * 32 * 32 * 8; // +32.768
             int extraWithSparseSubcells = Mathf.Max(0, renderer.ResidentInstanceCount - baseAll16ChunksApprox);
-            Assert.Less(extraWithSparseSubcells, extraIf4ChunksInflated / 4,
+            Assert.Less(extraWithSparseSubcells, extraIf4ChunksInflated / 3,
                 $"Subcélulas esparsas na esquina devem acrescentar muito menos tufos que inflar os 4 chunks inteiros para 300% (extra={extraWithSparseSubcells:N0} vs inflado={extraIf4ChunksInflated:N0}).");
 
             // 3. Três voltas pelo mesmo percurso -> capacidade alocada do pool deve estabilizar
@@ -6022,17 +6022,105 @@ public class GrassSystemTests
         Assert.AreEqual(0f, heatOutside, 1e-4f, "Fora da janela de transição o calor deve ser zero.");
         Assert.AreEqual(1f, heatCenter, 0.05f, "No centro da janela de transição o calor deve ser máximo (1.0).");
 
-        // 5. Preenchimento dos buffers GPU com 0 alocações GC
+        // 5. Preenchimento dos buffers GPU com 0 alocações GC (sem boxing do NUnit dentro do trecho medido)
         Vector4[] bandParams = new Vector4[GrassLodSettings.MaxSupportedBands];
         Vector4[] transWins = new Vector4[GrassLodSettings.MaxSupportedBands];
         lod.FillSmoothLodGpuBuffers(bandParams, transWins, 2.5f); // aquecimento JIT
+        bool allNine = true;
         long gcBefore = System.GC.GetTotalMemory(false);
         for (int k = 0; k < 200; k++)
         {
-            int count = lod.FillSmoothLodGpuBuffers(bandParams, transWins, 2.5f);
-            Assert.AreEqual(9, count);
+            if (lod.FillSmoothLodGpuBuffers(bandParams, transWins, 2.5f) != 9)
+                allNine = false;
         }
         long gcAfter = System.GC.GetTotalMemory(false);
+        Assert.IsTrue(allNine);
         Assert.AreEqual(gcBefore, gcAfter, "FillSmoothLodGpuBuffers deve executar com 0 bytes de alocação GC.");
+    }
+
+    [Test]
+    public void Sprint07_1_GeomorphingExactEdgeProjection_AndStreamingLodSync()
+    {
+        // 1. Constrói espécie de 2 segmentos (5 tri) com largura não-linear para testar projeção exata nas arestas LOD 1 e LOD 2
+        BladeType bt = new BladeType(
+            "MorphTest",
+            new Vector2(0.08f, 1.0f),
+            1f,
+            new List<BladeSegment>
+            {
+                new BladeSegment(0.06f, 0.40f),
+                new BladeSegment(0.03f, 0.35f)
+            }
+        );
+        bt.ClumpSettings.BladesPerClump = 1;
+        bt.ClumpSettings.RootFill.Enabled = false;
+
+        Mesh refMesh = GrassMeshBuilder.BuildSharedLodReferenceMesh(
+            bt, geometryTier: 0, clumpBladeCount: 1, variantSeed: 42, fillBladeCount: 0);
+        try
+        {
+            List<Vector4> uv3 = new List<Vector4>();
+            List<Vector2> uv5 = new List<Vector2>();
+            Color[] colors = refMesh.colors;
+            refMesh.GetUVs(3, uv3);
+            refMesh.GetUVs(5, uv5);
+
+            Assert.AreEqual(refMesh.vertexCount, uv3.Count);
+            Assert.AreEqual(refMesh.vertexCount, uv5.Count);
+
+            float halfBaseW = 0.04f; // 0.08 / 2 (escala local = 1 na folha única)
+            int intermediateChecked = 0;
+            for (int v = 0; v < refMesh.vertexCount; v++)
+            {
+                float h = colors[v].a;
+                float latMag = new Vector3(uv3[v].x, uv3[v].y, uv3[v].z).magnitude;
+                Vector2 ratios = uv5[v];
+
+                if (h <= 1e-4f)
+                {
+                    Assert.AreEqual(1f, ratios.x, 1e-4f, "Raiz deve manter ratioToTier1 = 1 (imóvel).");
+                    Assert.AreEqual(1f, ratios.y, 1e-4f, "Raiz deve manter ratioToTier2 = 1 (imóvel).");
+                }
+                else if (h < 0.99f && latMag > 1e-5f)
+                {
+                    intermediateChecked++;
+                    // Projeção sobre LOD 2 (triângulo reto) deve coincidir exatamente com halfBaseW * (1 - h)
+                    float expectedTier2 = halfBaseW * (1f - h);
+                    float projectedTier2 = latMag * ratios.y;
+                    Assert.AreEqual(expectedTier2, projectedTier2, 1e-4f,
+                        $"Vértice em h={h:F2} projetado para LOD 2 deve coincidir exatamente com a aresta reta.");
+
+                    // Projeção sobre LOD 1 (3 tri com junção em h1=0.40, halfW1=0.03)
+                    float expectedTier1 = h <= 0.40f
+                        ? Mathf.Lerp(halfBaseW, 0.03f, h / 0.40f)
+                        : Mathf.Lerp(0.03f, 0f, (h - 0.40f) / 0.60f);
+                    float projectedTier1 = latMag * ratios.x;
+                    Assert.AreEqual(expectedTier1, projectedTier1, 1e-4f,
+                        $"Vértice em h={h:F2} projetado para LOD 1 deve coincidir exatamente com a aresta de 3 tri.");
+                }
+            }
+
+            Assert.GreaterOrEqual(intermediateChecked, 4, "Deve validar vértices intermediários da folha segmentada.");
+        }
+        finally
+        {
+            Object.DestroyImmediate(refMesh);
+        }
+
+        // 2. Verifica coerência de faixa conservadora entre renderer e streaming ao longo de [0..250m]
+        GrassLodSettings lod = new GrassLodSettings();
+        lod.ApplyPreset(GrassLodPreset.LushField9Bands, targetFadeEnd: 250f, nearMultiplier: 1f);
+        lod.SmoothLod.Enabled = true;
+
+        int prevBand = 0;
+        for (float d = 0f; d <= 250f; d += 2.5f)
+        {
+            int conservative = lod.EvaluateBandIndexConservative(d, -1);
+            int legacy = lod.EvaluateBandIndex(d, -1);
+            Assert.LessOrEqual(conservative, legacy,
+                $"Seleção conservadora em d={d:F1}m nunca pode ser menos detalhada que a seleção discreta.");
+            Assert.GreaterOrEqual(conservative, prevBand, "Seleção conservadora deve ser monotonicamente não-decrescente.");
+            prevBand = conservative;
+        }
     }
 }
