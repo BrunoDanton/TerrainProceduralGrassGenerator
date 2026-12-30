@@ -6878,4 +6878,233 @@ public class GrassSystemTests
             GrassInteractionManager.ClearAllForTesting();
         }
     }
+
+    [Test]
+    public void Sprint09_TerrainNativeSnapshot_VersioningRegionalInvalidationAndZeroLeaks()
+    {
+        CreateTestTerrain(Vector3.zero, new Vector3(128f, 25f, 128f), out var terrainGo, out var terrain, out var td, out var l0, out var l1);
+        TerrainNativeSnapshot snap = null;
+
+        try
+        {
+            TerrainDataProcessor proc = new TerrainDataProcessor();
+            Assert.IsTrue(proc.TryInitialize(terrain));
+            proc.ConfigureAllowedLayers(new List<GrassLayerConfig>
+            {
+                new GrassLayerConfig(0, true)
+            });
+
+            uint v0 = proc.DataVersion;
+            uint h0 = proc.HeightmapVersion;
+            uint a0 = proc.AlphamapVersion;
+
+            byte[] density = new byte[64 * 64];
+            for (int i = 0; i < density.Length; i++) density[i] = 200;
+
+            GrassDistributionSettings settings = new GrassDistributionSettings
+            {
+                ChunkSize = 32,
+                NoiseSpaceMode = GrassNoiseSpaceMode.WorldMeters,
+                PerlinWorldScaleMeters = 24f,
+                ClumpingWorldScaleMeters = 12f,
+                MinimumAcceptableNoise = 0.25f
+            };
+
+            snap = proc.BuildOrUpdateNativeSnapshot(null, density, 64, 64, settings);
+            Assert.IsTrue(snap.IsCreated);
+            Assert.AreEqual(v0, snap.DataVersion);
+            Assert.Greater(snap.EstimatedNativeBytes, 0L);
+
+            // 1. Escultura regional de relevo -> incrementa HeightmapVersion e invalida apenas chunks afetados (com halo)
+            float[,] patchH = td.GetHeights(10, 10, 4, 4);
+            for (int z = 0; z < 4; z++)
+                for (int x = 0; x < 4; x++)
+                    patchH[z, x] = 0.45f;
+            td.SetHeights(10, 10, patchH);
+
+            Bounds sculptBounds = new Bounds(new Vector3(20f, 0f, 20f), new Vector3(8f, 10f, 8f));
+            Assert.IsTrue(proc.RefreshHeightmapRegion(sculptBounds));
+            TerrainInvalidationRegion rHeight = proc.RefreshNativeSnapshotRegion(snap, sculptBounds, TerrainInvalidationKind.HeightSculpt, 32);
+
+            Assert.Greater(proc.HeightmapVersion, h0);
+            Assert.AreEqual(proc.HeightmapVersion, snap.HeightVersion);
+            Assert.IsFalse(rHeight.IsGlobal);
+            Assert.Greater(rHeight.AffectedChunkCount, 0);
+            Assert.Less(rHeight.AffectedChunkCount, 16, "Edição localizada não deve invalidar o terreno inteiro.");
+
+            // 2. Pintura regional de alphamap -> incrementa AlphamapVersion
+            Bounds paintBounds = new Bounds(new Vector3(96f, 0f, 96f), new Vector3(6f, 10f, 6f));
+            Assert.IsTrue(proc.RefreshAlphamapRegion(paintBounds));
+            TerrainInvalidationRegion rAlpha = proc.RefreshNativeSnapshotRegion(snap, paintBounds, TerrainInvalidationKind.AlphamapPaint, 32);
+            Assert.Greater(proc.AlphamapVersion, a0);
+            Assert.AreEqual(proc.AlphamapVersion, snap.AlphamapVersion);
+            Assert.IsFalse(rAlpha.IsGlobal);
+
+            // 3. Edição regional de máscara de densidade -> incrementa DensityMaskVersion
+            uint d0 = snap.DensityMaskVersion;
+            density[0] = 50;
+            TerrainInvalidationRegion rMask = proc.RefreshNativeSnapshotRegion(snap, new Bounds(new Vector3(4f, 0f, 4f), new Vector3(4f, 4f, 4f)),
+                TerrainInvalidationKind.DensityMaskEdit, 32, density, 64, 64);
+            Assert.Greater(snap.DensityMaskVersion, d0);
+            Assert.AreEqual((byte)50, snap.DensityMaskR[0]);
+            Assert.IsFalse(rMask.IsGlobal);
+
+            // 4. Alteração global de perfil -> marca IsGlobal e cobre todos os 16 chunks (4×4)
+            proc.MarkGlobalProfileChanged();
+            TerrainInvalidationRegion rGlobal = proc.ComputeInvalidatedRegion(default, TerrainInvalidationKind.GlobalProfileChange, 32);
+            Assert.IsTrue(rGlobal.IsGlobal);
+            Assert.AreEqual(16, rGlobal.AffectedChunkCount);
+
+            snap.Dispose();
+            Assert.IsFalse(snap.IsCreated, "Dispose deve liberar todos os NativeArrays sem vazamento.");
+            snap = null;
+        }
+        finally
+        {
+            snap?.Dispose();
+            CleanupTestTerrain(terrainGo, td, l0, l1);
+        }
+    }
+
+    [Test]
+    public void Sprint09_BurstParallelSampler_ExactParityWithSync_MultiSeedHabitatAndFallback()
+    {
+        // Tolerância de posição documentada ANTES da execução do teste: 5 mm (0,005 m)
+        const float maxPosTol = GrassParallelSampler.DocumentedMaxPositionToleranceMeters;
+
+        CreateTestTerrain(new Vector3(-16f, 3f, 24f), new Vector3(64f, 20f, 64f), out var terrainGo, out var terrain, out var td, out var l0, out var l1);
+        Texture2D densityTex = new Texture2D(32, 32, TextureFormat.RGBA32, false, true);
+        TerrainNativeSnapshot snap = null;
+
+        try
+        {
+            // Aplica relevo inclinado para testar altitude + inclinação (encosta) em ambos os caminhos
+            int hRes = td.heightmapResolution;
+            float[,] heights = new float[hRes, hRes];
+            for (int z = 0; z < hRes; z++)
+                for (int x = 0; x < hRes; x++)
+                    heights[z, x] = (x / (float)(hRes - 1)) * 0.45f + Mathf.Sin(z * 0.15f) * 0.05f + 0.05f;
+            td.SetHeights(0, 0, heights);
+
+            Color32[] dPx = new Color32[32 * 32];
+            for (int z = 0; z < 32; z++)
+                for (int x = 0; x < 32; x++)
+                    dPx[z * 32 + x] = new Color32((byte)(x < 6 ? 0 : 210), 0, 0, 255);
+            densityTex.SetPixels32(dPx);
+            densityTex.Apply();
+
+            TerrainDataProcessor proc = new TerrainDataProcessor();
+            Assert.IsTrue(proc.TryInitialize(terrain));
+
+            var layers = new List<GrassLayerConfig> { new GrassLayerConfig(0, true) };
+            var sp0 = new BladeType("Prado", new Vector2(0.05f, 0.5f), 4f, null);
+            sp0.Appearance.SpeciesWeight = 2f;
+            sp0.ClumpSettings.BladesPerClump = 5;
+            sp0.ClumpSettings.ClumpRadius = 0.25f;
+            sp0.HabitatSettings.UseAltitudeFilter = true;
+            sp0.HabitatSettings.MinAltitudeMeters = 0f;
+            sp0.HabitatSettings.MaxAltitudeMeters = 10f;
+
+            var sp1 = new BladeType("Encosta", new Vector2(0.04f, 0.4f), 3f, null);
+            sp1.Appearance.SpeciesWeight = 1.5f;
+            sp1.ClumpSettings.BladesPerClump = 3;
+            sp1.ClumpSettings.ClumpRadius = 0.18f;
+            sp1.HabitatSettings.UseSlopeFilter = true;
+            sp1.HabitatSettings.MinSlopeDegrees = 0f;
+            sp1.HabitatSettings.MaxSlopeDegrees = 45f;
+
+            var species = new List<BladeType> { sp0, sp1 };
+            int[] seeds = { 42, 1337, 9001 };
+
+            foreach (int seed in seeds)
+            {
+                GrassDistributionSettings settings = new GrassDistributionSettings
+                {
+                    ChunkSize = 32,
+                    GrassDensity = 4,
+                    TargetBladesPerSquareMeter = 12f,
+                    DistributionMode = GrassDistributionMode.Clumps,
+                    DistributionVersion = GrassDistributionVersion.ProgressiveV2,
+                    LeafDispersion = 0.4f,
+                    MinTextureWeight = 0.3f,
+                    NoiseSpaceMode = GrassNoiseSpaceMode.WorldMeters,
+                    PerlinWorldScaleMeters = 18f,
+                    ClumpingWorldScaleMeters = 10f,
+                    DensityMap = densityTex,
+                    MinimumAcceptableNoise = 0.15f,
+                    TerrainNormalBlend = 0.7f,
+                    MinScaleMultiplier = 0.8f,
+                    MaxScaleMultiplier = 1.25f,
+                    HasTerrainColorMap = true,
+                    Seed = seed
+                };
+
+                GrassDistributionSampler syncSampler = new GrassDistributionSampler(proc, layers, species, settings);
+                snap = proc.BuildOrUpdateNativeSnapshot(snap, syncSampler.DensityMapR, syncSampler.DensityMapWidth, syncSampler.DensityMapHeight, settings);
+
+                using (GrassParallelSampler parallelSampler = new GrassParallelSampler(syncSampler, species, proc.AlphamapLayers))
+                {
+                    var syncBatch = new List<GrassBladeSample>(2048);
+                    var parBatch = new List<GrassBladeSample>(2048);
+                    bool sHas = false, pHas = false;
+                    Vector3 sMin = Vector3.zero, sMax = Vector3.zero, pMin = Vector3.zero, pMax = Vector3.zero;
+                    long cands = 0L;
+
+                    syncSampler.AppendCellRangeProgressive(0, 64, 0, 64, 0f, 1f, syncBatch, ref sHas, ref sMin, ref sMax, ref cands, computeFullRotation: true);
+                    parallelSampler.SampleRegionWithFallback(snap, 0, 64, 0, 64, 0f, 1f, true, parBatch, ref pHas, ref pMin, ref pMax, out bool usedBurst);
+
+                    Assert.IsTrue(usedBurst, "Caminho paralelo Jobs+Burst deve executar quando habilitado e com snapshot válido.");
+                    Assert.Greater(syncBatch.Count, 50, $"Seed {seed} deve gerar amostras suficientes para comparação.");
+                    Assert.AreEqual(syncBatch.Count, parBatch.Count, $"Seed {seed}: contagem exata deve coincidir entre síncrono e paralelo.");
+
+                    GrassDistributionSampler.SortSamplesByCellAndAttempt(syncBatch);
+                    GrassDistributionSampler.SortSamplesByCellAndAttempt(parBatch);
+
+                    float maxPosDelta = 0f;
+                    for (int i = 0; i < syncBatch.Count; i++)
+                    {
+                        var a = syncBatch[i];
+                        var b = parBatch[i];
+                        Assert.AreEqual(a.SourceCellX, b.SourceCellX, $"CellX divergente em idx={i} (seed={seed}).");
+                        Assert.AreEqual(a.SourceCellZ, b.SourceCellZ, $"CellZ divergente em idx={i} (seed={seed}).");
+                        Assert.AreEqual(a.SourceAttemptIndex, b.SourceAttemptIndex, $"Attempt divergente em idx={i} (seed={seed}).");
+                        Assert.AreEqual(a.BladeTypeIndex, b.BladeTypeIndex, $"Espécie divergente em idx={i} (seed={seed}).");
+                        Assert.AreEqual(a.ClumpBladeCount, b.ClumpBladeCount);
+                        Assert.AreEqual(a.BladeRandom01, b.BladeRandom01, 1e-5f);
+                        Assert.AreEqual(a.LodPriority01, b.LodPriority01, 1e-5f);
+                        Assert.AreEqual(a.Scale, b.Scale, 1e-5f);
+
+                        float posDelta = Vector3.Distance(a.RootWorldPosition, b.RootWorldPosition);
+                        if (posDelta > maxPosDelta) maxPosDelta = posDelta;
+                    }
+
+                    Assert.LessOrEqual(maxPosDelta, maxPosTol,
+                        $"Seed {seed}: erro máximo de posição ({maxPosDelta:F6} m) excedeu a tolerância documentada ({maxPosTol:F4} m).");
+
+                    // Valida fallback síncrono explícito quando UseBurstParallel=false
+                    parallelSampler.UseBurstParallel = false;
+                    var fbBatch = new List<GrassBladeSample>(2048);
+                    bool fbHas = false;
+                    Vector3 fbMin = Vector3.zero, fbMax = Vector3.zero;
+                    parallelSampler.SampleRegionWithFallback(snap, 0, 32, 0, 32, 0f, 1f, true, fbBatch, ref fbHas, ref fbMin, ref fbMax, out bool usedBurstFallback);
+                    Assert.IsFalse(usedBurstFallback, "Com UseBurstParallel=false deve acionar fallback síncrono.");
+                    Assert.Greater(fbBatch.Count, 0);
+
+                    // Valida cancelamento seguro em voo (sem vazamento de NativeList)
+                    parallelSampler.UseBurstParallel = true;
+                    var inFlight = parallelSampler.ScheduleRegionSamplingAsync(snap, 0, 32, 0, 32);
+                    Assert.IsNotNull(inFlight);
+                    parallelSampler.CancelRequestSafely(inFlight);
+                    Assert.IsTrue(inFlight.IsDisposed);
+                    Assert.AreEqual(0, parallelSampler.InFlightJobCount);
+                }
+            }
+        }
+        finally
+        {
+            snap?.Dispose();
+            Object.DestroyImmediate(densityTex);
+            CleanupTestTerrain(terrainGo, td, l0, l1);
+        }
+    }
 }

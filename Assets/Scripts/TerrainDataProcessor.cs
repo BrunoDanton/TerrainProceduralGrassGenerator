@@ -27,6 +27,12 @@ public class TerrainDataProcessor
     private float[] _weightScratchBuffer;
     private bool _hasLoggedNonReadableWarning;
 
+    // Versionamento monotônico dos dados extraídos do terreno (Sprint 09)
+    private uint _dataVersion;
+    private uint _heightmapVersion;
+    private uint _alphamapVersion;
+    private uint _profileVersion;
+
     public Terrain TargetTerrain => _targetTerrain;
     public TerrainData TerrainData => _terrainData;
     public Vector3 TerrainPosition => _terrainPosition;
@@ -34,6 +40,13 @@ public class TerrainDataProcessor
     public int TerrainWidth => _terrainWidth;
     public int TerrainHeight => _terrainHeight;
     public int AlphamapLayers => _alphamapLayers;
+    public int AlphamapWidth => _alphamapWidth;
+    public int AlphamapHeight => _alphamapHeight;
+    public int HeightmapResolution => _heightmapResolution;
+    public uint DataVersion => _dataVersion;
+    public uint HeightmapVersion => _heightmapVersion;
+    public uint AlphamapVersion => _alphamapVersion;
+    public uint ProfileVersion => _profileVersion;
 
     /// <summary>
     /// Inicializa as referências e extrai as dimensões e mapas de mistura (alphamaps) do terreno alvo.
@@ -67,6 +80,11 @@ public class TerrainDataProcessor
         _allowedLayerFlags = new bool[_alphamapLayers];
         _weightScratchBuffer = new float[_alphamapLayers];
         _hasLoggedNonReadableWarning = false;
+
+        _heightmapVersion++;
+        _alphamapVersion++;
+        _profileVersion++;
+        _dataVersion++;
 
         return true;
     }
@@ -103,6 +121,8 @@ public class TerrainDataProcessor
             }
         }
 
+        _heightmapVersion++;
+        _dataVersion++;
         return true;
     }
 
@@ -144,6 +164,8 @@ public class TerrainDataProcessor
             }
         }
 
+        _alphamapVersion++;
+        _dataVersion++;
         return true;
     }
 
@@ -175,6 +197,294 @@ public class TerrainDataProcessor
             if (idx >= 0 && idx < _allowedLayerFlags.Length)
             {
                 _allowedLayerFlags[idx] = true;
+            }
+        }
+
+        _profileVersion++;
+        _dataVersion++;
+    }
+
+    /// <summary>
+    /// Incrementa a versão de perfil quando parâmetros globais de distribuição, seed ou espécies mudam.
+    /// </summary>
+    public uint MarkGlobalProfileChanged()
+    {
+        _profileVersion++;
+        _dataVersion++;
+        return _dataVersion;
+    }
+
+    /// <summary>
+    /// Calcula a região mundial expandida pela margem de filtragem (halo de normais/bilinear)
+    /// e a faixa exata de chunks desatualizados para pintura, escultura, máscara ou mudança global.
+    /// </summary>
+    public TerrainInvalidationRegion ComputeInvalidatedRegion(
+        Bounds editWorldBounds,
+        TerrainInvalidationKind kind,
+        int chunkSize,
+        float extraDispersionMargin = 0f)
+    {
+        int safeChunk = Mathf.Max(1, chunkSize);
+        int chunksX = Mathf.Max(1, Mathf.CeilToInt((float)_terrainWidth / safeChunk));
+        int chunksZ = Mathf.Max(1, Mathf.CeilToInt((float)_terrainHeight / safeChunk));
+
+        if (kind == TerrainInvalidationKind.GlobalProfileChange || _terrainWidth <= 0 || _terrainHeight <= 0)
+        {
+            Bounds full = new Bounds(_terrainPosition + _terrainSize * 0.5f, _terrainSize);
+            return new TerrainInvalidationRegion
+            {
+                WorldBounds = full,
+                Kind = kind,
+                ResultingVersion = _dataVersion,
+                IsGlobal = true,
+                MinChunkX = 0,
+                MaxChunkX = chunksX - 1,
+                MinChunkZ = 0,
+                MaxChunkZ = chunksZ - 1
+            };
+        }
+
+        float haloX = 0f;
+        float haloZ = 0f;
+        if (kind == TerrainInvalidationKind.HeightSculpt && _heightmapResolution > 1)
+        {
+            float texelX = _terrainSize.x / (_heightmapResolution - 1);
+            float texelZ = _terrainSize.z / (_heightmapResolution - 1);
+            haloX = texelX * 2f;
+            haloZ = texelZ * 2f;
+        }
+        else if (kind == TerrainInvalidationKind.AlphamapPaint && _alphamapWidth > 1 && _alphamapHeight > 1)
+        {
+            haloX = _terrainSize.x / (_alphamapWidth - 1);
+            haloZ = _terrainSize.z / (_alphamapHeight - 1);
+        }
+        else if (kind == TerrainInvalidationKind.DensityMaskEdit)
+        {
+            haloX = 1f;
+            haloZ = 1f;
+        }
+
+        float padX = haloX + Mathf.Max(0f, extraDispersionMargin);
+        float padZ = haloZ + Mathf.Max(0f, extraDispersionMargin);
+
+        Vector3 expandedMin = new Vector3(
+            Mathf.Clamp(editWorldBounds.min.x - padX, _terrainPosition.x, _terrainPosition.x + _terrainSize.x),
+            _terrainPosition.y,
+            Mathf.Clamp(editWorldBounds.min.z - padZ, _terrainPosition.z, _terrainPosition.z + _terrainSize.z));
+        Vector3 expandedMax = new Vector3(
+            Mathf.Clamp(editWorldBounds.max.x + padX, _terrainPosition.x, _terrainPosition.x + _terrainSize.x),
+            _terrainPosition.y + _terrainSize.y,
+            Mathf.Clamp(editWorldBounds.max.z + padZ, _terrainPosition.z, _terrainPosition.z + _terrainSize.z));
+
+        Bounds expanded = new Bounds();
+        expanded.SetMinMax(expandedMin, expandedMax);
+
+        float invCellX = _terrainSize.x > 1e-4f ? (_terrainWidth / _terrainSize.x) : 1f;
+        float invCellZ = _terrainSize.z > 1e-4f ? (_terrainHeight / _terrainSize.z) : 1f;
+
+        int cellMinX = Mathf.Clamp(Mathf.FloorToInt((expandedMin.x - _terrainPosition.x) * invCellX), 0, Mathf.Max(0, _terrainWidth - 1));
+        int cellMaxX = Mathf.Clamp(Mathf.CeilToInt((expandedMax.x - _terrainPosition.x) * invCellX) - 1, cellMinX, Mathf.Max(0, _terrainWidth - 1));
+        int cellMinZ = Mathf.Clamp(Mathf.FloorToInt((expandedMin.z - _terrainPosition.z) * invCellZ), 0, Mathf.Max(0, _terrainHeight - 1));
+        int cellMaxZ = Mathf.Clamp(Mathf.CeilToInt((expandedMax.z - _terrainPosition.z) * invCellZ) - 1, cellMinZ, Mathf.Max(0, _terrainHeight - 1));
+
+        return new TerrainInvalidationRegion
+        {
+            WorldBounds = expanded,
+            Kind = kind,
+            ResultingVersion = _dataVersion,
+            IsGlobal = false,
+            MinChunkX = Mathf.Clamp(cellMinX / safeChunk, 0, chunksX - 1),
+            MaxChunkX = Mathf.Clamp(cellMaxX / safeChunk, 0, chunksX - 1),
+            MinChunkZ = Mathf.Clamp(cellMinZ / safeChunk, 0, chunksZ - 1),
+            MaxChunkZ = Mathf.Clamp(cellMaxZ / safeChunk, 0, chunksZ - 1)
+        };
+    }
+
+    /// <summary>
+    /// Extrai ou atualiza na thread principal o snapshot nativo versionado (alturas, normais, alphamaps,
+    /// camadas permitidas, máscara de densidade e máscara opcional de ruído) para consumo em Jobs + Burst.
+    /// Reutiliza as alocações nativas quando as dimensões são idênticas.
+    /// </summary>
+    public TerrainNativeSnapshot BuildOrUpdateNativeSnapshot(
+        TerrainNativeSnapshot existing,
+        byte[] densityMaskR = null,
+        int densityW = 0,
+        int densityH = 0,
+        GrassDistributionSettings? noiseSettingsForMask = null,
+        Unity.Collections.Allocator allocator = Unity.Collections.Allocator.Persistent)
+    {
+        bool hasDensity = densityMaskR != null && densityW > 0 && densityH > 0 && densityMaskR.Length >= densityW * densityH;
+        int effDW = hasDensity ? densityW : 0;
+        int effDH = hasDensity ? densityH : 0;
+        bool wantNoise = noiseSettingsForMask.HasValue;
+
+        TerrainNativeSnapshot snap = existing ?? new TerrainNativeSnapshot();
+        if (!snap.MatchesDimensions(_terrainWidth, _terrainHeight, _heightmapResolution, _alphamapWidth, _alphamapHeight, _alphamapLayers, effDW, effDH)
+            || snap.HasNoisePassMask != wantNoise)
+        {
+            snap.Allocate(_terrainWidth, _terrainHeight, _heightmapResolution, _alphamapWidth, _alphamapHeight, _alphamapLayers, effDW, effDH, wantNoise, allocator);
+        }
+
+        snap.TerrainPosition = new Unity.Mathematics.float3(_terrainPosition.x, _terrainPosition.y, _terrainPosition.z);
+        snap.TerrainSize = new Unity.Mathematics.float3(_terrainSize.x, _terrainSize.y, _terrainSize.z);
+
+        // 1. Alturas e normais pré-computadas
+        if (_heights2DArray != null && _heightmapResolution > 0)
+        {
+            CopyHeightAndNormalRectToSnapshot(snap, 0, _heightmapResolution - 1, 0, _heightmapResolution - 1);
+        }
+
+        // 2. Alphamaps
+        if (_alphamaps3DArray != null && _alphamapLayers > 0 && _alphamapWidth > 0 && _alphamapHeight > 0)
+        {
+            CopyAlphamapRectToSnapshot(snap, 0, _alphamapWidth - 1, 0, _alphamapHeight - 1);
+        }
+
+        // 3. Flags de camadas permitidas
+        if (_allowedLayerFlags != null)
+        {
+            int n = Mathf.Min(_allowedLayerFlags.Length, snap.AllowedLayerFlags.Length);
+            for (int i = 0; i < n; i++)
+                snap.AllowedLayerFlags[i] = _allowedLayerFlags[i] ? (byte)1 : (byte)0;
+        }
+
+        // 4. Máscara de densidade (canal único R)
+        if (hasDensity && snap.DensityMaskR.IsCreated)
+        {
+            Unity.Collections.NativeArray<byte>.Copy(densityMaskR, 0, snap.DensityMaskR, 0, effDW * effDH);
+        }
+
+        // 5. Máscara de ruído por célula (bit-idêntica a Mathf.PerlinNoise + Voronoi)
+        if (wantNoise && snap.CellNoisePassMask.IsCreated)
+        {
+            PopulateNoisePassMask(snap, noiseSettingsForMask.Value);
+        }
+
+        snap.HeightVersion = _heightmapVersion;
+        snap.AlphamapVersion = _alphamapVersion;
+        snap.DensityMaskVersion = hasDensity ? (snap.DensityMaskVersion + 1u) : 0u;
+        snap.ProfileVersion = _profileVersion;
+        snap.DataVersion = _dataVersion;
+        return snap;
+    }
+
+    /// <summary>
+    /// Atualiza apenas a sub-região alterada de um TerrainNativeSnapshot existente (sem realocar NativeArrays).
+    /// </summary>
+    public TerrainInvalidationRegion RefreshNativeSnapshotRegion(
+        TerrainNativeSnapshot snap,
+        Bounds editWorldBounds,
+        TerrainInvalidationKind kind,
+        int chunkSize,
+        byte[] densityMaskR = null,
+        int densityW = 0,
+        int densityH = 0)
+    {
+        TerrainInvalidationRegion region = ComputeInvalidatedRegion(editWorldBounds, kind, chunkSize);
+        if (snap == null || !snap.IsCreated)
+            return region;
+
+        Vector2 minUV = WorldToNormalized(region.WorldBounds.min);
+        Vector2 maxUV = WorldToNormalized(region.WorldBounds.max);
+
+        if (kind == TerrainInvalidationKind.HeightSculpt && _heights2DArray != null && _heightmapResolution > 1)
+        {
+            int maxIdx = _heightmapResolution - 1;
+            int x0 = Mathf.Clamp(Mathf.FloorToInt(minUV.x * maxIdx) - 2, 0, maxIdx);
+            int x1 = Mathf.Clamp(Mathf.CeilToInt(maxUV.x * maxIdx) + 2, x0, maxIdx);
+            int z0 = Mathf.Clamp(Mathf.FloorToInt(minUV.y * maxIdx) - 2, 0, maxIdx);
+            int z1 = Mathf.Clamp(Mathf.CeilToInt(maxUV.y * maxIdx) + 2, z0, maxIdx);
+            CopyHeightAndNormalRectToSnapshot(snap, x0, x1, z0, z1);
+            snap.HeightVersion = _heightmapVersion;
+        }
+        else if (kind == TerrainInvalidationKind.AlphamapPaint && _alphamaps3DArray != null && _alphamapLayers > 0)
+        {
+            int x0 = Mathf.Clamp(Mathf.FloorToInt(minUV.x * (_alphamapWidth - 1)) - 1, 0, _alphamapWidth - 1);
+            int x1 = Mathf.Clamp(Mathf.CeilToInt(maxUV.x * (_alphamapWidth - 1)) + 1, x0, _alphamapWidth - 1);
+            int z0 = Mathf.Clamp(Mathf.FloorToInt(minUV.y * (_alphamapHeight - 1)) - 1, 0, _alphamapHeight - 1);
+            int z1 = Mathf.Clamp(Mathf.CeilToInt(maxUV.y * (_alphamapHeight - 1)) + 1, z0, _alphamapHeight - 1);
+            CopyAlphamapRectToSnapshot(snap, x0, x1, z0, z1);
+            snap.AlphamapVersion = _alphamapVersion;
+        }
+        else if (kind == TerrainInvalidationKind.DensityMaskEdit && densityMaskR != null && snap.HasDensityMask &&
+                 densityW == snap.DensityMaskWidth && densityH == snap.DensityMaskHeight)
+        {
+            int x0 = Mathf.Clamp(Mathf.FloorToInt(minUV.x * (densityW - 1)) - 1, 0, densityW - 1);
+            int x1 = Mathf.Clamp(Mathf.CeilToInt(maxUV.x * (densityW - 1)) + 1, x0, densityW - 1);
+            int z0 = Mathf.Clamp(Mathf.FloorToInt(minUV.y * (densityH - 1)) - 1, 0, densityH - 1);
+            int z1 = Mathf.Clamp(Mathf.CeilToInt(maxUV.y * (densityH - 1)) + 1, z0, densityH - 1);
+            for (int z = z0; z <= z1; z++)
+            {
+                int row = z * densityW;
+                for (int x = x0; x <= x1; x++)
+                    snap.DensityMaskR[row + x] = densityMaskR[row + x];
+            }
+            snap.DensityMaskVersion++;
+        }
+
+        snap.DataVersion = _dataVersion;
+        region.ResultingVersion = _dataVersion;
+        return region;
+    }
+
+    private void CopyHeightAndNormalRectToSnapshot(TerrainNativeSnapshot snap, int x0, int x1, int z0, int z1)
+    {
+        int res = _heightmapResolution;
+        for (int z = z0; z <= z1; z++)
+        {
+            int row = z * res;
+            for (int x = x0; x <= x1; x++)
+                snap.Heights[row + x] = _heights2DArray[z, x];
+        }
+
+        float invMax = res > 1 ? 1f / (res - 1) : 0f;
+        for (int z = z0; z <= z1; z++)
+        {
+            int row = z * res;
+            float normZ = z * invMax;
+            for (int x = x0; x <= x1; x++)
+            {
+                Vector3 n = SampleCachedNormalNormalized(x * invMax, normZ);
+                snap.Normals[row + x] = new Unity.Mathematics.float3(n.x, n.y, n.z);
+            }
+        }
+    }
+
+    private void CopyAlphamapRectToSnapshot(TerrainNativeSnapshot snap, int x0, int x1, int z0, int z1)
+    {
+        int w = _alphamapWidth;
+        int layers = _alphamapLayers;
+        for (int z = z0; z <= z1; z++)
+        {
+            for (int x = x0; x <= x1; x++)
+            {
+                int dstBase = (z * w + x) * layers;
+                for (int l = 0; l < layers; l++)
+                    snap.Alphamaps[dstBase + l] = _alphamaps3DArray[z, x, l];
+            }
+        }
+    }
+
+    private void PopulateNoisePassMask(TerrainNativeSnapshot snap, GrassDistributionSettings settings)
+    {
+        int w = _terrainWidth;
+        int h = _terrainHeight;
+        if (w <= 0 || h <= 0) return;
+
+        float invW = 1f / w;
+        float invH = 1f / h;
+        bool useWorld = settings.NoiseSpaceMode == GrassNoiseSpaceMode.WorldMeters;
+
+        for (int x = 0; x < w; x++)
+        {
+            float normX = (useWorld ? (x + 0.5f) : x) * invW;
+            float worldX = _terrainPosition.x + normX * _terrainSize.x;
+            for (int z = 0; z < h; z++)
+            {
+                float normZ = (useWorld ? (z + 0.5f) : z) * invH;
+                float worldZ = _terrainPosition.z + normZ * _terrainSize.z;
+                bool pass = GrassDistributionSampler.EvaluateNoiseScore(normX, normZ, worldX, worldZ, settings) > settings.MinimumAcceptableNoise;
+                snap.CellNoisePassMask[x * h + z] = pass ? (byte)1 : (byte)0;
             }
         }
     }

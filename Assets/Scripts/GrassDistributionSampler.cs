@@ -141,6 +141,9 @@ public class GrassDistributionSampler
     public bool HasAnyHabitatRules => _hasAnyHabitatRules;
     public bool AnySpeciesNeedsSlopeAcos => _anySpeciesNeedsSlopeAcos;
     public int DensityMapCacheBytes => _densityMapR != null ? _densityMapR.Length : 0;
+    public byte[] DensityMapR => _densityMapR;
+    public int DensityMapWidth => _densityMapWidth;
+    public int DensityMapHeight => _densityMapHeight;
     public int LastDensityRegionUpdatedTexels => _lastDensityRegionUpdatedTexels;
     public long TotalCandidatesEvaluated { get; private set; }
     public float BaseClumpsPerSquareMeter => _settings.DistributionMode == GrassDistributionMode.Clumps

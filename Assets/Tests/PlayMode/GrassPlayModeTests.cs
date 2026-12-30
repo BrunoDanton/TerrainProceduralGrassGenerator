@@ -1698,4 +1698,96 @@ public class GrassPlayModeTests
             GrassInteractionManager.ClearAllForTesting();
         }
     }
+
+    [UnityTest]
+    public IEnumerator Sprint09_PlayMode_AsyncBurstJobs_ChunkVisibilityLatencyAndSafeDisposal()
+    {
+        CreateSlopedDisplacedTerrain(
+            Vector3.zero,
+            new Vector3(128f, 25f, 128f),
+            out var terrainGo, out var terrain, out var td, out var layers, out var texs);
+
+        GameObject camGo = new GameObject("Sprint09_PlayModeCam");
+        TerrainNativeSnapshot snap = null;
+        GrassParallelSampler parallelSampler = null;
+
+        try
+        {
+            Camera cam = camGo.AddComponent<Camera>();
+            cam.transform.position = new Vector3(32f, 10f, 16f);
+            cam.transform.LookAt(new Vector3(32f, 3f, 48f));
+
+            GrassGenerationController ctrl = terrainGo.AddComponent<GrassGenerationController>();
+            ctrl.InjectDefaultTestData();
+            ctrl.SetReferenceCamera(cam);
+            typeof(GrassGenerationController).GetField("_renderingMode", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)
+                .SetValue(ctrl, GrassRenderingMode.IndirectInstanced);
+            typeof(GrassGenerationController).GetField("_enableProximityStreaming", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)
+                .SetValue(ctrl, false);
+            typeof(GrassGenerationController).GetField("_minimumAcceptableNoise", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)
+                .SetValue(ctrl, 0f);
+
+            TerrainDataProcessor proc = new TerrainDataProcessor();
+            Assert.IsTrue(proc.TryInitialize(terrain));
+
+            GrassDistributionSettings settings = new GrassDistributionSettings
+            {
+                ChunkSize = 32,
+                GrassDensity = 4,
+                TargetBladesPerSquareMeter = 15f,
+                DistributionMode = GrassDistributionMode.Clumps,
+                DistributionVersion = GrassDistributionVersion.ProgressiveV2,
+                LeafDispersion = 0.4f,
+                MinTextureWeight = 0.2f,
+                NoiseSpaceMode = GrassNoiseSpaceMode.WorldMeters,
+                PerlinWorldScaleMeters = 24f,
+                ClumpingWorldScaleMeters = 12f,
+                MinimumAcceptableNoise = 0f,
+                TerrainNormalBlend = 0.7f,
+                MinScaleMultiplier = 0.8f,
+                MaxScaleMultiplier = 1.2f,
+                HasTerrainColorMap = true,
+                Seed = 777
+            };
+
+            var layerConfigs = new List<GrassLayerConfig> { new GrassLayerConfig(0, true) };
+            var species = new List<BladeType> { new BladeType("TestGrass", new Vector2(0.05f, 0.5f), 4f, null) };
+            species[0].ClumpSettings.BladesPerClump = 4;
+
+            var syncSampler = new GrassDistributionSampler(proc, layerConfigs, species, settings);
+            snap = proc.BuildOrUpdateNativeSnapshot(null, null, 0, 0, settings);
+            parallelSampler = new GrassParallelSampler(syncSampler, species, proc.AlphamapLayers);
+
+            // Agenda amostragem assíncrona em worker threads no frame N
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            GrassAsyncSampleRequest req = parallelSampler.ScheduleRegionSamplingAsync(snap, 0, 32, 0, 32, 0f, 1f, computeFullRotation: true, generationToken: 1);
+            Assert.IsNotNull(req);
+
+            // Aguarda 1 quadro enquanto os worker threads processam o chunk em paralelo
+            yield return null;
+
+            var batch = new List<GrassBladeSample>(2048);
+            bool hasAny = false;
+            Vector3 minP = Vector3.zero, maxP = Vector3.zero;
+            int count = parallelSampler.CompleteAndCopyToBatch(req, batch, ref hasAny, ref minP, ref maxP);
+            sw.Stop();
+
+            Assert.Greater(count, 100, "Job assíncrono em PlayMode deve produzir amostras válidas.");
+            Assert.IsTrue(req.IsDisposed, "Buffer nativo da requisição deve ser liberado após Complete.");
+            Assert.Less(sw.Elapsed.TotalMilliseconds, 500.0, "Latência até conclusão do chunk deve permanecer baixa.");
+
+            // Testa cancelamento em voo durante destruição/troca de cena -> 0 vazamentos
+            var req2 = parallelSampler.ScheduleRegionSamplingAsync(snap, 32, 64, 0, 32, 0f, 1f, computeFullRotation: true, generationToken: 2);
+            parallelSampler.Dispose();
+            Assert.IsTrue(req2.IsDisposed, "Dispose do GrassParallelSampler deve completar e liberar jobs em voo.");
+            parallelSampler = null;
+        }
+        finally
+        {
+            parallelSampler?.Dispose();
+            snap?.Dispose();
+            Object.Destroy(camGo);
+            DestroyTerrainBundle(terrainGo, td, layers, texs);
+        }
+    }
 }

@@ -104,10 +104,10 @@ A sprint 09 depende do amostrador das sprints 03 e 04 e pode começar mesmo se o
 
 ### Sprint 09 · [#14](https://github.com/BrunoDanton/TerrainProceduralGrassGenerator/issues/14) · 26 abr–09 mai
 
-- [ ] Extrair de `TerrainDataProcessor` dados versionados de alturas, normais, pesos e máscaras. Definir quais regiões ficam desatualizadas após pintura, mudança de relevo ou alteração global do perfil.
-- [ ] Prototipar Jobs e Burst no amostrador com dados nativos e saída determinística por célula. Manter acesso a objetos Unity e envio à GPU na thread principal. Liberar buffers somente após conclusão dos jobs.
-- [ ] Comparar execução síncrona e paralela por seed, espécie, posição, tempo, alocações e latência até o chunk ficar visível.
-- **Aceite** — mesmas células e espécies, tolerância de posição documentada antes do teste, sem vazamentos. Anexar resultados e preservar execução síncrona se a alternativa falhar.
+- [x] Extrair de `TerrainDataProcessor` dados versionados de alturas, normais, pesos e máscaras. Definir quais regiões ficam desatualizadas após pintura, mudança de relevo ou alteração global do perfil.
+- [x] Prototipar Jobs e Burst no amostrador com dados nativos e saída determinística por célula. Manter acesso a objetos Unity e envio à GPU na thread principal. Liberar buffers somente após conclusão dos jobs.
+- [x] Comparar execução síncrona e paralela por seed, espécie, posição, tempo, alocações e latência até o chunk ficar visível.
+- **Aceite** — concluído em [docs/validacao/sprint-09/README.md](validacao/sprint-09/README.md): **89/89 Edit Mode** e **20/20 Play Mode** aprovados (**`109/109`**), `TerrainNativeSnapshot` versionado (`0,57 MiB`, atualização regional `16 × 16 m` em `1,690 ms` com `0` realocações), `GrassCellSampleParallelJob` + `GrassSortNativeSamplesJob` em `[BurstCompile(FloatPrecision.Standard, FloatMode.Default)]` com **`0` divergências em `166.272` amostras** (`erro máx. 0,0038 mm` vs tolerância documentada de `5,0 mm`), **speedup de `6,52×–6,59×`** (`349,07 → 53,54 ms` em `256 × 256 m`, `0,0 KiB` GC), latência por chunk `32 × 32 m` reduzida de `4,926 → 0,770 ms` (`6,39×`), fallback síncrono preservado e `0` vazamentos nativos.
 
 ### Sprint 10 · [#15](https://github.com/BrunoDanton/TerrainProceduralGrassGenerator/issues/15) · 10–23 mai
 
@@ -187,6 +187,8 @@ Registrar a referência em `ChunkMeshes` antes de migrar. Guardar as evidências
 ### Sprint 17 · Suavizar clareiras e integrar a grama ao solo · [#26](https://github.com/BrunoDanton/TerrainProceduralGrassGenerator/issues/26)
 
 - [ ] Expor curva de resposta do ruído à densidade e MinimumCoverage por área elegível. Preservar máscara zero, exclusões por habitat e determinismo.
+- [ ] Avaliar Blue Noise ou Poisson Disk como opção de distribuição das raízes para reduzir fileiras e agrupamentos artificiais. Expor a distância mínima entre centros de tufos no Inspector e manter disponível a dispersão atual.
+- [ ] Comparar os modos no CampoMultibioma com a mesma semente, em vista rasante e superior. Medir espaçamento entre vizinhos, densidade e custo de geração. Verificar continuidade nas bordas dos chunks e repetibilidade após recarregamento.
 - [ ] Ajustar cor do solo pela espécie dominante, variar solo exposto e combinar sombra de raiz e oclusão local com a iluminação da Sprint 14.
 - [ ] Manter a transição para os mapas distantes de cobertura e cor em atualizações completas e regionais.
 - [ ] Comparar clareiras, trilhas, encostas e limites de chunks de perto e com câmera elevada. Registrar a cobertura por faixa de ruído.
