@@ -632,6 +632,15 @@ public sealed class GrassAsyncSampleRequest : IDisposable
         IsDisposed = true;
     }
 
+    internal void ResetForPoolReuse(JobHandle handle, NativeList<NativeGrassBladeSample> output, uint snapshotVersion, int generationToken)
+    {
+        Handle = handle;
+        NativeOutput = output;
+        SnapshotVersion = snapshotVersion;
+        GenerationToken = generationToken;
+        IsDisposed = false;
+    }
+
     public void Dispose() => CompleteAndDispose();
 }
 
@@ -657,6 +666,7 @@ public sealed class GrassParallelSampler : IDisposable
     private NativeArray<NativeSpeciesLayerWeight> _layerWeights;
     private NativeArray<float> _curveLuts;
     private readonly List<GrassAsyncSampleRequest> _inFlight = new List<GrassAsyncSampleRequest>(16);
+    private readonly Stack<GrassAsyncSampleRequest> _requestPool = new Stack<GrassAsyncSampleRequest>(16);
 
     public bool UseBurstParallel { get; set; } = true;
     public bool IsDisposed { get; private set; }
@@ -896,17 +906,13 @@ public sealed class GrassParallelSampler : IDisposable
 
         int innerBatch = Mathf.Clamp(cellCount / 16, 16, 128);
         JobHandle sampleHandle = sampleJob.Schedule(cellCount, innerBatch);
+        // Apenas sampleJob lê os NativeArrays do snapshot; sortHandle opera exclusivamente sobre nativeOut
+        snapshot.RegisterReaderDependency(sampleHandle);
         JobHandle sortHandle = new GrassSortNativeSamplesJob { Samples = nativeOut }.Schedule(sampleHandle);
-        snapshot.RegisterReaderDependency(sortHandle);
         JobHandle.ScheduleBatchedJobs();
 
-        GrassAsyncSampleRequest req = new GrassAsyncSampleRequest
-        {
-            Handle = sortHandle,
-            NativeOutput = nativeOut,
-            SnapshotVersion = snapshot.DataVersion,
-            GenerationToken = generationToken
-        };
+        GrassAsyncSampleRequest req = _requestPool.Count > 0 ? _requestPool.Pop() : new GrassAsyncSampleRequest();
+        req.ResetForPoolReuse(sortHandle, nativeOut, snapshot.DataVersion, generationToken);
         _inFlight.Add(req);
         return req;
     }
@@ -952,6 +958,8 @@ public sealed class GrassParallelSampler : IDisposable
         }
 
         request.CompleteAndDispose();
+        if (_requestPool.Count < 32)
+            _requestPool.Push(request);
         return count;
     }
 
@@ -963,6 +971,8 @@ public sealed class GrassParallelSampler : IDisposable
         if (request == null) return;
         _inFlight.Remove(request);
         request.CompleteAndDispose();
+        if (_requestPool.Count < 32)
+            _requestPool.Push(request);
     }
 
     /// <summary>

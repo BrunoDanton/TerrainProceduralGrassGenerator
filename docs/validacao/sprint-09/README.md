@@ -20,7 +20,7 @@
 - `GrassCellSampleParallelJob` (`[BurstCompile(FloatPrecision.Standard, FloatMode.Default)]`, `IJobParallelFor`) + `GrassSortNativeSamplesJob` (ordenação canônica em Burst por `(SourceCellX, SourceCellZ, SourceAttemptIndex)` independente da ordem das worker threads).
 - `GrassParallelSampler` (`IDisposable`):
   - Compila regras de espécie, afinidade de camadas e LUTs de altitude/inclinação (65 amostras) em `NativeArray` blittables.
-  - Registra cada job leitor no `TerrainNativeSnapshot` via `RegisterReaderDependency(sortHandle)`.
+  - Registra apenas `sampleHandle` como leitor do `TerrainNativeSnapshot` via `RegisterReaderDependency(sampleHandle)` (liberando o snapshot para atualização regional antes mesmo da ordenação das saídas) e reutiliza objetos `GrassAsyncSampleRequest` via pool interno.
   - Mantém acesso a objetos Unity e envio à GPU estritamente na thread principal.
   - **Prevenção estrita de vazamentos:** `CancelRequestSafely` e `Dispose()` sempre invocam `JobHandle.Complete()` antes de liberar qualquer `NativeList`/`NativeArray`.
   - **Fallback síncrono preservado:** se `UseBurstParallel == false`, snapshot indisponível ou exceção, delega automaticamente para `GrassDistributionSampler.AppendCellRangeProgressive`.
@@ -31,16 +31,16 @@
 
 Relatório completo e dados brutos: [`sync-vs-parallel-benchmark.md`](./sync-vs-parallel-benchmark.md) | [`sync-vs-parallel-raw.csv`](./sync-vs-parallel-raw.csv)
 
-- **Protocolo:** buffers gerenciados pré-dimensionados (`220.000` slots), aquecimento completo em `256 × 256 m`, **`20` execuções independentes** em ordem alternada, validação explícita de `out bool usedBurst` (`20/20` válidas sem fallback silencioso) e medição real de alocações gerenciadas via `GC.GetAllocatedBytesForCurrentThread()`.
+- **Protocolo:** buffers gerenciados pré-dimensionados (`220.000` slots), aquecimento completo em `256 × 256 m`, **`20` execuções independentes** em ordem alternada, validação estrita de `out bool usedBurst` (execuções em fallback excluídas dos percentis), determinismo + paridade validados em **`20/20` execuções** e sonda de calibração de `64 KiB` para `GC.GetAllocatedBytesForCurrentThread()` (que detectou `0 B` no runtime Mono do Editor, reportando `N/A` em vez de um zero falso).
 - **Tolerância de posição documentada antes do teste:** `5,0 mm` (`0,0050 m`).
 
-| Região (chunks `32×32 m`) | Amostras | Burst válidas | Síncrono P50 / P95 (ms) | Burst P50 / P95 (ms) | Speedup (P50) | GC Alloc Burst (B) | Native Temp (KiB) | Divergências | Erro máx. |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| `64 × 64 m` (`4` chunks) | `13.150` | `20/20` | `25,05 / 26,52` | **`4,01 / 4,56`** | **`6,25×`** | **`0 B`** | `2.304` | **`0`** | **`0,0005 mm`** |
-| `128 × 128 m` (`16` chunks) | `49.835` | `20/20` | `96,88 / 98,81` | **`15,36 / 16,01`** | **`6,31×`** | **`0 B`** | `9.216` | **`0`** | **`0,0010 mm`** |
-| `256 × 256 m` (`64` chunks) | `166.272` | `20/20` | `345,85 / 352,05` | **`53,02 / 54,14`** | **`6,52×`** | **`0 B`** | `36.864` | **`0`** | **`0,0038 mm`** |
+| Região (chunks `32×32 m`) | Amostras | Burst válidas | Determinismo + Paridade | Síncrono P50 / P95 (ms) | Burst P50 / P95 (ms) | Speedup (P50) | GC Alloc (Mono) | Native Temp (KiB) | Divergências | Erro máx. |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `64 × 64 m` (`4` chunks) | `13.150` | `20/20` | **`20/20`** | `25,16 / 27,67` | **`4,13 / 4,71`** | **`6,09×`** | `N/A` | `2.304` | **`0`** | **`0,0005 mm`** |
+| `128 × 128 m` (`16` chunks) | `49.835` | `20/20` | **`20/20`** | `97,84 / 104,13` | **`15,01 / 18,00`** | **`6,52×`** | `N/A` | `9.216` | **`0`** | **`0,0010 mm`** |
+| `256 × 256 m` (`64` chunks) | `166.272` | `20/20` | **`20/20`** | `350,00 / 370,61` | **`54,21 / 58,99`** | **`6,46×`** | `N/A` | `36.864` | **`0`** | **`0,0038 mm`** |
 
-- **Latência de amostragem + cópia de 1 chunk (`32 × 32 m`):** `4,872 / 5,071 ms` (síncrono P50/P95) → **`0,757 / 0,869 ms`** (Jobs + Burst P50/P95, **`6,43×` mais rápido**; latência ponta a ponta até a primeira renderização será medida na Sprint 10).
+- **Latência de amostragem + cópia de 1 chunk (`32 × 32 m`):** `4,807 / 5,351 ms` (síncrono P50/P95) → **`0,779 / 1,299 ms`** (Jobs + Burst P50/P95, **`6,17×` mais rápido**; latência ponta a ponta até a primeira renderização será medida na Sprint 10).
 - **Paridade exata:** **`0` divergências em `166.272` amostras** (`0,0038 mm` de erro máximo, **1.300× abaixo** da tolerância documentada de `5,0 mm`).
 
 ---
