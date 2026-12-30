@@ -62,6 +62,7 @@ public class GrassValidationCourse : MonoBehaviour
         public int TotalMeasuredSamples;
         public int WarmupFrames;
         public int SettleFramesUsed;
+        public float SettleDurationMs;
         public int QueueAtMeasurementStart;
         public int MinPendingRequests;
         public int MaxPendingRequests;
@@ -88,7 +89,7 @@ public class GrassValidationCourse : MonoBehaviour
     [SerializeField] private bool _runOnStart = false;
     [SerializeField] private int _warmupFrames = 20;
     [SerializeField] private int _framesPerSegment = 40;
-    [SerializeField] private int _maxInitialSettleFrames = 600;
+    [SerializeField] private int _maxInitialSettleFrames = 2400;
     [SerializeField] private float _eyeHeight = 1.6f;
     [SerializeField] private float _pitchDegrees = 9f;
     [SerializeField] private float _segmentTravelMeters = 24f;
@@ -98,11 +99,13 @@ public class GrassValidationCourse : MonoBehaviour
     private readonly List<FrameSample> _samples = new List<FrameSample>(256);
     private readonly FrameTiming[] _frameTimings = new FrameTiming[1];
     private readonly Stopwatch _wallTimer = new Stopwatch();
+    private readonly Stopwatch _settleTimer = new Stopwatch();
 
     private bool _isRunning;
     private bool _isSettlingInitialStreaming;
     private int _settleFramesRemaining;
     private int _settleFramesUsed;
+    private float _settleDurationMs;
     private int _queueAtMeasurementStart;
     private int _stepIndex;
     private int _totalSteps;
@@ -117,6 +120,7 @@ public class GrassValidationCourse : MonoBehaviour
     public bool IsCompleted => !_isRunning && _samples.Count > 0;
     public IReadOnlyList<FrameSample> Samples => _samples;
     public int SettleFramesUsed => _settleFramesUsed;
+    public float SettleDurationMs => _settleDurationMs;
     public int QueueAtMeasurementStart => _queueAtMeasurementStart;
     public string LastExportDirectory { get; private set; }
     public GrassLodBenchmarkRegime ActiveLodRegime => _activeLodRegime;
@@ -194,7 +198,7 @@ public class GrassValidationCourse : MonoBehaviour
         string outputDir = null;
         int warmup = 20;
         int framesPerSeg = 40;
-        int settleCap = 600;
+        int settleCap = 2400;
         GrassLodBenchmarkRegime lodRegime = GrassLodBenchmarkRegime.SceneDefault;
 
         for (int i = 0; i < args.Length; i++)
@@ -294,11 +298,16 @@ public class GrassValidationCourse : MonoBehaviour
         _isSettlingInitialStreaming = _maxInitialSettleFrames > 0 && _controller != null && _controller.EnableProximityStreaming;
         _settleFramesRemaining = _maxInitialSettleFrames;
         _settleFramesUsed = 0;
+        _settleDurationMs = 0f;
         _queueAtMeasurementStart = 0;
         _stepIndex = -_warmupFrames;
         _totalSteps = _framesPerSegment * 5;
         _isRunning = true;
         _wallTimer.Restart();
+        if (_isSettlingInitialStreaming)
+            _settleTimer.Restart();
+        else
+            _settleTimer.Reset();
 
         ApplyPoseForStep(0);
     }
@@ -321,6 +330,8 @@ public class GrassValidationCourse : MonoBehaviour
             int pending = _controller != null ? _controller.CullingStats.PendingLoadChunks : 0;
             if (pending == 0 || _settleFramesRemaining <= 0)
             {
+                _settleTimer.Stop();
+                _settleDurationMs = (float)_settleTimer.Elapsed.TotalMilliseconds;
                 _isSettlingInitialStreaming = false;
                 _queueAtMeasurementStart = pending;
             }
@@ -470,12 +481,12 @@ public class GrassValidationCourse : MonoBehaviour
         }
         File.WriteAllText(Path.Combine(dir, "course-frames.csv"), csv.ToString(), Encoding.UTF8);
 
-        PercentileSummary stats = ComputePercentiles(_samples, _warmupFrames, _settleFramesUsed, _queueAtMeasurementStart);
+        PercentileSummary stats = ComputePercentiles(_samples, _warmupFrames, _settleFramesUsed, _queueAtMeasurementStart, _settleDurationMs);
         StringBuilder summary = new StringBuilder(2048);
         summary.AppendLine("# Resumo do Percurso de Validação");
         summary.AppendLine($"- Cena: `{UnityEngine.SceneManagement.SceneManager.GetActiveScene().name}` | Regime LOD: `{_activeLodRegime}`");
         summary.AppendLine($"- Unity: `{Application.unityVersion}` | Build: `{(UnityEngine.Debug.isDebugBuild ? "Development" : "Editor/Release")}` | API: `{SystemInfo.graphicsDeviceType}`");
-        summary.AppendLine($"- GPU: `{SystemInfo.graphicsDeviceName}` | Resolução: `{Screen.width}x{Screen.height}` | Estabilização inicial: `{stats.SettleFramesUsed}` quadros (fila ao iniciar: `{stats.QueueAtMeasurementStart}`) | Aquecimento: `{stats.WarmupFrames}` quadros | Medidos: `{stats.TotalMeasuredSamples}` quadros");
+        summary.AppendLine($"- GPU: `{SystemInfo.graphicsDeviceName}` | Resolução: `{Screen.width}x{Screen.height}` | Estabilização inicial: `{stats.SettleFramesUsed}` quadros (`{stats.SettleDurationMs:F1} ms`, fila ao iniciar: `{stats.QueueAtMeasurementStart}`) | Aquecimento: `{stats.WarmupFrames}` quadros | Medidos: `{stats.TotalMeasuredSamples}` quadros");
         summary.AppendLine(stats.ValidCpuSamples > 0
             ? $"- CPU FrameTiming p50 / p95: `{stats.CpuP50:F2} / {stats.CpuP95:F2} ms` (`{stats.ValidCpuSamples}/{stats.TotalMeasuredSamples}` amostras válidas)"
             : $"- CPU FrameTiming: `Indisponível (0/{stats.TotalMeasuredSamples} amostras válidas)`");
@@ -517,12 +528,14 @@ public class GrassValidationCourse : MonoBehaviour
         IReadOnlyList<FrameSample> samples,
         int warmupFrames = 0,
         int settleFramesUsed = 0,
-        int queueAtMeasurementStart = 0)
+        int queueAtMeasurementStart = 0,
+        float settleDurationMs = 0f)
     {
         PercentileSummary res = new PercentileSummary
         {
             WarmupFrames = warmupFrames,
             SettleFramesUsed = settleFramesUsed,
+            SettleDurationMs = settleDurationMs,
             QueueAtMeasurementStart = queueAtMeasurementStart
         };
         if (samples == null || samples.Count == 0)
