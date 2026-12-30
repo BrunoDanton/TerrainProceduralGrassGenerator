@@ -368,6 +368,51 @@ public class GrassGenerationController : MonoBehaviour
     public bool MeshHasBakedTerrainColor => _lastGenerationMetrics.TotalChunks > 0 && !_lastGenerationMetrics.GeneratedWithColorMap;
     public bool ShowChunkBoundsGizmos => _showChunkBoundsGizmos;
     public bool ShowDistanceRangesGizmos => _showDistanceRangesGizmos;
+    public bool IsWindEnabled => _isWindEnabled;
+    public float WindStrength => _windStrength;
+    public bool CanInteract => _canInteract;
+    public Transform PlayerTransform => _playerTransform;
+    public float InteractionRadius => _interactionRadius;
+    public float InteractionStrength => _interactionStrength;
+
+    /// <summary>
+    /// Configura o alvo e os parâmetros de interação (colisão com a vegetação) em tempo de execução.
+    /// </summary>
+    public void SetPlayerInteraction(Transform playerTransform, bool enabled, float radius = -1f, float strength = -1f)
+    {
+        _playerTransform = playerTransform;
+        _canInteract = enabled && playerTransform != null;
+        if (radius > 0f) _interactionRadius = Mathf.Clamp(radius, 0.25f, 12f);
+        if (strength >= 0f) _interactionStrength = Mathf.Clamp(strength, 0f, 5f);
+
+        if (!_canInteract)
+        {
+            SetVectorOnActiveMaterials(_interactionPosId, DisabledInteractionPos);
+            SetFloatOnActiveMaterials(_interactionRadiusId, 0f);
+        }
+        else
+        {
+            UpdateInteractionSystem();
+        }
+    }
+
+    /// <summary>
+    /// Ajusta estado e intensidade do vento em tempo de execução sem exigir regeneração.
+    /// </summary>
+    public void SetWindRuntime(bool enabled, float strength = -1f)
+    {
+        _isWindEnabled = enabled;
+        if (strength >= 0f) _windStrength = Mathf.Clamp(strength, 0f, 4f);
+
+        if (!_isWindEnabled)
+        {
+            SetFloatOnActiveMaterials(_windStrengthId, 0f);
+        }
+        else
+        {
+            UpdateWindSystem();
+        }
+    }
 
     private void OnEnable()
     {
