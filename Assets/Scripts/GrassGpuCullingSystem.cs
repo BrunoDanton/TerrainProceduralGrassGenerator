@@ -2,6 +2,26 @@ using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using UnityEngine;
+using UnityEngine.Rendering;
+
+/// <summary>
+/// Telemetria assíncrona retornada pela GPU via AsyncGPUReadback (0 stall síncrono na CPU).
+/// Mantém instâncias efetivamente desenhadas estritamente separadas de instâncias residentes.
+/// </summary>
+public struct GrassGpuCullingTelemetry
+{
+    public bool HasValidSample;
+    public int CandidateSlices;
+    public int VisibleSlices;
+    public int DistanceCulledSlices;
+    public int FrustumCulledSlices;
+    public int OcclusionCulledSlices;
+    public int DrawnInstances;
+    public long DrawnTriangles;
+    public int ActiveCommands;
+    public int TotalCommandSlots;
+    public int EmptyCommandSlots => Mathf.Max(0, TotalCommandSlots - ActiveCommands);
+}
 
 /// <summary>
 /// Protótipo opcional de culling e compactação de comandos indiretos na GPU via Compute Shader (Sprint 08).
@@ -34,6 +54,9 @@ public sealed class GrassGpuCullingSystem : IDisposable
         public GraphicsBuffer BucketCapacitiesBuffer;
         public GraphicsBuffer BucketWriteCountersBuffer;
         public GraphicsBuffer MeshArgsBuffer;
+        public GraphicsBuffer TelemetryBuffer;
+        public bool TelemetryReadbackPending;
+        public GrassGpuCullingTelemetry LastTelemetry;
 
         public GpuCandidateSlice[] CandidateStaging;
         public uint[] BucketBaseOffsets;
@@ -55,6 +78,7 @@ public sealed class GrassGpuCullingSystem : IDisposable
                 if (BucketCapacitiesBuffer != null) sum += (long)BucketCapacitiesBuffer.count * 4L;
                 if (BucketWriteCountersBuffer != null) sum += (long)BucketWriteCountersBuffer.count * 4L;
                 if (MeshArgsBuffer != null) sum += (long)MeshArgsBuffer.count * 16L;
+                if (TelemetryBuffer != null) sum += (long)TelemetryBuffer.count * 4L;
                 return sum;
             }
         }
@@ -71,6 +95,10 @@ public sealed class GrassGpuCullingSystem : IDisposable
             BucketWriteCountersBuffer = null;
             MeshArgsBuffer?.Release();
             MeshArgsBuffer = null;
+            TelemetryBuffer?.Release();
+            TelemetryBuffer = null;
+            TelemetryReadbackPending = false;
+            LastTelemetry = default;
             CandidateStaging = null;
             BucketBaseOffsets = null;
             BucketCapacities = null;
@@ -89,6 +117,7 @@ public sealed class GrassGpuCullingSystem : IDisposable
     private static readonly int _outputCommandsId = Shader.PropertyToID("_OutputCommands");
     private static readonly int _outputTransformsId = Shader.PropertyToID("_OutputTransforms");
     private static readonly int _bucketWriteCountersId = Shader.PropertyToID("_BucketWriteCounters");
+    private static readonly int _telemetryCountersId = Shader.PropertyToID("_TelemetryCounters");
 
     private static readonly int _candidateCountId = Shader.PropertyToID("_CandidateCount");
     private static readonly int _totalCommandSlotsId = Shader.PropertyToID("_TotalCommandSlots");
@@ -131,6 +160,61 @@ public sealed class GrassGpuCullingSystem : IDisposable
     public bool IsReady => _computeShader != null && _clearKernel >= 0 && _cullKernel >= 0 && IsPlatformSupported();
     public int LastDispatchCount { get; private set; }
     public bool UsedFallbackLastFrame { get; private set; }
+    public bool EnableAsyncTelemetry { get; set; } = true;
+    public int TelemetryReadbackIntervalFrames { get; set; } = 4;
+    private int _frameCounter;
+
+    /// <summary>
+    /// Agrega a telemetria assíncrona mais recente de todos os blocos GPU (sem bloquear a CPU).
+    /// </summary>
+    public GrassGpuCullingTelemetry GetAggregatedTelemetry()
+    {
+        GrassGpuCullingTelemetry agg = default;
+        for (int i = 0; i < _blockStates.Count; i++)
+        {
+            BlockGpuState st = _blockStates[i];
+            if (st == null || !st.LastTelemetry.HasValidSample)
+                continue;
+            agg.HasValidSample = true;
+            agg.CandidateSlices += st.LastTelemetry.CandidateSlices;
+            agg.VisibleSlices += st.LastTelemetry.VisibleSlices;
+            agg.DistanceCulledSlices += st.LastTelemetry.DistanceCulledSlices;
+            agg.FrustumCulledSlices += st.LastTelemetry.FrustumCulledSlices;
+            agg.OcclusionCulledSlices += st.LastTelemetry.OcclusionCulledSlices;
+            agg.DrawnInstances += st.LastTelemetry.DrawnInstances;
+            agg.DrawnTriangles += st.LastTelemetry.DrawnTriangles;
+            agg.ActiveCommands += st.LastTelemetry.ActiveCommands;
+            agg.TotalCommandSlots += st.LastTelemetry.TotalCommandSlots;
+        }
+        return agg;
+    }
+
+    /// <summary>
+    /// Leitura síncrona explícita EXCLUSIVA para ferramentas de validação/testes offline (nunca usada em runtime normal).
+    /// </summary>
+    public GrassGpuCullingTelemetry ReadTelemetryForValidationSync()
+    {
+        GrassGpuCullingTelemetry agg = default;
+        uint[] tmp = new uint[8];
+        for (int i = 0; i < _blockStates.Count; i++)
+        {
+            BlockGpuState st = _blockStates[i];
+            if (st == null || st.TelemetryBuffer == null || st.CandidateCount <= 0)
+                continue;
+            st.TelemetryBuffer.GetData(tmp);
+            agg.HasValidSample = true;
+            agg.CandidateSlices += (int)tmp[0];
+            agg.VisibleSlices += (int)tmp[1];
+            agg.DistanceCulledSlices += (int)tmp[2];
+            agg.FrustumCulledSlices += (int)tmp[3];
+            agg.OcclusionCulledSlices += (int)tmp[4];
+            agg.DrawnInstances += (int)tmp[5];
+            agg.DrawnTriangles += tmp[6];
+            agg.ActiveCommands += (int)tmp[7];
+            agg.TotalCommandSlots += st.TotalCommandSlots;
+        }
+        return agg;
+    }
 
     public long TotalTrackedGpuBytes
     {
@@ -376,6 +460,7 @@ public sealed class GrassGpuCullingSystem : IDisposable
         state.BucketCapacitiesBuffer.SetData(state.BucketCapacities);
 
         EnsureBuffer(ref state.BucketWriteCountersBuffer, bucketCount, sizeof(uint));
+        EnsureBuffer(ref state.TelemetryBuffer, 8, sizeof(uint));
 
         EnsureBuffer(ref state.MeshArgsBuffer, meshPairs, sizeof(uint) * 4);
         state.MeshArgsBuffer.SetData(state.MeshArgsStaging);
@@ -462,10 +547,11 @@ public sealed class GrassGpuCullingSystem : IDisposable
         _computeShader.SetVectorArray(_frustumPlanesId, _frustumPlanesVec);
         _computeShader.SetVectorArray(_lodBandMaxDistAndDensityId, _lodBandParamsVec);
 
-        // Pass 1: zera contadores e marca instanceCount = 0 em todos os slots
+        // Pass 1: zera contadores, telemetria e marca instanceCount = 0 em todos os slots
         _computeShader.SetBuffer(_clearKernel, _bucketWriteCountersId, state.BucketWriteCountersBuffer);
+        _computeShader.SetBuffer(_clearKernel, _telemetryCountersId, state.TelemetryBuffer);
         _computeShader.SetBuffer(_clearKernel, _outputCommandsId, outputCommandBuffer);
-        int clearGroups = Mathf.CeilToInt(Mathf.Max(state.TotalCommandSlots, state.BucketCount) / 64f);
+        int clearGroups = Mathf.CeilToInt(Mathf.Max(8, Mathf.Max(state.TotalCommandSlots, state.BucketCount)) / 64f);
         _computeShader.Dispatch(_clearKernel, Mathf.Max(1, clearGroups), 1, 1);
 
         // Pass 2: filtra bounds (distância + frustum + oclusão opcional) e compacta comandos na GPU sem readback
@@ -474,16 +560,50 @@ public sealed class GrassGpuCullingSystem : IDisposable
         _computeShader.SetBuffer(_cullKernel, _bucketBaseOffsetsId, state.BucketBaseOffsetsBuffer);
         _computeShader.SetBuffer(_cullKernel, _bucketCapacitiesId, state.BucketCapacitiesBuffer);
         _computeShader.SetBuffer(_cullKernel, _bucketWriteCountersId, state.BucketWriteCountersBuffer);
+        _computeShader.SetBuffer(_cullKernel, _telemetryCountersId, state.TelemetryBuffer);
         _computeShader.SetBuffer(_cullKernel, _outputCommandsId, outputCommandBuffer);
         _computeShader.SetBuffer(_cullKernel, _outputTransformsId, outputTransformBuffer != null ? outputTransformBuffer : outputCommandBuffer);
 
         int cullGroups = Mathf.CeilToInt(state.CandidateCount / 64f);
         _computeShader.Dispatch(_cullKernel, Mathf.Max(1, cullGroups), 1, 1);
         LastDispatchCount++;
+
+        // Telemetria assíncrona em frequência reduzida (sem stall síncrono na CPU)
+        if (EnableAsyncTelemetry &&
+            !state.TelemetryReadbackPending &&
+            state.TelemetryBuffer != null &&
+            (_frameCounter % Mathf.Max(1, TelemetryReadbackIntervalFrames) == 0))
+        {
+            state.TelemetryReadbackPending = true;
+            int totalSlotsSnapshot = state.TotalCommandSlots;
+            AsyncGPUReadback.Request(state.TelemetryBuffer, req =>
+            {
+                state.TelemetryReadbackPending = false;
+                if (_isDisposed || req.hasError)
+                    return;
+                var data = req.GetData<uint>();
+                if (data.Length < 8)
+                    return;
+                state.LastTelemetry = new GrassGpuCullingTelemetry
+                {
+                    HasValidSample = true,
+                    CandidateSlices = (int)data[0],
+                    VisibleSlices = (int)data[1],
+                    DistanceCulledSlices = (int)data[2],
+                    FrustumCulledSlices = (int)data[3],
+                    OcclusionCulledSlices = (int)data[4],
+                    DrawnInstances = (int)data[5],
+                    DrawnTriangles = data[6],
+                    ActiveCommands = (int)data[7],
+                    TotalCommandSlots = totalSlotsSnapshot
+                };
+            });
+        }
     }
 
     public void BeginFrame(bool fallbackActive)
     {
+        _frameCounter++;
         LastDispatchCount = 0;
         UsedFallbackLastFrame = fallbackActive;
     }

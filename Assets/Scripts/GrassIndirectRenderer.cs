@@ -1399,14 +1399,30 @@ public class GrassIndirectRenderer : IDisposable
             }
         }
 
-        // Sem readback da GPU a cada quadro: reporta métricas residentes conhecidas na CPU
-        LastVisibleChunkCount = _residentHandles.Count;
-        LastDrawnInstanceCount = ResidentInstanceCount;
-        LastDrawnBladesCount = ResidentBladesCount;
+        // Telemetria assíncrona via AsyncGPUReadback (mantém desenhadas estritamente separadas de residentes!)
+        GrassGpuCullingTelemetry tel = _gpuCulling.GetAggregatedTelemetry();
         cullingStats.ResidentChunks = _residentHandles.Count;
-        cullingStats.VisibleChunks = _residentHandles.Count;
-        cullingStats.DistanceCulledChunks = 0;
-        cullingStats.FrustumCulledChunks = 0;
+        if (tel.HasValidSample)
+        {
+            LastVisibleChunkCount = tel.VisibleSlices;
+            LastDrawnInstanceCount = tel.DrawnInstances;
+            LastDrawnBladesCount = tel.DrawnInstances * Mathf.Max(1, _clumpBladeCount);
+            LastEstimatedDrawnTriangles = tel.DrawnTriangles;
+            cullingStats.VisibleChunks = tel.VisibleSlices;
+            cullingStats.DistanceCulledChunks = tel.DistanceCulledSlices;
+            cullingStats.FrustumCulledChunks = tel.FrustumCulledSlices + tel.OcclusionCulledSlices;
+        }
+        else
+        {
+            // Antes do primeiro retorno assíncrono, não confunde residentes com desenhadas
+            LastVisibleChunkCount = 0;
+            LastDrawnInstanceCount = 0;
+            LastDrawnBladesCount = 0;
+            LastEstimatedDrawnTriangles = 0L;
+            cullingStats.VisibleChunks = 0;
+            cullingStats.DistanceCulledChunks = 0;
+            cullingStats.FrustumCulledChunks = 0;
+        }
     }
 
     public int CopyLastBlockCommands(int blockIndex, GraphicsBuffer.IndirectDrawIndexedArgs[] destination)

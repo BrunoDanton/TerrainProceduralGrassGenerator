@@ -35,6 +35,10 @@ StructuredBuffer<uint> _BucketCapacities;       // capacidade máxima de comando
 RWStructuredBuffer<IndirectDrawIndexedArgsGPU> _OutputCommands;
 RWStructuredBuffer<GrassChunkTransformGPU> _OutputTransforms;
 RWStructuredBuffer<uint> _BucketWriteCounters;
+// Telemetria assíncrona (8 uints = 32 B):
+// [0]=Candidates, [1]=VisibleSlices, [2]=DistCulled, [3]=FrustumCulled,
+// [4]=OcclusionCulled, [5]=DrawnInstances, [6]=DrawnTriangles, [7]=ActiveCommands
+RWStructuredBuffer<uint> _TelemetryCounters;
 
 // Parâmetros por quadro
 uint _CandidateCount;
@@ -65,6 +69,10 @@ float4 _TerrainWorldSize;
 void CSClearCommands(uint3 id : SV_DispatchThreadID)
 {
     uint idx = id.x;
+    if (idx < 8u)
+    {
+        _TelemetryCounters[idx] = 0u;
+    }
     if (idx < _BucketCount)
     {
         _BucketWriteCounters[idx] = 0u;
@@ -188,6 +196,8 @@ void CSCullAndCompact(uint3 id : SV_DispatchThreadID)
     if (idx >= _CandidateCount)
         return;
 
+    InterlockedAdd(_TelemetryCounters[0], 1u);
+
     GpuCandidateSlice cand = _Candidates[idx];
     float3 center = cand.boundsCenterAndMaxDist.xyz;
     float3 extents = cand.boundsExtentsAndLayer.xyz;
@@ -196,13 +206,22 @@ void CSCullAndCompact(uint3 id : SV_DispatchThreadID)
     float sqrDist = ComputeBoundsSqrDistance(center, extents, _CameraPosition.xyz, _UseHorizontalMetric);
 
     if (_UseDistanceCulling != 0u && sqrDist > _MaxRenderDistSqr)
+    {
+        InterlockedAdd(_TelemetryCounters[2], 1u);
         return;
+    }
 
     if (_UseFrustumCulling != 0u && !TestFrustumAABB(center, extents, _FrustumPadding))
+    {
+        InterlockedAdd(_TelemetryCounters[3], 1u);
         return;
+    }
 
     if (_UseTerrainHeightOcclusion != 0u && IsOccludedByTerrainRelief(_CameraPosition.xyz, center, extents))
+    {
+        InterlockedAdd(_TelemetryCounters[4], 1u);
         return;
+    }
 
     uint speciesIdx = min(cand.sliceMeta.z, _SpeciesCount - 1u);
     uint lodBand = min(cand.sliceMeta.w, _BandCount - 1u);
@@ -254,4 +273,9 @@ void CSCullAndCompact(uint3 id : SV_DispatchThreadID)
     xf.originAndScaleMin = cand.quantOriginAndScaleMin;
     xf.extentAndScaleRange = cand.quantExtentAndScaleRange;
     _OutputTransforms[writeIdx] = xf;
+
+    InterlockedAdd(_TelemetryCounters[1], 1u);
+    InterlockedAdd(_TelemetryCounters[5], drawInstances);
+    InterlockedAdd(_TelemetryCounters[6], drawInstances * (meshArgs.x / 3u));
+    InterlockedAdd(_TelemetryCounters[7], 1u);
 }

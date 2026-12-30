@@ -6302,11 +6302,94 @@ public class GrassSystemTests
                 Assert.IsFalse(renderer.LastFrameGpuCullingFallback);
                 Assert.Greater(renderer.GpuCullingSystem.LastDispatchCount, 0);
                 Assert.Greater(renderer.LastDrawCallCount, 0);
+
+                // Telemetria real da GPU (separada de residentes): 1 fatia candidata, 1 visível, 64 instâncias desenhadas
+                GrassGpuCullingTelemetry tel = renderer.GpuCullingSystem.ReadTelemetryForValidationSync();
+                Assert.IsTrue(tel.HasValidSample);
+                Assert.AreEqual(1, tel.CandidateSlices);
+                Assert.AreEqual(1, tel.VisibleSlices);
+                Assert.AreEqual(0, tel.DistanceCulledSlices);
+                Assert.AreEqual(0, tel.FrustumCulledSlices);
+                Assert.AreEqual(64, tel.DrawnInstances);
+                Assert.AreEqual(1, tel.ActiveCommands);
             }
         }
         finally
         {
             GrassGpuCullingSystem.ForceUnsupportedForTesting = false;
+            renderer.Dispose();
+            Object.DestroyImmediate(camGo);
+            CleanupTestTerrain(terrainGo, td, l0, l1);
+        }
+    }
+
+    [Test]
+    public void Sprint08_1_GpuCulling_StrictlySeparatesResidentFromDrawnBeforeAsyncReadback()
+    {
+        if (!GrassGpuCullingSystem.IsPlatformSupported())
+        {
+            Assert.Ignore("Plataforma sem suporte a Compute Shaders.");
+            return;
+        }
+
+        CreateTestTerrain(Vector3.zero, new Vector3(128f, 10f, 128f), out GameObject terrainGo, out Terrain terrain, out TerrainData td, out TerrainLayer l0, out TerrainLayer l1);
+        GameObject camGo = new GameObject("Sprint08_1_TelemetryCam");
+        Camera cam = camGo.AddComponent<Camera>();
+        // Câmera olhando na direção oposta para o chunk ficar fora do frustum
+        camGo.transform.position = new Vector3(10f, 8f, 10f);
+        camGo.transform.LookAt(new Vector3(-50f, 0f, -50f));
+
+        GrassIndirectRenderer renderer = new GrassIndirectRenderer();
+        try
+        {
+            BladeType sp = new BladeType("TelSp", new Vector2(0.06f, 0.8f), 1f,
+                new List<BladeSegment> { new BladeSegment(0.03f, 0.5f) });
+            sp.ClumpSettings.BladesPerClump = 3;
+            GrassLodSettings lod = new GrassLodSettings();
+            lod.ApplyPreset(GrassLodPreset.LushField9Bands, targetFadeEnd: 120f, nearMultiplier: 1f);
+
+            Assert.IsTrue(renderer.Initialize(
+                new[] { sp }, null, 32L * 1024L * 1024L, 16384,
+                GrassInstanceFormat.Compact16Bytes, distributionMode: GrassDistributionMode.Clumps, lodSettings: lod));
+
+            var samples = new List<GrassBladeSample>();
+            for (int i = 0; i < 32; i++)
+            {
+                samples.Add(new GrassBladeSample
+                {
+                    RootWorldPosition = new Vector3(60f + (i % 4) * 2f, 0f, 60f + (i / 4) * 2f),
+                    TerrainNormal = Vector3.up,
+                    YawRadians = 0f,
+                    Scale = 1f,
+                    BladeRandom01 = 0.5f,
+                    BladeTypeIndex = 0,
+                    BaseColor = Color.white
+                });
+            }
+
+            Bounds chunkBounds = new Bounds(new Vector3(64f, 0.5f, 64f), new Vector3(16f, 2f, 16f));
+            Assert.IsTrue(renderer.TryAllocateAndUploadChunk(samples, chunkBounds, Vector3.zero, 0.7f, false, out _, residentLodBand: 0));
+            Assert.AreEqual(32, renderer.ResidentInstanceCount);
+
+            GrassCullingStats stats = default;
+            Bounds worldBounds = new Bounds(new Vector3(64f, 5f, 64f), new Vector3(128f, 20f, 128f));
+
+            renderer.RenderVisibleChunks(
+                cam, true, 120f, true, 2f, worldBounds, ref stats, lod, false, GrassDistanceMetric.Distance3D,
+                useGpuComputeCulling: true, useGpuTerrainOcclusion: false, occlusionTerrain: terrain);
+
+            // Não pode reportar residentes (32) como desenhadas quando fora do frustum!
+            Assert.AreEqual(32, renderer.ResidentInstanceCount);
+            Assert.AreEqual(0, renderer.LastDrawnInstanceCount, "Não deve confundir instâncias residentes com instâncias desenhadas.");
+
+            GrassGpuCullingTelemetry tel = renderer.GpuCullingSystem.ReadTelemetryForValidationSync();
+            Assert.AreEqual(1, tel.CandidateSlices);
+            Assert.AreEqual(0, tel.VisibleSlices);
+            Assert.AreEqual(1, tel.FrustumCulledSlices);
+            Assert.AreEqual(0, tel.DrawnInstances);
+        }
+        finally
+        {
             renderer.Dispose();
             Object.DestroyImmediate(camGo);
             CleanupTestTerrain(terrainGo, td, l0, l1);

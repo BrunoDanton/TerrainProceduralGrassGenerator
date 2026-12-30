@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Reflection;
@@ -8,13 +9,15 @@ using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
 using UnityEngine.Rendering;
+using Debug = UnityEngine.Debug;
 
 /// <summary>
-/// Exporta evidências e medições dedicadas da Sprint 08 (#12):
-/// 1. Overdraw REAL por pixel em hardware GPU (Blend One One, ZWrite Off, ZTest LEqual em ARGBFloat):
-///    ReferenceNoLod vs Both9Bands (Smooth ON), com média, p50, p95, máximo e mapa de calor visual.
-/// 2. Comparação CPU culling vs GPU Compute culling (parada, rápida e elevada) garantindo 0% de descarte visível.
-/// 3. Avaliação de oclusão por relevo em campo aberto vs atrás do paredão rochoso de CampoMultibioma.
+/// Exporta evidências rigorosas da Sprint 08 / 08.1 (#12):
+/// 1. Overdraw REAL por pixel em hardware GPU com EXATAMENTE 1 submissão por captura (drena fila antes!),
+///    separando: (a) Overdraw potencial da geometria e (b) Overdraw considerando a profundidade do terreno.
+/// 2. Paridade CPU vs GPU Compute Culling sobre conjunto CONGELADO de chunks residentes, separando os 6 indicadores:
+///    MissingVisiblePixels, ExtraVisiblePixels, ColorDifference, MissingVisibleChunks, InstanceCountMismatch e ActiveCommands.
+/// 3. Benchmark de escalabilidade CPU vs GPU Culling em 256, 1.024 e 4.096 chunks residentes.
 /// </summary>
 public static class Sprint08ValidationExporter
 {
@@ -29,6 +32,23 @@ public static class Sprint08ValidationExporter
         public float MaxLayers;
         public float PctOver4x;
         public float PctOver8x;
+    }
+
+    private struct ParityMetrics
+    {
+        public float MissingVisiblePixelsPct;
+        public float ExtraVisiblePixelsPct;
+        public float ColorDifferencePct;
+        public int CpuVisibleSlices;
+        public int GpuVisibleSlices;
+        public int MissingVisibleChunks;
+        public int CpuDrawnInstances;
+        public int GpuDrawnInstances;
+        public int InstanceCountDelta;
+        public int CpuDrawCalls;
+        public int GpuDrawCalls;
+        public int GpuActiveCommands;
+        public int GpuTotalCommandSlots;
     }
 
     [MenuItem("Tools/Grass Validation/Export Sprint 08 GPU Culling & Real Overdraw")]
@@ -64,11 +84,12 @@ public static class Sprint08ValidationExporter
         const int W = 640;
         const int H = 360;
         CultureInfo pt = CultureInfo.GetCultureInfo("pt-BR");
+        RenderTexture flushRt = new RenderTexture(4, 4, 16, RenderTextureFormat.ARGB32);
 
         try
         {
             // =========================================================================
-            // 1. Overdraw REAL por pixel em hardware GPU: ReferenceNoLod vs Both9Bands
+            // 1. Overdraw REAL por pixel (1 submissão exata): Potencial vs Depth do Terreno
             // =========================================================================
             Vector3 panoPos = new Vector3(72f, GroundY(72f, 54f) + 8.5f, 54f);
             Vector3 panoLook = new Vector3(162f, GroundY(162f, 140f) + 2f, 140f);
@@ -82,25 +103,26 @@ public static class Sprint08ValidationExporter
             // ReferenceNoLod
             ctrl.LodSettings.SmoothLod.Enabled = false;
             GrassValidationCourse.ApplyLodBenchmarkRegime(ctrl, GrassLodBenchmarkRegime.ReferenceNoLod);
-            SettleStreaming(ctrl, 600);
-            Texture2D odHeatRef = MeasureRealGpuOverdraw(ctrl, cam, t, debugField, W, H, out OverdrawStats odRef);
+            SettleAndFlushEditorQueue(ctrl, cam, flushRt, 600);
+            Texture2D odPotRef = MeasureSingleSubmissionOverdraw(ctrl, cam, t, debugField, W, H, includeTerrainDepth: false, out OverdrawStats odRefPot);
+            Texture2D odDepthRef = MeasureSingleSubmissionOverdraw(ctrl, cam, t, debugField, W, H, includeTerrainDepth: true, out OverdrawStats odRefDepth);
 
             // Both9Bands (Smooth ON)
             ctrl.LodSettings.SmoothLod.Enabled = true;
             GrassValidationCourse.ApplyLodBenchmarkRegime(ctrl, GrassLodBenchmarkRegime.Both9Bands);
-            SettleStreaming(ctrl, 600);
-            Texture2D odHeat9 = MeasureRealGpuOverdraw(ctrl, cam, t, debugField, W, H, out OverdrawStats od9);
+            SettleAndFlushEditorQueue(ctrl, cam, flushRt, 600);
+            Texture2D odPot9 = MeasureSingleSubmissionOverdraw(ctrl, cam, t, debugField, W, H, includeTerrainDepth: false, out OverdrawStats od9Pot);
+            Texture2D odDepth9 = MeasureSingleSubmissionOverdraw(ctrl, cam, t, debugField, W, H, includeTerrainDepth: true, out OverdrawStats od9Depth);
 
-            SaveSideBySide(odHeatRef, odHeat9, Path.Combine(OutputDir, "overdraw-real-gpu-comparison.png"));
-            UnityEngine.Object.DestroyImmediate(odHeatRef);
-            UnityEngine.Object.DestroyImmediate(odHeat9);
+            SaveSideBySide(odDepthRef, odDepth9, Path.Combine(OutputDir, "overdraw-real-gpu-comparison.png"));
+            UnityEngine.Object.DestroyImmediate(odPotRef);
+            UnityEngine.Object.DestroyImmediate(odDepthRef);
+            UnityEngine.Object.DestroyImmediate(odPot9);
+            UnityEngine.Object.DestroyImmediate(odDepth9);
 
             // =========================================================================
-            // 2. CPU Culling vs GPU Compute Culling (parada, rápida, elevada) + Oclusão
+            // 2. Paridade CPU vs GPU sobre conjunto CONGELADO (6 indicadores separados)
             // =========================================================================
-            debugField.SetValue(ctrl, GrassDebugVisualizationMode.UnlitFinalColor);
-            ctrl.SyncShaderProperties();
-
             var poses = new (string label, Vector3 pos, Vector3 look)[]
             {
                 ("Câmera parada (campo aberto)", new Vector3(92f, GroundY(92f, 80f) + 2.0f, 80f), new Vector3(148f, GroundY(148f, 138f) + 1.5f, 138f)),
@@ -110,24 +132,30 @@ public static class Sprint08ValidationExporter
             };
 
             StringBuilder md = new StringBuilder();
-            md.AppendLine("# Evidências de Overdraw Real na GPU, Culling Compute e Oclusão — Sprint 08");
+            md.AppendLine("# Evidências Auditadas de Overdraw Real, Paridade CPU/GPU e Escalabilidade — Sprint 08.1");
             md.AppendLine();
             md.AppendLine($"- Cena: `CampoMultibioma.unity` (`256 × 256 m`, `Direct3D 12`, `{SystemInfo.graphicsDeviceName}`, painel `{W} × {H}`).");
+            md.AppendLine("- **Garantia metodológica:** a fila de `Graphics.RenderMeshIndirect` do Editor é drenada antes de cada captura, assegurando **exatamente 1 submissão** por imagem.");
             md.AppendLine();
-            md.AppendLine("## 1. Overdraw real por pixel em hardware GPU (`Blend One One`, `ZWrite Off`, `ZTest LEqual` em `ARGBFloat`)");
+            md.AppendLine("## 1. Overdraw real por pixel em hardware GPU (1 submissão exata, `Blend One One`, `ZWrite Off`, `ZTest LEqual` em `ARGBFloat`)");
             md.AppendLine();
-            md.AppendLine("| Regime | Pixels vegetados | Camadas médias / pixel | p50 | p95 | Máx. camadas | Pixels > 4× | Pixels > 8× |");
+            md.AppendLine("| Regime | Modo de Profundidade | Pixels vegetados | Camadas médias / pixel | p50 | p95 | Máx. | Pixels > 4× | Pixels > 8× |");
+            md.AppendLine("|---|---|---:|---:|---:|---:|---:|---:|---:|");
+            md.AppendLine($"| `ReferenceNoLod` | Potencial (sem terreno) | `{odRefPot.VegetatedPixels:N0}` | `{odRefPot.MeanLayers.ToString("F2", pt)}×` | `{odRefPot.P50Layers.ToString("F0", pt)}×` | `{odRefPot.P95Layers.ToString("F0", pt)}×` | `{odRefPot.MaxLayers.ToString("F0", pt)}×` | `{odRefPot.PctOver4x.ToString("F1", pt)}%` | `{odRefPot.PctOver8x.ToString("F1", pt)}%` |");
+            md.AppendLine($"| `Both9Bands` (Smooth ON) | Potencial (sem terreno) | `{od9Pot.VegetatedPixels:N0}` | **`{od9Pot.MeanLayers.ToString("F2", pt)}×`** | **`{od9Pot.P50Layers.ToString("F0", pt)}×`** | **`{od9Pot.P95Layers.ToString("F0", pt)}×`** | **`{od9Pot.MaxLayers.ToString("F0", pt)}×`** | **`{od9Pot.PctOver4x.ToString("F1", pt)}%`** | **`{od9Pot.PctOver8x.ToString("F1", pt)}%`** |");
+            md.AppendLine($"| `ReferenceNoLod` | **Com depth do terreno** | `{odRefDepth.VegetatedPixels:N0}` | `{odRefDepth.MeanLayers.ToString("F2", pt)}×` | `{odRefDepth.P50Layers.ToString("F0", pt)}×` | `{odRefDepth.P95Layers.ToString("F0", pt)}×` | `{odRefDepth.MaxLayers.ToString("F0", pt)}×` | `{odRefDepth.PctOver4x.ToString("F1", pt)}%` | `{odRefDepth.PctOver8x.ToString("F1", pt)}%` |");
+            md.AppendLine($"| **`Both9Bands` (Smooth ON)** | **Com depth do terreno** | `{od9Depth.VegetatedPixels:N0}` | **`{od9Depth.MeanLayers.ToString("F2", pt)}×`** | **`{od9Depth.P50Layers.ToString("F0", pt)}×`** | **`{od9Depth.P95Layers.ToString("F0", pt)}×`** | **`{od9Depth.MaxLayers.ToString("F0", pt)}×`** | **`{od9Depth.PctOver4x.ToString("F1", pt)}%`** | **`{od9Depth.PctOver8x.ToString("F1", pt)}%`** |");
+
+            float redPot = odRefPot.MeanLayers > 0.001f ? (1f - od9Pot.MeanLayers / odRefPot.MeanLayers) * 100f : 0f;
+            float redDepth = odRefDepth.MeanLayers > 0.001f ? (1f - od9Depth.MeanLayers / odRefDepth.MeanLayers) * 100f : 0f;
+            md.AppendLine();
+            md.AppendLine($"- **Redução real medida (potencial):** **`-{redPot.ToString("F1", pt)}%`** (`{odRefPot.MeanLayers.ToString("F2", pt)}× → {od9Pot.MeanLayers.ToString("F2", pt)}×`).");
+            md.AppendLine($"- **Redução real medida (com depth do terreno):** **`-{redDepth.ToString("F1", pt)}%`** (`{odRefDepth.MeanLayers.ToString("F2", pt)}× → {od9Depth.MeanLayers.ToString("F2", pt)}×`).");
+            md.AppendLine();
+            md.AppendLine("## 2. Paridade CPU vs. GPU Compute Culling (conjunto congelado, 1 submissão, 6 indicadores)");
+            md.AppendLine();
+            md.AppendLine("| Cenário | `MissingVisiblePixels` | `ExtraVisiblePixels` | `ColorDifference` | `MissingVisibleChunks` | `InstanceCountMismatch` | `Active / Slots` GPU | DC CPU / GPU |");
             md.AppendLine("|---|---:|---:|---:|---:|---:|---:|---:|");
-            md.AppendLine($"| `ReferenceNoLod` (1 faixa) | `{odRef.VegetatedPixels:N0}` | `{odRef.MeanLayers.ToString("F2", pt)}×` | `{odRef.P50Layers.ToString("F0", pt)}×` | `{odRef.P95Layers.ToString("F0", pt)}×` | `{odRef.MaxLayers.ToString("F0", pt)}×` | `{odRef.PctOver4x.ToString("F1", pt)}%` | `{odRef.PctOver8x.ToString("F1", pt)}%` |");
-            md.AppendLine($"| **`Both9Bands` (Smooth ON)** | `{od9.VegetatedPixels:N0}` | **`{od9.MeanLayers.ToString("F2", pt)}×`** | **`{od9.P50Layers.ToString("F0", pt)}×`** | **`{od9.P95Layers.ToString("F0", pt)}×`** | **`{od9.MaxLayers.ToString("F0", pt)}×`** | **`{od9.PctOver4x.ToString("F1", pt)}%`** | **`{od9.PctOver8x.ToString("F1", pt)}%`** |");
-            float meanRed = odRef.MeanLayers > 0.001f ? (1f - od9.MeanLayers / odRef.MeanLayers) * 100f : 0f;
-            md.AppendLine();
-            md.AppendLine($"- **Redução real medida em hardware de overdraw médio:** **`-{meanRed.ToString("F1", pt)}%`** (`{odRef.MeanLayers.ToString("F2", pt)}× → {od9.MeanLayers.ToString("F2", pt)}×`).");
-            md.AppendLine();
-            md.AppendLine("## 2. Paridade visual CPU Culling vs. GPU Compute Culling e Oclusão por relevo");
-            md.AppendLine();
-            md.AppendLine("| Cenário | Draw Calls CPU | Draw Calls GPU | Pixels visíveis perdidos (GPU vs CPU) | Pixels perdidos c/ Oclusão por relevo |");
-            md.AppendLine("|---|---:|---:|---:|---:|");
 
             Texture2D texVisCpu = null;
             Texture2D texVisGpu = null;
@@ -137,39 +165,23 @@ public static class Sprint08ValidationExporter
                 cam.transform.position = poses[i].pos;
                 cam.transform.LookAt(poses[i].look);
 
+                // Estabiliza e congela o conjunto residente nesta pose antes de comparar CPU vs GPU
                 ctrl.UseGpuComputeCulling = false;
                 ctrl.UseGpuTerrainOcclusion = false;
-                SettleStreaming(ctrl, 120);
-                int dcCpu = ctrl.IndirectRenderer.LastDrawCallCount;
-                Texture2D capCpu = RenderColor(cam, W, H);
+                SettleAndFlushEditorQueue(ctrl, cam, flushRt, 200);
 
-                ctrl.UseGpuComputeCulling = true;
-                ctrl.UseGpuTerrainOcclusion = false;
-                SettleStreaming(ctrl, 5);
-                int dcGpu = ctrl.IndirectRenderer.LastDrawCallCount;
-                Texture2D capGpu = RenderColor(cam, W, H);
+                ParityMetrics pm = MeasureFrozenCpuVsGpuParity(ctrl, cam, t, debugField, W, H, useOcclusion: false, out Texture2D capCpu, out Texture2D capGpu);
+                md.AppendLine($"| {poses[i].label} | `{pm.MissingVisiblePixelsPct.ToString("F3", pt)}%` | `{pm.ExtraVisiblePixelsPct.ToString("F3", pt)}%` | `{pm.ColorDifferencePct.ToString("F3", pt)}%` | `{pm.MissingVisibleChunks}` | `{pm.InstanceCountDelta:+#;-#;0}` | `{pm.GpuActiveCommands} / {pm.GpuTotalCommandSlots}` | `{pm.CpuDrawCalls} / {pm.GpuDrawCalls}` |");
 
-                ctrl.UseGpuComputeCulling = true;
-                ctrl.UseGpuTerrainOcclusion = true;
-                SettleStreaming(ctrl, 5);
-                Texture2D capOcc = RenderColor(cam, W, H);
-
-                float lostGpuPct = ComputeLostVisiblePixelsPct(capCpu, capGpu);
-                float lostOccPct = ComputeLostVisiblePixelsPct(capCpu, capOcc);
-
-                md.AppendLine($"| {poses[i].label} | `{dcCpu}` | `{dcGpu}` | `{lostGpuPct.ToString("F3", pt)}%` | `{lostOccPct.ToString("F3", pt)}%` |");
-
-                if (i == 2) // Câmera elevada para captura visual comparativa CPU vs GPU
+                if (i == 2)
                 {
                     texVisCpu = capCpu;
                     texVisGpu = capGpu;
-                    UnityEngine.Object.DestroyImmediate(capOcc);
                 }
                 else
                 {
                     UnityEngine.Object.DestroyImmediate(capCpu);
                     UnityEngine.Object.DestroyImmediate(capGpu);
-                    UnityEngine.Object.DestroyImmediate(capOcc);
                 }
             }
 
@@ -180,10 +192,28 @@ public static class Sprint08ValidationExporter
                 UnityEngine.Object.DestroyImmediate(texVisGpu);
             }
 
+            // =========================================================================
+            // 3. Benchmark de escalabilidade: 256, 1.024 e 4.096 chunks residentes
+            // =========================================================================
+            md.AppendLine();
+            md.AppendLine("## 3. Benchmark de escalabilidade: CPU Culling vs. GPU Compute Culling (256 / 1.024 / 4.096 chunks)");
+            md.AppendLine();
+            md.AppendLine("| Chunks residentes | Tempo CPU Culling (ms/quadro) | Tempo GPU Compute Dispatch + Submit (ms/quadro) | Comandos ativos / Slots GPU | Vencedor CPU-side |");
+            md.AppendLine("|---:|---:|---:|---:|---|");
+
+            int[] chunkCounts = { 256, 1024, 4096 };
+            for (int cIdx = 0; cIdx < chunkCounts.Length; cIdx++)
+            {
+                RunChunkScaleBenchmark(chunkCounts[cIdx], out double cpuMs, out double gpuCpuSideMs, out int activeCmds, out int totalSlots);
+                string winner = gpuCpuSideMs < cpuMs ? "GPU Compute" : "CPU Culling";
+                md.AppendLine($"| `{chunkCounts[cIdx]:N0}` | `{cpuMs.ToString("F3", pt)} ms` | `{gpuCpuSideMs.ToString("F3", pt)} ms` | `{activeCmds:N0} / {totalSlots:N0}` | **{winner}** |");
+            }
+
             File.WriteAllText(Path.Combine(OutputDir, "gpu-culling-and-overdraw-metrics.md"), md.ToString(), Encoding.UTF8);
         }
         finally
         {
+            UnityEngine.Object.DestroyImmediate(flushRt);
             ctrl.UseGpuComputeCulling = origGpuCull;
             ctrl.UseGpuTerrainOcclusion = origGpuOcc;
             debugField.SetValue(ctrl, origDebug);
@@ -198,16 +228,57 @@ public static class Sprint08ValidationExporter
             ctrl.SyncShaderProperties();
         }
 
-        Debug.Log("[Sprint08ValidationExporter] Evidências da Sprint 08 exportadas com sucesso.");
+        Debug.Log("[Sprint08ValidationExporter] Evidências auditadas da Sprint 08.1 exportadas com sucesso.");
     }
 
-    private static Texture2D MeasureRealGpuOverdraw(
+    private static void SettleAndFlushEditorQueue(GrassGenerationController ctrl, Camera cam, RenderTexture flushRt, int maxSteps)
+    {
+        MethodInfo updateMethod = typeof(GrassGenerationController).GetMethod("Update", BindingFlags.NonPublic | BindingFlags.Instance);
+        for (int i = 0; i < maxSteps; i++)
+        {
+            updateMethod?.Invoke(ctrl, null);
+            if (ctrl.CullingStats.PendingLoadChunks == 0)
+                break;
+        }
+        // Drena TODAS as submissões RenderMeshIndirect acumuladas durante o settle antes de medir!
+        cam.targetTexture = flushRt;
+        cam.Render();
+        cam.targetTexture = null;
+    }
+
+    private static void SubmitSingleFrameOnly(GrassGenerationController ctrl, Camera cam, bool useGpuCompute, bool useGpuOcclusion)
+    {
+        GrassCullingStats stats = ctrl.CullingStats;
+        Terrain t = ctrl.TerrainInstance;
+        Bounds wb = t != null && t.terrainData != null
+            ? new Bounds(t.GetPosition() + t.terrainData.size * 0.5f, t.terrainData.size + Vector3.one * 20f)
+            : new Bounds(Vector3.zero, Vector3.one * 512f);
+
+        ctrl.IndirectRenderer.RenderVisibleChunks(
+            cam,
+            ctrl.ShouldUseDistanceCulling,
+            ctrl.MaxRenderDistance,
+            ctrl.ShouldUseFrustumCulling,
+            ctrl.FrustumPadding,
+            wb,
+            ref stats,
+            lodSettings: ctrl.LodSettings,
+            useDynamicDensityPrefixLod: !ctrl.EnableProximityStreaming,
+            distanceMetric: ctrl.DistanceMetric,
+            useGpuComputeCulling: useGpuCompute,
+            useGpuTerrainOcclusion: useGpuOcclusion,
+            occlusionTerrain: t
+        );
+    }
+
+    private static Texture2D MeasureSingleSubmissionOverdraw(
         GrassGenerationController ctrl,
         Camera cam,
         Terrain terrain,
         FieldInfo debugField,
         int width,
         int height,
+        bool includeTerrainDepth,
         out OverdrawStats stats)
     {
         RenderTexture rt = new RenderTexture(width, height, 24, RenderTextureFormat.ARGBFloat);
@@ -220,21 +291,42 @@ public static class Sprint08ValidationExporter
 
         try
         {
+            cam.targetTexture = rt;
+
+            if (includeTerrainDepth && terrain != null)
+            {
+                // Passo A: popula o depth buffer com o terreno real (sem grama ainda)
+                cam.clearFlags = CameraClearFlags.SolidColor;
+                cam.backgroundColor = Color.black;
+                terrain.drawHeightmap = true;
+                cam.Render(); // Drena qualquer resíduo e grava depth do terreno
+
+                // Limpa apenas a cor para preto mantendo o depth buffer do terreno intacto!
+                RenderTexture prevActive = RenderTexture.active;
+                RenderTexture.active = rt;
+                GL.Clear(clearDepth: false, clearColor: true, backgroundColor: Color.black);
+                RenderTexture.active = prevActive;
+
+                cam.clearFlags = CameraClearFlags.Nothing;
+                terrain.drawHeightmap = false;
+            }
+            else
+            {
+                cam.clearFlags = CameraClearFlags.SolidColor;
+                cam.backgroundColor = Color.black;
+                if (terrain != null) terrain.drawHeightmap = false;
+            }
+
+            // Passo B: configura modo aditivo e submete EXATAMENTE 1 chamada de RenderVisibleChunks!
             indMat.SetFloat("_SrcBlend", (float)BlendMode.One);
             indMat.SetFloat("_DstBlend", (float)BlendMode.One);
             indMat.SetFloat("_ZWrite", 0f);
             debugField.SetValue(ctrl, (GrassDebugVisualizationMode)10);
             ctrl.SyncShaderProperties();
 
-            cam.clearFlags = CameraClearFlags.SolidColor;
-            cam.backgroundColor = Color.black;
-            if (terrain != null) terrain.drawHeightmap = false;
-
-            MethodInfo updateMethod = typeof(GrassGenerationController).GetMethod("Update", BindingFlags.NonPublic | BindingFlags.Instance);
-            updateMethod?.Invoke(ctrl, null);
-
-            cam.targetTexture = rt;
+            SubmitSingleFrameOnly(ctrl, cam, useGpuCompute: false, useGpuOcclusion: false);
             cam.Render();
+
             RenderTexture.active = rt;
             readback.ReadPixels(new Rect(0, 0, width, height), 0, 0);
             readback.Apply();
@@ -260,15 +352,15 @@ public static class Sprint08ValidationExporter
                     if (c > 8.01f) over8++;
                     if (c > maxL) maxL = c;
 
-                    // Mapa de calor logarítmico: 1x azul escuro -> 8x ciano -> 32x verde -> 128x amarelo -> 512x+ vermelho/magenta
-                    float norm = Mathf.Clamp01(Mathf.Log(Mathf.Max(1f, c), 2f) / 9.5f);
+                    // Escala logarítmica limpa: 1x azul -> 4x ciano -> 16x verde -> 32x amarelo -> 64x+ vermelho
+                    float norm = Mathf.Clamp01(Mathf.Log(Mathf.Max(1f, c), 2f) / 6.0f);
                     Color col;
                     if (norm < 0.33f)
-                        col = Color.Lerp(new Color(0.05f, 0.22f, 0.65f), new Color(0.08f, 0.78f, 0.65f), norm / 0.33f);
+                        col = Color.Lerp(new Color(0.05f, 0.25f, 0.70f), new Color(0.08f, 0.80f, 0.65f), norm / 0.33f);
                     else if (norm < 0.66f)
-                        col = Color.Lerp(new Color(0.08f, 0.78f, 0.65f), new Color(0.98f, 0.88f, 0.12f), (norm - 0.33f) / 0.33f);
+                        col = Color.Lerp(new Color(0.08f, 0.80f, 0.65f), new Color(0.98f, 0.88f, 0.12f), (norm - 0.33f) / 0.33f);
                     else
-                        col = Color.Lerp(new Color(0.98f, 0.88f, 0.12f), new Color(0.98f, 0.12f, 0.30f), (norm - 0.66f) / 0.34f);
+                        col = Color.Lerp(new Color(0.98f, 0.88f, 0.12f), new Color(0.98f, 0.14f, 0.25f), (norm - 0.66f) / 0.34f);
                     heatPx[i] = col;
                 }
                 else
@@ -297,6 +389,7 @@ public static class Sprint08ValidationExporter
         {
             cam.clearFlags = origClear;
             cam.backgroundColor = origBg;
+            cam.targetTexture = null;
             if (terrain != null) terrain.drawHeightmap = true;
             indMat.SetFloat("_SrcBlend", (float)BlendMode.One);
             indMat.SetFloat("_DstBlend", (float)BlendMode.Zero);
@@ -310,44 +403,198 @@ public static class Sprint08ValidationExporter
         return heatmap;
     }
 
-    private static void SettleStreaming(GrassGenerationController ctrl, int maxSteps)
+    private static ParityMetrics MeasureFrozenCpuVsGpuParity(
+        GrassGenerationController ctrl,
+        Camera cam,
+        Terrain terrain,
+        FieldInfo debugField,
+        int width,
+        int height,
+        bool useOcclusion,
+        out Texture2D texCpu,
+        out Texture2D texGpu)
     {
-        MethodInfo updateMethod = typeof(GrassGenerationController).GetMethod("Update", BindingFlags.NonPublic | BindingFlags.Instance);
-        for (int i = 0; i < maxSteps; i++)
-        {
-            updateMethod?.Invoke(ctrl, null);
-            if (ctrl.CullingStats.PendingLoadChunks == 0)
-                break;
-        }
-        updateMethod?.Invoke(ctrl, null);
-    }
-
-    private static Texture2D RenderColor(Camera cam, int width, int height)
-    {
+        CameraClearFlags origClear = cam.clearFlags;
+        Color origBg = cam.backgroundColor;
         RenderTexture rt = new RenderTexture(width, height, 24, RenderTextureFormat.ARGB32);
-        Texture2D tex = new Texture2D(width, height, TextureFormat.RGBA32, false);
-        cam.targetTexture = rt;
-        cam.Render();
-        RenderTexture.active = rt;
-        tex.ReadPixels(new Rect(0, 0, width, height), 0, 0);
-        tex.Apply();
-        RenderTexture.active = null;
-        cam.targetTexture = null;
-        UnityEngine.Object.DestroyImmediate(rt);
-        return tex;
+        texCpu = new Texture2D(width, height, TextureFormat.RGBA32, false);
+        texGpu = new Texture2D(width, height, TextureFormat.RGBA32, false);
+
+        try
+        {
+            // Renderiza apenas a vegetação (UnlitFinalColor) sobre fundo preto para máscara binária exata
+            debugField.SetValue(ctrl, GrassDebugVisualizationMode.UnlitFinalColor);
+            ctrl.SyncShaderProperties();
+            cam.clearFlags = CameraClearFlags.SolidColor;
+            cam.backgroundColor = Color.black;
+            if (terrain != null) terrain.drawHeightmap = false;
+
+            // 1. CPU Culling (exatamente 1 submissão sobre o conjunto congelado)
+            SubmitSingleFrameOnly(ctrl, cam, useGpuCompute: false, useGpuOcclusion: false);
+            int cpuDc = ctrl.IndirectRenderer.LastDrawCallCount;
+            int cpuDrawnInst = ctrl.IndirectRenderer.LastDrawnInstanceCount;
+            int cpuVisibleSlices = ctrl.IndirectRenderer.LastSubmittedCommandCount;
+
+            cam.targetTexture = rt;
+            cam.Render();
+            RenderTexture.active = rt;
+            texCpu.ReadPixels(new Rect(0, 0, width, height), 0, 0);
+            texCpu.Apply();
+
+            // 2. GPU Compute Culling (exatamente 1 submissão sobre o MESMO conjunto congelado)
+            SubmitSingleFrameOnly(ctrl, cam, useGpuCompute: true, useGpuOcclusion: useOcclusion);
+            int gpuDc = ctrl.IndirectRenderer.LastDrawCallCount;
+            GrassGpuCullingTelemetry tel = ctrl.IndirectRenderer.GpuCullingSystem.ReadTelemetryForValidationSync();
+
+            cam.Render();
+            RenderTexture.active = rt;
+            texGpu.ReadPixels(new Rect(0, 0, width, height), 0, 0);
+            texGpu.Apply();
+            RenderTexture.active = null;
+            cam.targetTexture = null;
+
+            Color32[] a = texCpu.GetPixels32();
+            Color32[] b = texGpu.GetPixels32();
+            int cpuVegPx = 0;
+            int missingPx = 0;
+            int extraPx = 0;
+            double colorDiffSum = 0d;
+
+            for (int i = 0; i < a.Length; i++)
+            {
+                bool hasCpu = a[i].r + a[i].g + a[i].b > 8;
+                bool hasGpu = b[i].r + b[i].g + b[i].b > 8;
+                if (hasCpu)
+                {
+                    cpuVegPx++;
+                    if (!hasGpu) missingPx++;
+                }
+                else if (hasGpu)
+                {
+                    extraPx++;
+                }
+                colorDiffSum += (Mathf.Abs(a[i].r - b[i].r) + Mathf.Abs(a[i].g - b[i].g) + Mathf.Abs(a[i].b - b[i].b)) / (3.0 * 255.0);
+            }
+
+            float denom = Mathf.Max(1, cpuVegPx);
+            return new ParityMetrics
+            {
+                MissingVisiblePixelsPct = missingPx / denom * 100f,
+                ExtraVisiblePixelsPct = extraPx / denom * 100f,
+                ColorDifferencePct = (float)(colorDiffSum / a.Length * 100.0),
+                CpuVisibleSlices = cpuVisibleSlices,
+                GpuVisibleSlices = tel.VisibleSlices,
+                MissingVisibleChunks = Mathf.Max(0, cpuVisibleSlices - tel.VisibleSlices),
+                CpuDrawnInstances = cpuDrawnInst,
+                GpuDrawnInstances = tel.DrawnInstances,
+                InstanceCountDelta = tel.DrawnInstances - cpuDrawnInst,
+                CpuDrawCalls = cpuDc,
+                GpuDrawCalls = gpuDc,
+                GpuActiveCommands = tel.ActiveCommands,
+                GpuTotalCommandSlots = tel.TotalCommandSlots
+            };
+        }
+        finally
+        {
+            if (terrain != null) terrain.drawHeightmap = true;
+            cam.clearFlags = origClear;
+            cam.backgroundColor = origBg;
+            cam.targetTexture = null;
+            debugField.SetValue(ctrl, GrassDebugVisualizationMode.None);
+            ctrl.SyncShaderProperties();
+            UnityEngine.Object.DestroyImmediate(rt);
+        }
     }
 
-    private static float ComputeLostVisiblePixelsPct(Texture2D refCpu, Texture2D testGpu)
+    private static void RunChunkScaleBenchmark(
+        int chunkCount,
+        out double cpuMsPerFrame,
+        out double gpuCpuSideMsPerFrame,
+        out int gpuActiveCmds,
+        out int gpuTotalSlots)
     {
-        Color32[] a = refCpu.GetPixels32();
-        Color32[] b = testGpu.GetPixels32();
-        int totalDiff = 0;
-        for (int i = 0; i < a.Length; i++)
+        GameObject camGo = new GameObject("ScaleBenchCam");
+        Camera cam = camGo.AddComponent<Camera>();
+        cam.farClipPlane = 800f;
+        int gridSide = Mathf.CeilToInt(Mathf.Sqrt(chunkCount));
+        float worldExtent = gridSide * 32f;
+        camGo.transform.position = new Vector3(worldExtent * 0.5f, 18f, worldExtent * 0.25f);
+        camGo.transform.LookAt(new Vector3(worldExtent * 0.5f, 0f, worldExtent * 0.75f));
+
+        GrassIndirectRenderer renderer = new GrassIndirectRenderer();
+        try
         {
-            int d = Mathf.Abs(a[i].r - b[i].r) + Mathf.Abs(a[i].g - b[i].g) + Mathf.Abs(a[i].b - b[i].b);
-            if (d > 24) totalDiff++;
+            BladeType sp = new BladeType("ScaleSp", new Vector2(0.06f, 0.8f), 1f,
+                new List<BladeSegment> { new BladeSegment(0.03f, 0.5f) });
+            sp.ClumpSettings.BladesPerClump = 3;
+
+            GrassLodSettings lod = new GrassLodSettings();
+            lod.ApplyPreset(GrassLodPreset.LushField9Bands, targetFadeEnd: 250f, nearMultiplier: 1f);
+            lod.SmoothLod.Enabled = true;
+
+            renderer.Initialize(
+                new[] { sp }, null, 128L * 1024L * 1024L, 65536,
+                GrassInstanceFormat.Compact16Bytes, distributionMode: GrassDistributionMode.Clumps, lodSettings: lod);
+
+            List<GrassBladeSample> tinyChunk = new List<GrassBladeSample>(4);
+            for (int k = 0; k < 4; k++)
+            {
+                tinyChunk.Add(new GrassBladeSample
+                {
+                    RootWorldPosition = new Vector3(k * 2f, 0f, k * 2f),
+                    TerrainNormal = Vector3.up,
+                    YawRadians = k * 0.5f,
+                    Scale = 1f,
+                    BladeRandom01 = (k + 0.5f) / 4f,
+                    BladeTypeIndex = 0,
+                    BaseColor = Color.white
+                });
+            }
+
+            for (int i = 0; i < chunkCount; i++)
+            {
+                int gx = i % gridSide;
+                int gz = i / gridSide;
+                Bounds b = new Bounds(new Vector3(gx * 32f + 16f, 0.5f, gz * 32f + 16f), new Vector3(32f, 2f, 32f));
+                renderer.TryAllocateAndUploadChunk(tinyChunk, b, Vector3.zero, 0.7f, false, out _, residentLodBand: 0);
+            }
+
+            Bounds worldBounds = new Bounds(new Vector3(worldExtent * 0.5f, 5f, worldExtent * 0.5f), new Vector3(worldExtent, 30f, worldExtent));
+            GrassCullingStats stats = default;
+
+            // Aquecimento
+            for (int w = 0; w < 5; w++)
+            {
+                renderer.RenderVisibleChunks(cam, true, 250f, true, 2f, worldBounds, ref stats, lod, false, GrassDistanceMetric.Distance3D, useGpuComputeCulling: false);
+                renderer.RenderVisibleChunks(cam, true, 250f, true, 2f, worldBounds, ref stats, lod, false, GrassDistanceMetric.Distance3D, useGpuComputeCulling: true);
+            }
+
+            const int iters = 30;
+            Stopwatch sw = Stopwatch.StartNew();
+            for (int it = 0; it < iters; it++)
+            {
+                renderer.RenderVisibleChunks(cam, true, 250f, true, 2f, worldBounds, ref stats, lod, false, GrassDistanceMetric.Distance3D, useGpuComputeCulling: false);
+            }
+            sw.Stop();
+            cpuMsPerFrame = sw.Elapsed.TotalMilliseconds / iters;
+
+            sw.Restart();
+            for (int it = 0; it < iters; it++)
+            {
+                renderer.RenderVisibleChunks(cam, true, 250f, true, 2f, worldBounds, ref stats, lod, false, GrassDistanceMetric.Distance3D, useGpuComputeCulling: true);
+            }
+            sw.Stop();
+            gpuCpuSideMsPerFrame = sw.Elapsed.TotalMilliseconds / iters;
+
+            GrassGpuCullingTelemetry tel = renderer.GpuCullingSystem.ReadTelemetryForValidationSync();
+            gpuActiveCmds = tel.ActiveCommands;
+            gpuTotalSlots = tel.TotalCommandSlots;
         }
-        return totalDiff / (float)a.Length * 100f;
+        finally
+        {
+            renderer.Dispose();
+            UnityEngine.Object.DestroyImmediate(camGo);
+        }
     }
 
     private static void SaveSideBySide(Texture2D left, Texture2D right, string path)
