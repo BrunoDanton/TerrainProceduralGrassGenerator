@@ -143,6 +143,7 @@ Shader "Grass/IndirectURP"
             float4 _InteractionPos;
             float _InteractionRadius;
             float _GrassInteractorCount;
+            float _ChunkInteractorMask;
             float4 _InteractionBendParams;
 
             float _HasTerrainColorMap;
@@ -545,18 +546,6 @@ Shader "Grass/IndirectURP"
                 -shapedLocalPos.x * sinY + shapedLocalPos.z * cosY
             ) * inst.scale;
 
-            float3 yawCenter = float3(
-                bentCenter.x * cosY + bentCenter.z * sinY,
-                bentCenter.y,
-                -bentCenter.x * sinY + bentCenter.z * cosY
-            ) * inst.scale;
-
-            float3 yawLat = float3(
-                rotatedLateral.x * cosY + rotatedLateral.z * sinY,
-                rotatedLateral.y,
-                -rotatedLateral.x * sinY + rotatedLateral.z * cosY
-            ) * inst.scale;
-
             float3 yawNorm = float3(
                 shapedLocalNormal.x * cosY + shapedLocalNormal.z * sinY,
                 shapedLocalNormal.y,
@@ -564,8 +553,6 @@ Shader "Grass/IndirectURP"
             );
 
             float3 worldOffset = basisR * yawPos.x + basisU * yawPos.y + basisF * yawPos.z;
-            float3 sectionCenterWS = inst.pivotWS + (basisR * yawCenter.x + basisU * yawCenter.y + basisF * yawCenter.z);
-            float3 lateralWS = basisR * yawLat.x + basisU * yawLat.y + basisF * yawLat.z;
             float3 baseWorldPos = inst.pivotWS + worldOffset;
             float3 bladeNormalWS = normalize(basisR * yawNorm.x + basisU * yawNorm.y + basisF * yawNorm.z);
 
@@ -582,26 +569,30 @@ Shader "Grass/IndirectURP"
                 windWave * _WindParams.z * _WindStrength * bendMask
             );
 
-            // 4. Interação física por folha com conservação de comprimento e largura (Sprint 11.1):
-            //    - Referência comum em bladeRootWS (todos os vértices da folha compartilham direção e ângulo)
-            //    - Flexão por arco circular x(t) = (L/θ)(1 - cos(θt)), y(t) = (L/θ)sin(θt)
-            //    - Rotação de Rodrigues da seção transversal e da normal (largura e |N| preservados!)
-            //    - LOD adaptativo: desativa loop de interação além de 110 m
+            // 4. Interação física por folha com conservação de comprimento e largura (Sprints 11.1 + 11.2):
+            //    - Variante _GRASS_INTERACTION_ON: custo ZERO de VGPRs/ALU quando o chunk não tem interatores
+            //    - Máscara espacial de 16 bits por bucket/chunk (_ChunkInteractorMask)
+            //    - Referência comum em bladeRootWS + base local da encosta (basisU)
+            //    - Arco circular de comprimento constante + 1 único sincos coerente com tangente e normal
             float3 deformedWS = baseWorldPos + windDisp;
             float interactionMask = 0.0;
-            float bladeLenWS = max(0.05, bladeHeight * inst.scale);
 
+            #ifdef _GRASS_INTERACTION_ON
             if (metricDist < 110.0)
             {
                 float2 sumBendXZ = float2(0.0, 0.0);
                 float safeFalloff = clamp(_InteractionBendParams.y, 0.5, 5.0);
                 int interCount = min(16, (int)round(_GrassInteractorCount));
+                uint chunkMask = (uint)round(max(0.0, _ChunkInteractorMask));
 
                 if (interCount > 0)
                 {
                     [loop]
                     for (int k = 0; k < interCount; k++)
                     {
+                        if (chunkMask != 0u && ((chunkMask & (1u << k)) == 0u))
+                            continue;
+
                         float4 pr = _GrassInteractorPosRadius[k];
                         float radius = pr.w;
                         float4 vs = _GrassInteractorVelStrength[k];
@@ -647,7 +638,6 @@ Shader "Grass/IndirectURP"
                         float lenXZ = length(awayXZ);
                         float2 radialDir = lenXZ > 0.0001 ? (awayXZ / lenXZ) : float2(cosY, -sinY);
                         float2 velDirXZ = vs.xz;
-                        // Quebra sutil de simetria radial usando orientação natural da folha
                         float2 organicBias = float2(cosY, -sinY) * 0.12;
                         float2 combDir = radialDir + velDirXZ + organicBias;
                         float combLen = length(combDir);
@@ -673,21 +663,46 @@ Shader "Grass/IndirectURP"
                 float rawMag = length(sumBendXZ);
                 if (rawMag > 1e-5)
                 {
-                    // Saturação suave assintótica C∞ (evita corte brusco em múltiplos interatores)
                     float softInf = 1.0 - exp(-rawMag);
                     interactionMask = softInf;
-                    float maxBendRad = clamp(_InteractionBendParams.x, 0.08, 1.535); // até ~88°
-                    float theta = maxBendRad * softInf * stiffnessFactor * windResponse;
+                    float maxBendRad = clamp(_InteractionBendParams.x, 0.08, 1.535);
+                    float rootStiffScale = 1.0 - saturate(_InteractionBendParams.z) * 0.35;
+                    float theta = maxBendRad * softInf * stiffnessFactor * windResponse * rootStiffScale;
 
                     if (theta > 1e-4 && height01 > 1e-5)
                     {
+                        float bladeLenWS = max(0.05, bladeHeight * inst.scale);
+
+                        // Base local orientada pela normal do terreno (basisU) — sem salto em encostas
+                        float3 upWS = normalize(basisU);
                         float2 dir2 = sumBendXZ / rawMag;
-                        float3 bendDirWS = float3(dir2.x, 0.0, dir2.y);
-                        float3 upWS = float3(0.0, 1.0, 0.0);
+                        float3 rawBendDir = float3(dir2.x, 0.0, dir2.y);
+                        float3 projBend = rawBendDir - upWS * dot(rawBendDir, upWS);
+                        float projLenSq = dot(projBend, projBend);
+                        float3 bendDirWS = projLenSq > 1e-6 ? (projBend * rsqrt(projLenSq)) : normalize(basisR);
                         float3 rotAxis = normalize(cross(upWS, bendDirWS));
 
-                        // Arco circular de comprimento constante L
-                        float arcAngle = theta * height01;
+                        // Reconstrói centro e vetor lateral apenas dentro do ramo ativo
+                        float3 yawCenter = float3(
+                            bentCenter.x * cosY + bentCenter.z * sinY,
+                            bentCenter.y,
+                            -bentCenter.x * sinY + bentCenter.z * cosY
+                        ) * inst.scale;
+                        float3 yawLat = float3(
+                            rotatedLateral.x * cosY + rotatedLateral.z * sinY,
+                            rotatedLateral.y,
+                            -rotatedLateral.x * sinY + rotatedLateral.z * cosY
+                        ) * inst.scale;
+
+                        float3 sectionCenterWS = inst.pivotWS + (basisR * yawCenter.x + basisU * yawCenter.y + basisF * yawCenter.z);
+                        float3 lateralWS = basisR * yawLat.x + basisU * yawLat.y + basisF * yawLat.z;
+
+                        float3 relCenter = sectionCenterWS - bladeRootWS;
+                        float axialProj = max(0.0, dot(relCenter, upWS));
+                        float3 naturalDev = relCenter - upWS * axialProj;
+
+                        // Arco circular usando a projeção axial real (conserva comprimento inclusive em folhas curvadas)
+                        float arcAngle = theta * clamp(axialProj / bladeLenWS, 0.0, 1.0);
                         float sArc, cArc;
                         sincos(arcAngle, sArc, cArc);
                         float arcX = (bladeLenWS / theta) * (1.0 - cArc);
@@ -696,29 +711,20 @@ Shader "Grass/IndirectURP"
                         float effComp = clamp(_InteractionBendParams.w, 0.0, 0.5) * softInf * height01;
                         arcY *= (1.0 - effComp * 0.15);
 
-                        // Preserva curvatura/torção natural + largura exata via rotação de Rodrigues
-                        float3 relCenter = sectionCenterWS - bladeRootWS;
-                        float axialProj = dot(relCenter, upWS);
-                        float3 naturalDev = relCenter - upWS * axialProj;
-
-                        float stiffPow = lerp(1.0, 1.8, saturate(_InteractionBendParams.z));
-                        float localPhi = theta * pow(height01, stiffPow);
-                        float sPhi, cPhi;
-                        sincos(localPhi, sPhi, cPhi);
-
-                        float3 rotNatural = naturalDev * cPhi + cross(rotAxis, naturalDev) * sPhi + rotAxis * (dot(rotAxis, naturalDev) * (1.0 - cPhi));
-                        float3 rotLat = lateralWS * cPhi + cross(rotAxis, lateralWS) * sPhi + rotAxis * (dot(rotAxis, lateralWS) * (1.0 - cPhi));
-                        float3 rotNorm = normalize(bladeNormalWS * cPhi + cross(rotAxis, bladeNormalWS) * sPhi + rotAxis * (dot(rotAxis, bladeNormalWS) * (1.0 - cPhi)));
+                        float oneMinusC = 1.0 - cArc;
+                        float3 rotNatural = naturalDev * cArc + cross(rotAxis, naturalDev) * sArc + rotAxis * (dot(rotAxis, naturalDev) * oneMinusC);
+                        float3 rotLat = lateralWS * cArc + cross(rotAxis, lateralWS) * sArc + rotAxis * (dot(rotAxis, lateralWS) * oneMinusC);
+                        float3 rotNorm = normalize(bladeNormalWS * cArc + cross(rotAxis, bladeNormalWS) * sArc + rotAxis * (dot(rotAxis, bladeNormalWS) * oneMinusC));
 
                         float3 bentCenterWS = bladeRootWS + upWS * arcY + bendDirWS * arcX + rotNatural;
                         float3 bentPosWS = bentCenterWS + rotLat;
 
-                        // Mescla vento remanescente atenuado pela pressão do contato
                         deformedWS = bentPosWS + windDisp * (1.0 - interactionMask * 0.85);
                         bladeNormalWS = rotNorm;
                     }
                 }
             }
+            #endif
 
             // Redução suave das folhas que saem antes da troca de mesh de LOD
             float outgoingScale = 1.0;
@@ -779,6 +785,7 @@ Shader "Grass/IndirectURP"
             HLSLPROGRAM
             #pragma target 4.5
             #pragma multi_compile_local _ _GRASS_COMPACT_INSTANCES
+            #pragma multi_compile_local _ _GRASS_INTERACTION_ON
             #pragma vertex VertForward
             #pragma fragment FragForward
 
@@ -992,6 +999,7 @@ Shader "Grass/IndirectURP"
             HLSLPROGRAM
             #pragma target 4.5
             #pragma multi_compile_local _ _GRASS_COMPACT_INSTANCES
+            #pragma multi_compile_local _ _GRASS_INTERACTION_ON
             #pragma vertex VertDepth
             #pragma fragment FragDepth
 
@@ -1041,6 +1049,7 @@ Shader "Grass/IndirectURP"
             HLSLPROGRAM
             #pragma target 4.5
             #pragma multi_compile_local _ _GRASS_COMPACT_INSTANCES
+            #pragma multi_compile_local _ _GRASS_INTERACTION_ON
             #pragma vertex VertDepthNormals
             #pragma fragment FragDepthNormals
 

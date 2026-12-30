@@ -118,6 +118,8 @@ public class GrassValidationCourse : MonoBehaviour
     private int _smoothLodOverride = -1; // -1 = default da cena, 0 = desligado, 1 = ligado
     private int _gpuCullingOverride = -1; // -1 = default da cena, 0 = CPU, 1 = GPU Compute
     private int _gpuOcclusionOverride = -1; // -1 = default da cena, 0 = OFF, 1 = ON
+    private int _benchmarkInteractorCount = 0;
+    private readonly List<GameObject> _benchmarkInteractors = new List<GameObject>(16);
 
     public bool IsRunning => _isRunning;
     public bool IsCompleted => !_isRunning && _samples.Count > 0;
@@ -207,6 +209,7 @@ public class GrassValidationCourse : MonoBehaviour
         int smoothOverride = -1;
         int gpuCullingOverride = -1;
         int gpuOcclusionOverride = -1;
+        int benchmarkInteractors = 0;
 
         for (int i = 0; i < args.Length; i++)
         {
@@ -232,6 +235,8 @@ public class GrassValidationCourse : MonoBehaviour
                 int.TryParse(args[++i], out gpuCullingOverride);
             else if (string.Equals(args[i], "-gpuOcclusion", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
                 int.TryParse(args[++i], out gpuOcclusionOverride);
+            else if (string.Equals(args[i], "-benchmarkInteractors", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+                int.TryParse(args[++i], out benchmarkInteractors);
         }
 
         if (!runCourse)
@@ -246,6 +251,7 @@ public class GrassValidationCourse : MonoBehaviour
         course._smoothLodOverride = smoothOverride;
         course._gpuCullingOverride = gpuCullingOverride;
         course._gpuOcclusionOverride = gpuOcclusionOverride;
+        course._benchmarkInteractorCount = Mathf.Clamp(benchmarkInteractors, 0, GrassInteractionManager.MaxGpuInteractors);
         course.Configure(null, null, warmupFrames: warmup, framesPerSegment: framesPerSeg, outputSubfolder: "devbuild-course", maxInitialSettleFrames: settleCap);
         // A demonstração troca de cena após o bootstrap. Vincule a câmera só na cena solicitada.
         if (!string.IsNullOrEmpty(requestedScene) && Application.CanStreamedLevelBeLoaded(requestedScene) &&
@@ -361,6 +367,66 @@ public class GrassValidationCourse : MonoBehaviour
             _settleTimer.Reset();
 
         ApplyPoseForStep(0);
+        SetupBenchmarkInteractors();
+    }
+
+    private void SetupBenchmarkInteractors()
+    {
+        CleanupBenchmarkInteractors();
+        if (_benchmarkInteractorCount <= 0 || _controller == null || _targetCamera == null)
+            return;
+
+        GrassInteractionManager.GlobalInteractionEnabled = true;
+        for (int i = 0; i < _benchmarkInteractorCount; i++)
+        {
+            GameObject go = new GameObject($"__BenchInteractor_{i}");
+            var inter = go.AddComponent<GrassInteractor>();
+            inter.Shape = (GrassInteractorShape)(i % 3);
+            inter.Radius = 2.0f;
+            inter.Strength = 1.5f;
+            inter.SetExternalVelocity(new Vector3(4f, 0f, 2f));
+            _benchmarkInteractors.Add(go);
+        }
+        UpdateBenchmarkInteractorPositions();
+        _controller.SetPlayerInteraction(null, true);
+    }
+
+    private void UpdateBenchmarkInteractorPositions()
+    {
+        if (_benchmarkInteractors.Count == 0 || _targetCamera == null)
+            return;
+
+        Vector3 camPos = _targetCamera.transform.position;
+        Vector3 fwd = _targetCamera.transform.forward;
+        fwd.y = 0f;
+        if (fwd.sqrMagnitude < 1e-4f) fwd = Vector3.forward;
+        fwd.Normalize();
+        Vector3 right = Vector3.Cross(Vector3.up, fwd);
+
+        for (int i = 0; i < _benchmarkInteractors.Count; i++)
+        {
+            if (_benchmarkInteractors[i] == null) continue;
+            float ringDist = 6f + (i / 4) * 5f;
+            float lateral = ((i % 4) - 1.5f) * 3.5f;
+            Vector3 p = camPos + fwd * ringDist + right * lateral;
+            float y = _terrain != null ? _terrain.GetPosition().y + _terrain.SampleHeight(p) : 0f;
+            _benchmarkInteractors[i].transform.position = new Vector3(p.x, y + 0.5f, p.z);
+        }
+    }
+
+    private void CleanupBenchmarkInteractors()
+    {
+        for (int i = 0; i < _benchmarkInteractors.Count; i++)
+        {
+            if (_benchmarkInteractors[i] != null)
+                Destroy(_benchmarkInteractors[i]);
+        }
+        _benchmarkInteractors.Clear();
+    }
+
+    private void OnDestroy()
+    {
+        CleanupBenchmarkInteractors();
     }
 
     private void LateUpdate()
@@ -396,6 +462,7 @@ public class GrassValidationCourse : MonoBehaviour
 
         if (_stepIndex >= 0)
         {
+            UpdateBenchmarkInteractorPositions();
             uint count = FrameTimingManager.GetLatestTimings(1, _frameTimings);
             bool validCpu = count > 0 && _frameTimings[0].cpuFrameTime > 0.0001d;
             bool validGpu = count > 0 && _frameTimings[0].gpuFrameTime > 0.0001d;

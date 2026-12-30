@@ -247,6 +247,83 @@ public static class Sprint11ValidationExporter
         Debug.Log("[Sprint11ValidationExporter] Evidências da Sprint 11.1 exportadas com sucesso.");
     }
 
+    [MenuItem("Tools/Grass Validation/Export Sprint 11.2 Close-up Sphere Evidence")]
+    public static void ExportSprint11_2CloseUpSphereEvidence()
+    {
+        const string outDir = "docs/validacao/sprint-11-2";
+        Directory.CreateDirectory(outDir);
+        GrassInteractionManager.ClearAllForTesting();
+        GrassInteractionManager.GlobalInteractionEnabled = true;
+
+        EditorSceneManager.OpenScene("Assets/Scenes/CampoMultibioma.unity", OpenSceneMode.Single);
+        GrassGenerationController ctrl = Object.FindFirstObjectByType<GrassGenerationController>();
+        if (ctrl == null) return;
+
+        Camera cam = Camera.main ?? Object.FindFirstObjectByType<Camera>();
+        if (cam == null)
+        {
+            GameObject camGo = new GameObject("Sprint11_2_TempCam");
+            cam = camGo.AddComponent<Camera>();
+        }
+        cam.farClipPlane = 400f;
+        ctrl.SetReferenceCamera(cam);
+
+        Terrain t = ctrl.TerrainInstance ?? Object.FindFirstObjectByType<Terrain>();
+        float GroundY(float x, float z) => t != null ? t.GetPosition().y + t.SampleHeight(new Vector3(x, 0f, z)) : 0f;
+
+        Vector3 ballPos = new Vector3(96f, GroundY(96f, 96f) + 0.55f, 96f);
+        cam.transform.position = new Vector3(96f, ballPos.y + 1.8f, 91.5f);
+        cam.transform.LookAt(ballPos);
+
+        GameObject sphereGo = GameObject.CreatePrimitive(PrimitiveType.Sphere);
+        sphereGo.name = "Sprint11_2_VisibleBall";
+        sphereGo.transform.position = ballPos;
+        sphereGo.transform.localScale = Vector3.one * 1.1f;
+        var inter = sphereGo.AddComponent<GrassInteractor>();
+        inter.Shape = GrassInteractorShape.Sphere;
+        inter.SetExternalVelocity(new Vector3(4f, 0f, 0f));
+
+        const int W = 640;
+        const int H = 360;
+        var debugField = typeof(GrassGenerationController).GetField("_debugVisualizationMode", BindingFlags.NonPublic | BindingFlags.Instance);
+        GrassDebugVisualizationMode origDebug = (GrassDebugVisualizationMode)debugField.GetValue(ctrl);
+
+        try
+        {
+            debugField.SetValue(ctrl, GrassDebugVisualizationMode.UnlitFinalColor);
+            ctrl.SetWindRuntime(false, 0f);
+            ctrl.LodSettings.SmoothLod.Enabled = true;
+            GrassValidationCourse.ApplyLodBenchmarkRegime(ctrl, GrassLodBenchmarkRegime.Both9Bands);
+            SettleStreamingOnly(ctrl, cam, 300);
+
+            // Raio 2.0 m (próximo à esfera jogável)
+            inter.Radius = 2.0f;
+            inter.Strength = 2.0f;
+            ctrl.SetPlayerInteraction(sphereGo.transform, true, 2.0f, 2.0f);
+            Texture2D texR2 = RenderIsolatedGrassAndTerrain(ctrl, cam, t, W, H);
+
+            // Raio 12.0 m (stress máximo)
+            inter.Radius = 12.0f;
+            inter.Strength = 3.0f;
+            ctrl.SetPlayerInteraction(sphereGo.transform, true, 12.0f, 3.0f);
+            Texture2D texR12 = RenderIsolatedGrassAndTerrain(ctrl, cam, t, W, H);
+
+            SaveSideBySide(texR2, texR12, Path.Combine(outDir, "closeup-playable-sphere-2m-vs-12m.png"));
+            Object.DestroyImmediate(texR2);
+            Object.DestroyImmediate(texR12);
+        }
+        finally
+        {
+            if (sphereGo != null) Object.DestroyImmediate(sphereGo);
+            debugField.SetValue(ctrl, origDebug);
+            ctrl.SetPlayerInteraction(null, false);
+            ctrl.SyncShaderProperties();
+            GrassInteractionManager.ClearAllForTesting();
+        }
+
+        Debug.Log("[Sprint11ValidationExporter] Captura próxima da esfera (2m vs 12m) exportada com sucesso.");
+    }
+
     private static void SettleStreamingOnly(GrassGenerationController ctrl, Camera cam, int maxSteps)
     {
         if (!ctrl.EnableProximityStreaming || !ctrl.StreamingManager.IsInitialized) return;

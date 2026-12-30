@@ -262,46 +262,229 @@ public static class GrassInteractionManager
         outInfluence = softInfluence;
 
         float maxBendRad = Mathf.Deg2Rad * Mathf.Clamp(maxBendDegrees, 5f, 88f);
-        float theta = maxBendRad * softInfluence * Mathf.Clamp01(stiffnessFactor);
+        float rootStiffScale = 1f - Mathf.Clamp01(rootStiffness) * 0.35f;
+        float theta = maxBendRad * softInfluence * Mathf.Clamp01(stiffnessFactor) * rootStiffScale;
         outBendAngleRad = theta;
 
         if (theta <= 1e-4f || height01 <= 1e-5f)
             return;
 
         Vector2 dir2 = sumBendXZ / rawMag;
-        Vector3 bendDirWS = new Vector3(dir2.x, 0f, dir2.y);
+        Vector3 rawBendDir = new Vector3(dir2.x, 0f, dir2.y);
+        Vector3 projBend = rawBendDir - upWS * Vector3.Dot(rawBendDir, upWS);
+        Vector3 bendDirWS = projBend.sqrMagnitude > 1e-6f ? projBend.normalized : Vector3.right;
         Vector3 rotAxis = Vector3.Cross(upWS, bendDirWS);
         if (rotAxis.sqrMagnitude < 1e-6f) rotAxis = Vector3.right;
         else rotAxis.Normalize();
 
-        // 3. Flexão por arco circular com conservação de comprimento:
-        //    x(t) = (L / θ) * (1 - cos(θ * t)), y(t) = (L / θ) * sin(θ * t)
+        // 3. Flexão por arco circular usando a projeção axial real (conserva comprimento inclusive em folhas curvadas):
         float t = Mathf.Clamp01(height01);
         float L = bladeLengthWS;
-        float arcAngle = theta * t;
+        Vector3 relCenter = sectionCenterWS - bladeRootWS;
+        float axialProj = Mathf.Max(0f, Vector3.Dot(relCenter, upWS));
+        Vector3 naturalDeviation = relCenter - upWS * axialProj;
+
+        float arcAngle = theta * Mathf.Clamp01(axialProj / L);
         float arcX = (L / theta) * (1f - Mathf.Cos(arcAngle));
         float arcY = (L / theta) * Mathf.Sin(arcAngle);
 
-        // Compressão vertical sutil sob o objeto preservando o comprimento (aumenta arco levemente se compression > 0)
         float effComp = Mathf.Clamp(compression, 0f, 0.5f) * softInfluence * t;
         arcY *= (1f - effComp * 0.15f);
 
-        // Preserva curvatura/torção natural da linha central rotacionando apenas o desvio relativo à espinha reta
-        Vector3 relCenter = sectionCenterWS - bladeRootWS;
-        float axialProj = Vector3.Dot(relCenter, upWS);
-        Vector3 naturalDeviation = relCenter - upWS * axialProj;
-
-        // Ângulo local da seção (raiz mais rígida conforme rootStiffness)
-        float stiffPow = Mathf.Lerp(1.0f, 1.8f, Mathf.Clamp01(rootStiffness));
-        float localPhi = theta * Mathf.Pow(t, stiffPow);
-
-        Vector3 rotatedNaturalDev = RotateAroundAxis(naturalDeviation, rotAxis, localPhi);
-        Vector3 rotatedLateral = RotateAroundAxis(lateralWS, rotAxis, localPhi);
-        Vector3 rotatedNormal = RotateAroundAxis(outNormalWS, rotAxis, localPhi).normalized;
+        Vector3 rotatedNaturalDev = RotateAroundAxis(naturalDeviation, rotAxis, arcAngle);
+        Vector3 rotatedLateral = RotateAroundAxis(lateralWS, rotAxis, arcAngle);
+        Vector3 rotatedNormal = RotateAroundAxis(outNormalWS, rotAxis, arcAngle).normalized;
 
         Vector3 newCenterWS = bladeRootWS + upWS * arcY + bendDirWS * arcX + rotatedNaturalDev;
         outPositionWS = newCenterWS + rotatedLateral;
         outNormalWS = rotatedNormal;
+    }
+
+    /// <summary>
+    /// Versão explícita com vetor up local da encosta (basisU), idêntica ao shader em terrenos inclinados.
+    /// </summary>
+    public static void EvaluateCircularArcBendCpuOnSlope(
+        Vector3 bladeRootWS,
+        Vector3 sectionCenterWS,
+        Vector3 lateralWS,
+        Vector3 slopeUpWS,
+        Vector3 bladeNormalWS,
+        float height01,
+        float bladeLengthWS,
+        float stiffnessFactor,
+        int interactorCount,
+        Vector4[] posRadius,
+        Vector4[] velStrength,
+        Vector4[] shapeParams,
+        float maxBendDegrees,
+        float falloff,
+        float rootStiffness,
+        float compression,
+        out Vector3 outPositionWS,
+        out Vector3 outNormalWS,
+        out float outBendAngleRad,
+        out float outInfluence)
+    {
+        Vector3 upWS = slopeUpWS.sqrMagnitude > 1e-6f ? slopeUpWS.normalized : Vector3.up;
+        Vector3 basePos = sectionCenterWS + lateralWS;
+        outPositionWS = basePos;
+        outNormalWS = bladeNormalWS.sqrMagnitude > 1e-6f ? bladeNormalWS.normalized : upWS;
+        outBendAngleRad = 0f;
+        outInfluence = 0f;
+
+        if (!GlobalInteractionEnabled || interactorCount <= 0 || bladeLengthWS <= 1e-4f)
+            return;
+
+        Vector2 sumBendXZ = Vector2.zero;
+        int count = Mathf.Clamp(interactorCount, 0, MaxGpuInteractors);
+        float safeFalloff = Mathf.Clamp(falloff, 0.5f, 5f);
+
+        for (int i = 0; i < count; i++)
+        {
+            Vector4 pr = posRadius[i];
+            float radius = pr.w;
+            Vector4 vs = velStrength[i];
+            float strength = vs.w;
+            if (radius <= 0.0001f || strength <= 0.0001f)
+                continue;
+
+            Vector3 center = new Vector3(pr.x, pr.y, pr.z);
+            Vector4 sp = shapeParams[i];
+            float shapeType = sp.x;
+            Vector3 diff = bladeRootWS - center;
+
+            float dist;
+            Vector2 awayXZ;
+            if (shapeType > 0.5f && shapeType < 1.5f)
+            {
+                float halfH = Mathf.Max(0f, sp.y);
+                float clampedY = Mathf.Clamp(diff.y, -halfH, halfH);
+                Vector3 closest = new Vector3(center.x, center.y + clampedY, center.z);
+                Vector3 dVec = bladeRootWS - closest;
+                dist = dVec.magnitude;
+                awayXZ = new Vector2(dVec.x, dVec.z);
+            }
+            else if (shapeType >= 1.5f)
+            {
+                Vector3 ext = new Vector3(Mathf.Max(0.1f, sp.y), Mathf.Max(0.1f, sp.z), Mathf.Max(0.1f, sp.w));
+                Vector3 q = new Vector3(
+                    Mathf.Max(0f, Mathf.Abs(diff.x) - ext.x),
+                    Mathf.Max(0f, Mathf.Abs(diff.y) - ext.y),
+                    Mathf.Max(0f, Mathf.Abs(diff.z) - ext.z));
+                dist = q.magnitude;
+                awayXZ = new Vector2(diff.x, diff.z);
+            }
+            else
+            {
+                dist = diff.magnitude;
+                awayXZ = new Vector2(diff.x, diff.z);
+            }
+
+            if (dist >= radius)
+                continue;
+
+            float normDist = Mathf.Clamp01((radius - dist) / radius);
+            float weight = Mathf.Pow(normDist, safeFalloff) * strength;
+            float lenXZ = awayXZ.magnitude;
+            Vector2 radialDir = lenXZ > 0.0001f ? (awayXZ / lenXZ) : new Vector2(1f, 0f);
+            Vector2 combDir = radialDir + new Vector2(vs.x, vs.z);
+            Vector2 pushDir = combDir.magnitude > 0.0001f ? combDir.normalized : radialDir;
+            sumBendXZ += pushDir * weight;
+        }
+
+        float rawMag = sumBendXZ.magnitude;
+        if (rawMag <= 1e-5f)
+            return;
+
+        float softInfluence = 1f - Mathf.Exp(-rawMag);
+        outInfluence = softInfluence;
+        float maxBendRad = Mathf.Deg2Rad * Mathf.Clamp(maxBendDegrees, 5f, 88f);
+        float rootStiffScale = 1f - Mathf.Clamp01(rootStiffness) * 0.35f;
+        float theta = maxBendRad * softInfluence * Mathf.Clamp01(stiffnessFactor) * rootStiffScale;
+        outBendAngleRad = theta;
+
+        if (theta <= 1e-4f || height01 <= 1e-5f)
+            return;
+
+        Vector2 dir2 = sumBendXZ / rawMag;
+        Vector3 rawBendDir = new Vector3(dir2.x, 0f, dir2.y);
+        Vector3 projBend = rawBendDir - upWS * Vector3.Dot(rawBendDir, upWS);
+        Vector3 bendDirWS = projBend.sqrMagnitude > 1e-6f ? projBend.normalized : Vector3.right;
+        Vector3 rotAxis = Vector3.Cross(upWS, bendDirWS);
+        if (rotAxis.sqrMagnitude < 1e-6f) rotAxis = Vector3.right;
+        else rotAxis.Normalize();
+
+        float t = Mathf.Clamp01(height01);
+        float L = bladeLengthWS;
+        Vector3 relCenter = sectionCenterWS - bladeRootWS;
+        float axialProj = Mathf.Max(0f, Vector3.Dot(relCenter, upWS));
+        Vector3 naturalDeviation = relCenter - upWS * axialProj;
+
+        float arcAngle = theta * Mathf.Clamp01(axialProj / L);
+        float arcX = (L / theta) * (1f - Mathf.Cos(arcAngle));
+        float arcY = (L / theta) * Mathf.Sin(arcAngle);
+        float effComp = Mathf.Clamp(compression, 0f, 0.5f) * softInfluence * t;
+        arcY *= (1f - effComp * 0.15f);
+
+        Vector3 rotatedNaturalDev = RotateAroundAxis(naturalDeviation, rotAxis, arcAngle);
+        Vector3 rotatedLateral = RotateAroundAxis(lateralWS, rotAxis, arcAngle);
+        Vector3 rotatedNormal = RotateAroundAxis(outNormalWS, rotAxis, arcAngle).normalized;
+
+        Vector3 newCenterWS = bladeRootWS + upWS * arcY + bendDirWS * arcX + rotatedNaturalDev;
+        outPositionWS = newCenterWS + rotatedLateral;
+        outNormalWS = rotatedNormal;
+    }
+
+    /// <summary>
+    /// Calcula máscara espacial de 16 bits indicando quais interatores ativos intersectam o AABB do chunk (0 GC).
+    /// Chunks com máscara 0 usam a variante sem _GRASS_INTERACTION_ON (custo 0 de interação na GPU).
+    /// </summary>
+    public static uint ComputeChunkInteractorMask(
+        Bounds chunkBounds,
+        int activeCount,
+        Vector4[] posRadius,
+        Vector4[] shapeParams,
+        float padding = 0.5f)
+    {
+        if (!GlobalInteractionEnabled || activeCount <= 0 || posRadius == null)
+            return 0u;
+
+        uint mask = 0u;
+        int count = Mathf.Clamp(activeCount, 0, MaxGpuInteractors);
+        Vector3 bMin = chunkBounds.min;
+        Vector3 bMax = chunkBounds.max;
+
+        for (int i = 0; i < count; i++)
+        {
+            Vector4 pr = posRadius[i];
+            float r = pr.w + padding;
+            if (r <= 0.0001f) continue;
+
+            float extX = r, extY = r, extZ = r;
+            if (shapeParams != null)
+            {
+                Vector4 sp = shapeParams[i];
+                if (sp.x > 0.5f && sp.x < 1.5f) // Capsule
+                {
+                    extY += Mathf.Max(0f, sp.y);
+                }
+                else if (sp.x >= 1.5f) // Box
+                {
+                    extX += Mathf.Max(0.1f, sp.y);
+                    extY += Mathf.Max(0.1f, sp.z);
+                    extZ += Mathf.Max(0.1f, sp.w);
+                }
+            }
+
+            if (pr.x + extX >= bMin.x && pr.x - extX <= bMax.x &&
+                pr.y + extY >= bMin.y && pr.y - extY <= bMax.y &&
+                pr.z + extZ >= bMin.z && pr.z - extZ <= bMax.z)
+            {
+                mask |= (1u << i);
+            }
+        }
+
+        return mask;
     }
 
     private static Vector3 RotateAroundAxis(Vector3 v, Vector3 axis, float angleRad)

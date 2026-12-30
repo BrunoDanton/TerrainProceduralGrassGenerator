@@ -111,6 +111,7 @@ public class GrassIndirectRenderer : IDisposable
         public readonly List<PendingSliceDraw>[] BucketDraws;
         public readonly int[] BucketStartCmd;
         public readonly int[] BucketCmdCounts;
+        public readonly uint[] BucketInteractorMasks;
         public readonly MaterialPropertyBlock[] LodPropertyBlocks;
         public readonly MaterialPropertyBlock[] EnrichmentLodPropertyBlocks;
         public readonly MaterialPropertyBlock[] BucketPropertyBlocks;
@@ -134,6 +135,7 @@ public class GrassIndirectRenderer : IDisposable
             BucketDraws = new List<PendingSliceDraw>[bucketCount];
             BucketStartCmd = new int[bucketCount];
             BucketCmdCounts = new int[bucketCount];
+            BucketInteractorMasks = new uint[bucketCount];
             LodPropertyBlocks = new MaterialPropertyBlock[BandCount];
             EnrichmentLodPropertyBlocks = new MaterialPropertyBlock[BandCount];
             BucketPropertyBlocks = new MaterialPropertyBlock[bucketCount];
@@ -175,6 +177,7 @@ public class GrassIndirectRenderer : IDisposable
     private static readonly int _lodBandCountId = Shader.PropertyToID("_LodBandCount");
     private static readonly int _layerFadeRangeId = Shader.PropertyToID("_LayerFadeRange");
     private static readonly int _commandStartOffsetId = Shader.PropertyToID("_CommandStartOffset");
+    private static readonly int _chunkInteractorMaskId = Shader.PropertyToID("_ChunkInteractorMask");
 
     private readonly List<GpuInstanceBlock> _blocks = new List<GpuInstanceBlock>(16);
     private readonly List<ChunkAllocationHandle> _residentHandles = new List<ChunkAllocationHandle>(256);
@@ -190,7 +193,22 @@ public class GrassIndirectRenderer : IDisposable
     private int _speciesCount;
     private int _activeBandCount = GrassLodSettings.LegacyBandCount;
     private Material _indirectMaterial;
+    private Material _indirectMaterialInteraction;
     private bool _ownsIndirectMaterial;
+
+    private int _activeInteractorCount;
+    private Vector4[] _activeInteractorPosRadius;
+    private Vector4[] _activeInteractorShapeParams;
+    public int LastInteractionAffectedChunkCount { get; private set; }
+
+    public Material IndirectInteractionMaterial => _indirectMaterialInteraction;
+
+    public void SetActiveInteractors(int count, Vector4[] posRadius, Vector4[] shapeParams)
+    {
+        _activeInteractorCount = Mathf.Clamp(count, 0, GrassInteractionManager.MaxGpuInteractors);
+        _activeInteractorPosRadius = posRadius;
+        _activeInteractorShapeParams = shapeParams;
+    }
 
     private GrassInstanceData[] _staging32;
     private GrassCompactInstanceData[] _staging16;
@@ -627,6 +645,10 @@ public class GrassIndirectRenderer : IDisposable
             _indirectMaterial.EnableKeyword("_GRASS_COMPACT_INSTANCES");
         else
             _indirectMaterial.DisableKeyword("_GRASS_COMPACT_INSTANCES");
+        _indirectMaterial.DisableKeyword("_GRASS_INTERACTION_ON");
+
+        _indirectMaterialInteraction = new Material(_indirectMaterial) { hideFlags = HideFlags.HideAndDontSave };
+        _indirectMaterialInteraction.EnableKeyword("_GRASS_INTERACTION_ON");
         return true;
     }
 
@@ -1044,6 +1066,7 @@ public class GrassIndirectRenderer : IDisposable
                 blk.BucketDraws[k].Clear();
                 blk.BucketStartCmd[k] = 0;
                 blk.BucketCmdCounts[k] = 0;
+                blk.BucketInteractorMasks[k] = 0u;
             }
         }
 
@@ -1112,25 +1135,35 @@ public class GrassIndirectRenderer : IDisposable
 
             int layerOffset = h.IsEnrichmentLayer ? layerStride : 0;
             GpuInstanceBlock blk = _blocks[h.BlockIndex];
+            uint chunkInterMask = _activeInteractorCount > 0
+                ? GrassInteractionManager.ComputeChunkInteractorMask(h.WorldBounds, _activeInteractorCount, _activeInteractorPosRadius, _activeInteractorShapeParams)
+                : 0u;
+            if (chunkInterMask != 0u)
+                LastInteractionAffectedChunkCount++;
+
             if (h.SpeciesSlices != null && h.SpeciesSlices.Length > 0)
             {
                 for (int s = 0; s < h.SpeciesSlices.Length; s++)
                 {
                     int spIdx = Mathf.Clamp(h.SpeciesSlices[s].SpeciesIndex, 0, _speciesCount - 1);
-                    blk.BucketDraws[layerOffset + spIdx * bandCount + lodBand].Add(new PendingSliceDraw
+                    int bIdx = layerOffset + spIdx * bandCount + lodBand;
+                    blk.BucketDraws[bIdx].Add(new PendingSliceDraw
                     {
                         HandleIndex = i,
                         SliceIndex = s
                     });
+                    blk.BucketInteractorMasks[bIdx] |= chunkInterMask;
                 }
             }
             else
             {
-                blk.BucketDraws[layerOffset + lodBand].Add(new PendingSliceDraw
+                int bIdx = layerOffset + lodBand;
+                blk.BucketDraws[bIdx].Add(new PendingSliceDraw
                 {
                     HandleIndex = i,
                     SliceIndex = -1
                 });
+                blk.BucketInteractorMasks[bIdx] |= chunkInterMask;
             }
 
             LastVisibleChunkCount++;
@@ -1295,8 +1328,14 @@ public class GrassIndirectRenderer : IDisposable
                         MaterialPropertyBlock bucketMpb = block.BucketPropertyBlocks[bucketIdx];
                         // Em Graphics.RenderMeshIndirect, GetCommandID(0) já inclui startCmd!
                         bucketMpb.SetFloat(_commandStartOffsetId, 0f);
+                        uint bucketInterMask = block.BucketInteractorMasks[bucketIdx];
+                        Material matToUse = (bucketInterMask != 0u && _indirectMaterialInteraction != null)
+                            ? _indirectMaterialInteraction
+                            : _indirectMaterial;
+                        if (bucketInterMask != 0u)
+                            bucketMpb.SetFloat(_chunkInteractorMaskId, (float)bucketInterMask);
 
-                        RenderParams rp = new RenderParams(_indirectMaterial)
+                        RenderParams rp = new RenderParams(matToUse)
                         {
                             worldBounds = worldRenderBounds,
                             shadowCastingMode = ShadowCastingMode.Off,
@@ -1417,7 +1456,12 @@ public class GrassIndirectRenderer : IDisposable
                         MaterialPropertyBlock bucketMpb = block.BucketPropertyBlocks[bucketIdx];
                         // Em Graphics.RenderMeshIndirect, GetCommandID(0) já inclui startCmd!
                         bucketMpb.SetFloat(_commandStartOffsetId, 0f);
-                        RenderParams rp = new RenderParams(_indirectMaterial)
+                        Material gpuMatToUse = (_activeInteractorCount > 0 && _indirectMaterialInteraction != null)
+                            ? _indirectMaterialInteraction
+                            : _indirectMaterial;
+                        if (_activeInteractorCount > 0)
+                            bucketMpb.SetFloat(_chunkInteractorMaskId, (float)((1u << _activeInteractorCount) - 1u));
+                        RenderParams rp = new RenderParams(gpuMatToUse)
                         {
                             worldBounds = worldRenderBounds,
                             shadowCastingMode = ShadowCastingMode.Off,
@@ -1615,11 +1659,20 @@ public class GrassIndirectRenderer : IDisposable
 
                         Mesh lodMesh = _speciesBandMeshes[sp, l];
                         MaterialPropertyBlock mpb = block.BucketPropertyBlocks[bucketIdx];
+                        uint bucketInterMask = isGpu
+                            ? (_activeInteractorCount > 0 ? ((1u << _activeInteractorCount) - 1u) : 0u)
+                            : block.BucketInteractorMasks[bucketIdx];
+                        Material matToUse = (bucketInterMask != 0u && _indirectMaterialInteraction != null)
+                            ? _indirectMaterialInteraction
+                            : _indirectMaterial;
+                        if (bucketInterMask != 0u)
+                            mpb.SetFloat(_chunkInteractorMaskId, (float)bucketInterMask);
+
                         for (int c = 0; c < cmdCount; c++)
                         {
                             int argByteOffset = (startCmd + c) * GraphicsBuffer.IndirectDrawIndexedArgs.size;
                             mpb.SetFloat(_commandStartOffsetId, startCmd + c);
-                            cb.DrawMeshInstancedIndirect(lodMesh, 0, _indirectMaterial, 0, block.CommandBuffer, argByteOffset, mpb);
+                            cb.DrawMeshInstancedIndirect(lodMesh, 0, matToUse, 0, block.CommandBuffer, argByteOffset, mpb);
                         }
                     }
                 }
@@ -1762,6 +1815,14 @@ public class GrassIndirectRenderer : IDisposable
             else
                 UnityEngine.Object.DestroyImmediate(_indirectMaterial);
         }
+        if (_indirectMaterialInteraction != null)
+        {
+            if (Application.isPlaying)
+                UnityEngine.Object.Destroy(_indirectMaterialInteraction);
+            else
+                UnityEngine.Object.DestroyImmediate(_indirectMaterialInteraction);
+            _indirectMaterialInteraction = null;
+        }
 
         _indirectMaterial = null;
         _ownsIndirectMaterial = false;
@@ -1779,6 +1840,7 @@ public class GrassIndirectRenderer : IDisposable
         LastDrawnBladesCount = 0;
         LastEstimatedDrawnTriangles = 0L;
         LastVisibleChunkCount = 0;
+        LastInteractionAffectedChunkCount = 0;
         LastDrawCallCount = 0;
         BudgetExceeded = false;
     }

@@ -2128,27 +2128,20 @@ public class GrassGenerationController : MonoBehaviour
         }
 
         Material indMat = _indirectRenderer.IndirectMaterial;
+        Material indInterMat = _indirectRenderer.IndirectInteractionMaterial;
         if (indMat != null)
         {
-            ApplyCommonPropertiesToMaterial(
-                indMat, terrainWorldPos, terrainWorldSize, _isDistanceFadeEnabled, fallbackVec,
-                paletteCount, primaryAppearance.TerrainColorInfluence, varStr, maxHsv, globalTintVec);
-            indMat.SetVectorArray(_speciesColorParamsId, _speciesColorParamsBuffer);
-            indMat.SetVectorArray(_speciesVariationParamsId, _speciesVariationParamsBuffer);
-            indMat.SetVectorArray(_speciesShapeParamsId, _speciesShapeParamsBuffer);
-            indMat.SetFloat(_widthCompensationEnabledId, _widthCompensationEnabled ? 1f : 0f);
-            indMat.SetFloat(_maxWidthMultiplierId, _maxWidthMultiplier);
-            indMat.SetFloat(_lodWidthCurveCountId, widthCurveCount);
-            indMat.SetVectorArray(_lodWidthCurvePointsId, _widthCurvePointsBuffer);
-            indMat.SetFloat(_bladeCurvatureStrengthId, _bladeCurvatureStrength);
-            indMat.SetFloat(_bladeCurvatureVariationId, _bladeCurvatureVariation);
-            indMat.SetFloat(_bladeTwistDegreesId, _bladeTwistDegrees);
-            indMat.SetFloat(_bladeTwistVariationId, _bladeTwistVariation);
-            indMat.SetVector(_smoothLodFlagsId, smoothLodFlags);
-            indMat.SetVector(_smoothLodParamsId, smoothLodParams);
-            indMat.SetFloat(_smoothLodBandCountId, smoothBandCount);
-            indMat.SetVectorArray(_lodSmoothBandParamsId, _smoothLodBandParamsBuffer);
-            indMat.SetVectorArray(_lodSmoothTransitionWindowsId, _smoothLodTransitionWindowsBuffer);
+            SyncIndirectMaterialProperties(
+                indMat, terrainWorldPos, terrainWorldSize, fallbackVec, paletteCount,
+                primaryAppearance.TerrainColorInfluence, varStr, maxHsv, globalTintVec,
+                widthCurveCount, smoothLodFlags, smoothLodParams, smoothBandCount);
+            if (indInterMat != null)
+            {
+                SyncIndirectMaterialProperties(
+                    indInterMat, terrainWorldPos, terrainWorldSize, fallbackVec, paletteCount,
+                    primaryAppearance.TerrainColorInfluence, varStr, maxHsv, globalTintVec,
+                    widthCurveCount, smoothLodFlags, smoothLodParams, smoothBandCount);
+            }
 
             _indirectRenderer.ApplyTerrainPropertyBlock(mpb =>
             {
@@ -2529,6 +2522,42 @@ public class GrassGenerationController : MonoBehaviour
         SetFloatOnActiveMaterials(_windStrengthId, _windStrength);
     }
 
+    private void SyncIndirectMaterialProperties(
+        Material mat,
+        Vector4 terrainWorldPos,
+        Vector4 terrainWorldSize,
+        Vector4 fallbackVec,
+        int paletteCount,
+        float primaryTerrainInfluence,
+        Vector4 varStr,
+        Vector4 maxHsv,
+        Vector4 globalTintVec,
+        int widthCurveCount,
+        Vector4 smoothLodFlags,
+        Vector4 smoothLodParams,
+        int smoothBandCount)
+    {
+        ApplyCommonPropertiesToMaterial(
+            mat, terrainWorldPos, terrainWorldSize, _isDistanceFadeEnabled, fallbackVec,
+            paletteCount, primaryTerrainInfluence, varStr, maxHsv, globalTintVec);
+        mat.SetVectorArray(_speciesColorParamsId, _speciesColorParamsBuffer);
+        mat.SetVectorArray(_speciesVariationParamsId, _speciesVariationParamsBuffer);
+        mat.SetVectorArray(_speciesShapeParamsId, _speciesShapeParamsBuffer);
+        mat.SetFloat(_widthCompensationEnabledId, _widthCompensationEnabled ? 1f : 0f);
+        mat.SetFloat(_maxWidthMultiplierId, _maxWidthMultiplier);
+        mat.SetFloat(_lodWidthCurveCountId, widthCurveCount);
+        mat.SetVectorArray(_lodWidthCurvePointsId, _widthCurvePointsBuffer);
+        mat.SetFloat(_bladeCurvatureStrengthId, _bladeCurvatureStrength);
+        mat.SetFloat(_bladeCurvatureVariationId, _bladeCurvatureVariation);
+        mat.SetFloat(_bladeTwistDegreesId, _bladeTwistDegrees);
+        mat.SetFloat(_bladeTwistVariationId, _bladeTwistVariation);
+        mat.SetVector(_smoothLodFlagsId, smoothLodFlags);
+        mat.SetVector(_smoothLodParamsId, smoothLodParams);
+        mat.SetFloat(_smoothLodBandCountId, smoothBandCount);
+        mat.SetVectorArray(_lodSmoothBandParamsId, _smoothLodBandParamsBuffer);
+        mat.SetVectorArray(_lodSmoothTransitionWindowsId, _smoothLodTransitionWindowsBuffer);
+    }
+
     private Vector4 GetInteractionBendParamsVector()
     {
         return new Vector4(
@@ -2541,6 +2570,7 @@ public class GrassGenerationController : MonoBehaviour
     private void ClearInteractionOnActiveMaterials()
     {
         ActiveInteractorCount = 0;
+        _indirectRenderer?.SetActiveInteractors(0, null, null);
         SetVectorOnActiveMaterials(_interactionPosId, DisabledInteractionPos);
         SetFloatOnActiveMaterials(_interactionRadiusId, 0f);
         SetFloatOnActiveMaterials(_grassInteractorCountId, 0f);
@@ -2591,15 +2621,26 @@ public class GrassGenerationController : MonoBehaviour
             legacyRadius: _interactionRadius,
             legacyStrength: _interactionStrength);
         ActiveInteractorCount = count;
+        _indirectRenderer?.SetActiveInteractors(count, _interactorPosRadiusBuffer, _interactorShapeParamsBuffer);
 
+        Vector4 bendParams = GetInteractionBendParamsVector();
         Material indMat = _indirectRenderer != null ? _indirectRenderer.IndirectMaterial : null;
         if (indMat != null)
         {
-            indMat.SetVector(_interactionBendParamsId, GetInteractionBendParamsVector());
+            indMat.SetVector(_interactionBendParamsId, bendParams);
             indMat.SetFloat(_grassInteractorCountId, count);
             indMat.SetVectorArray(_grassInteractorPosRadiusId, _interactorPosRadiusBuffer);
             indMat.SetVectorArray(_grassInteractorVelStrengthId, _interactorVelStrengthBuffer);
             indMat.SetVectorArray(_grassInteractorShapeParamsId, _interactorShapeParamsBuffer);
+        }
+        Material indInterMat = _indirectRenderer != null ? _indirectRenderer.IndirectInteractionMaterial : null;
+        if (indInterMat != null)
+        {
+            indInterMat.SetVector(_interactionBendParamsId, bendParams);
+            indInterMat.SetFloat(_grassInteractorCountId, count);
+            indInterMat.SetVectorArray(_grassInteractorPosRadiusId, _interactorPosRadiusBuffer);
+            indInterMat.SetVectorArray(_grassInteractorVelStrengthId, _interactorVelStrengthBuffer);
+            indInterMat.SetVectorArray(_grassInteractorShapeParamsId, _interactorShapeParamsBuffer);
         }
     }
 
@@ -2607,12 +2648,14 @@ public class GrassGenerationController : MonoBehaviour
     {
         _terrainPropertyBlock?.SetFloat(propertyId, value);
         if (_indirectRenderer.IndirectMaterial != null) _indirectRenderer.IndirectMaterial.SetFloat(propertyId, value);
+        if (_indirectRenderer.IndirectInteractionMaterial != null) _indirectRenderer.IndirectInteractionMaterial.SetFloat(propertyId, value);
     }
 
     private void SetVectorOnActiveMaterials(int propertyId, Vector4 value)
     {
         _terrainPropertyBlock?.SetVector(propertyId, value);
         if (_indirectRenderer.IndirectMaterial != null) _indirectRenderer.IndirectMaterial.SetVector(propertyId, value);
+        if (_indirectRenderer.IndirectInteractionMaterial != null) _indirectRenderer.IndirectInteractionMaterial.SetVector(propertyId, value);
     }
 
     [ContextMenu("Limpar Grama")]

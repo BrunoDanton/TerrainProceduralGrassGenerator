@@ -6716,4 +6716,137 @@ public class GrassSystemTests
             GrassInteractionManager.ClearAllForTesting();
         }
     }
+
+    [Test]
+    public void Sprint11_2_CurvedSlopeSpeciesCompressionAndSpatialChunkMask()
+    {
+        GrassInteractionManager.ClearAllForTesting();
+        GrassInteractionManager.GlobalInteractionEnabled = true;
+
+        List<GameObject> created = new List<GameObject>();
+        Vector4[] posRad = new Vector4[GrassInteractionManager.MaxGpuInteractors];
+        Vector4[] velStr = new Vector4[GrassInteractionManager.MaxGpuInteractors];
+        Vector4[] shapeP = new Vector4[GrassInteractionManager.MaxGpuInteractors];
+
+        try
+        {
+            // 1. Valida máscara espacial de 16 bits por chunk (0 GC e isolamento exato por AABB)
+            GameObject i0 = new GameObject("MaskInter0");
+            i0.transform.position = new Vector3(10f, 0f, 10f);
+            var c0 = i0.AddComponent<GrassInteractor>(); c0.Radius = 2.5f; c0.Strength = 1.5f;
+            created.Add(i0);
+
+            GameObject i1 = new GameObject("MaskInter1");
+            i1.transform.position = new Vector3(80f, 0f, 80f);
+            var c1 = i1.AddComponent<GrassInteractor>(); c1.Radius = 3.0f; c1.Strength = 1.5f;
+            created.Add(i1);
+
+            int cnt = GrassInteractionManager.FillGpuInteractorBuffers(Vector3.zero, posRad, velStr, shapeP);
+            Assert.AreEqual(2, cnt);
+
+            uint maskNear0 = GrassInteractionManager.ComputeChunkInteractorMask(new Bounds(new Vector3(16f, 0f, 16f), new Vector3(32f, 10f, 32f)), cnt, posRad, shapeP);
+            uint maskNear1 = GrassInteractionManager.ComputeChunkInteractorMask(new Bounds(new Vector3(80f, 0f, 80f), new Vector3(32f, 10f, 32f)), cnt, posRad, shapeP);
+            uint maskFar = GrassInteractionManager.ComputeChunkInteractorMask(new Bounds(new Vector3(200f, 0f, 200f), new Vector3(32f, 10f, 32f)), cnt, posRad, shapeP);
+
+            Assert.AreEqual(1u, maskNear0, "Chunk próximo apenas ao interator 0 deve ativar somente o bit 0.");
+            Assert.AreEqual(2u, maskNear1, "Chunk próximo apenas ao interator 1 deve ativar somente o bit 1.");
+            Assert.AreEqual(0u, maskFar, "Chunk distante de todos os interatores deve retornar máscara 0.");
+
+            // 2. Valida todas as 4 espécies (curvadas + rigidez + compressão máxima) e terreno inclinado (30°)
+            var speciesProfiles = new (string name, float length, float halfW, float curv, float stiff)[]
+            {
+                ("Relva Alpina", 0.28f, 0.0225f, 0.10f, 0.85f),
+                ("Encosta Seca", 0.48f, 0.0150f, 0.25f, 0.55f),
+                ("Prado Largo",  0.56f, 0.0425f, 0.25f, 0.55f),
+                ("Capim Alto",   1.15f, 0.0325f, 0.45f, 0.25f),
+            };
+
+            Vector3[] slopeUps =
+            {
+                Vector3.up,
+                new Vector3(0.5f, 0.8660254f, 0f).normalized // encosta de 30°
+            };
+
+            Vector3 rootWS = new Vector3(10.8f, 0f, 10.4f);
+            const int samples = 16;
+
+            foreach (Vector3 slopeUp in slopeUps)
+            {
+                Vector3 slopeFwd = Vector3.Cross(slopeUp, Vector3.right).normalized;
+                Vector3 slopeRight = Vector3.Cross(slopeFwd, slopeUp).normalized;
+
+                foreach (var sp in speciesProfiles)
+                {
+                    float[] compressions = { 0f, 0.5f };
+                    foreach (float comp in compressions)
+                    {
+                        float origCurvedLen = 0f;
+                        float bentCurvedLen = 0f;
+                        Vector3 prevOrig = rootWS;
+                        Vector3 prevBent = rootWS;
+
+                        for (int s = 0; s <= samples; s++)
+                        {
+                            float t = s / (float)samples;
+                            float du = -0.22f * sp.curv * sp.curv * t * t * sp.length;
+                            float df = sp.curv * sp.length * (0.70f * t + 0.30f * t * t);
+                            Vector3 center = rootWS + slopeUp * (sp.length * t + du) + slopeFwd * df;
+
+                            GrassInteractionManager.EvaluateCircularArcBendCpuOnSlope(
+                                rootWS, center, Vector3.zero, slopeUp, slopeFwd, t, sp.length, 1f - sp.stiff * 0.75f,
+                                cnt, posRad, velStr, shapeP,
+                                maxBendDegrees: 75f, falloff: 2f, rootStiffness: 0.8f, compression: comp,
+                                out Vector3 bentCenter, out Vector3 rotN, out _, out _);
+
+                            Assert.AreEqual(1f, rotN.magnitude, 1e-4f, $"Normal deve ser unitária ({sp.name}).");
+
+                            if (s == 0)
+                            {
+                                Assert.AreEqual(0f, Vector3.Distance(bentCenter, rootWS), 1e-5f,
+                                    $"Raiz deve permanecer imóvel em {sp.name} (slope={slopeUp}).");
+                            }
+                            else
+                            {
+                                origCurvedLen += Vector3.Distance(prevOrig, center);
+                                bentCurvedLen += Vector3.Distance(prevBent, bentCenter);
+                            }
+
+                            GrassInteractionManager.EvaluateCircularArcBendCpuOnSlope(
+                                rootWS, center, -slopeRight * sp.halfW, slopeUp, slopeFwd, t, sp.length, 1f - sp.stiff * 0.75f,
+                                cnt, posRad, velStr, shapeP,
+                                maxBendDegrees: 75f, falloff: 2f, rootStiffness: 0.8f, compression: comp,
+                                out Vector3 bLeft, out _, out _, out _);
+                            GrassInteractionManager.EvaluateCircularArcBendCpuOnSlope(
+                                rootWS, center, slopeRight * sp.halfW, slopeUp, slopeFwd, t, sp.length, 1f - sp.stiff * 0.75f,
+                                cnt, posRad, velStr, shapeP,
+                                maxBendDegrees: 75f, falloff: 2f, rootStiffness: 0.8f, compression: comp,
+                                out Vector3 bRight, out _, out _, out _);
+
+                            float widthErr = Mathf.Abs(Vector3.Distance(bLeft, bRight) - sp.halfW * 2f) / (sp.halfW * 2f);
+                            Assert.LessOrEqual(widthErr, 0.01f, $"Largura deve variar <= 1% ({sp.name}, comp={comp}).");
+
+                            prevOrig = center;
+                            prevBent = bentCenter;
+                        }
+
+                        // Folha curvada/comprimida nunca pode estirar além de 5% do comprimento original
+                        Assert.LessOrEqual(bentCurvedLen, origCurvedLen * 1.05f,
+                            $"Folha curvada ({sp.name}, comp={comp}) não pode sofrer estiramento elástico.");
+                        if (comp <= 0.001f && sp.curv <= 0.15f)
+                        {
+                            float lenErr = Mathf.Abs(bentCurvedLen - origCurvedLen) / origCurvedLen;
+                            Assert.LessOrEqual(lenErr, 0.025f, $"Comprimento de {sp.name} sem compressão deve conservar-se em <= 2,5%.");
+                        }
+                    }
+                }
+            }
+        }
+        finally
+        {
+            GrassInteractionManager.GlobalInteractionEnabled = true;
+            foreach (var g in created)
+                if (g != null) Object.DestroyImmediate(g);
+            GrassInteractionManager.ClearAllForTesting();
+        }
+    }
 }
