@@ -6940,14 +6940,35 @@ public class GrassSystemTests
             Assert.AreEqual(proc.AlphamapVersion, snap.AlphamapVersion);
             Assert.IsFalse(rAlpha.IsGlobal);
 
-            // 3. Edição regional de máscara de densidade -> incrementa DensityMaskVersion
+            // 3. Edição regional de máscara de densidade -> incrementa DensityMaskVersion E DataVersion (rejeita jobs obsoletos)
             uint d0 = snap.DensityMaskVersion;
+            uint dataBeforeMask = snap.DataVersion;
             density[0] = 50;
             TerrainInvalidationRegion rMask = proc.RefreshNativeSnapshotRegion(snap, new Bounds(new Vector3(4f, 0f, 4f), new Vector3(4f, 4f, 4f)),
                 TerrainInvalidationKind.DensityMaskEdit, 32, density, 64, 64);
             Assert.Greater(snap.DensityMaskVersion, d0);
+            Assert.Greater(snap.DataVersion, dataBeforeMask, "Edição regional da máscara de densidade deve avançar DataVersion para rejeitar respostas antigas.");
+            Assert.AreEqual(snap.DataVersion, rMask.ResultingVersion);
             Assert.AreEqual((byte)50, snap.DensityMaskR[0]);
             Assert.IsFalse(rMask.IsGlobal);
+
+            // 3b. Proteção explícita de dependências: mutação do snapshot durante job leitor em voo aguarda conclusão sem race condition
+            var testSpecies = new List<BladeType> { new BladeType("GuardTest", new Vector2(0.05f, 0.5f), 4f, null) };
+            var syncGuard = new GrassDistributionSampler(proc, new List<GrassLayerConfig> { new GrassLayerConfig(0, true) }, testSpecies, settings);
+            using (var parGuard = new GrassParallelSampler(syncGuard, testSpecies, proc.AlphamapLayers))
+            {
+                GrassAsyncSampleRequest staleReq = parGuard.ScheduleRegionSamplingAsync(snap, 0, 64, 0, 64);
+                Assert.IsNotNull(staleReq);
+                uint reqVer = staleReq.SnapshotVersion;
+
+                // Edita máscara enquanto job está potencialmente ativo -> CompleteActiveReaders protege a escrita
+                density[1] = 80;
+                proc.RefreshNativeSnapshotRegion(snap, new Bounds(new Vector3(6f, 0f, 6f), new Vector3(4f, 4f, 4f)),
+                    TerrainInvalidationKind.DensityMaskEdit, 32, density, 64, 64);
+
+                Assert.AreNotEqual(reqVer, snap.DataVersion, "Requisição gerada antes da edição da máscara deve ser detectada como obsoleta por DataVersion.");
+                parGuard.CancelRequestSafely(staleReq);
+            }
 
             // 4. Alteração global de perfil -> marca IsGlobal e cobre todos os 16 chunks (4×4)
             proc.MarkGlobalProfileChanged();

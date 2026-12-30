@@ -897,6 +897,7 @@ public sealed class GrassParallelSampler : IDisposable
         int innerBatch = Mathf.Clamp(cellCount / 16, 16, 128);
         JobHandle sampleHandle = sampleJob.Schedule(cellCount, innerBatch);
         JobHandle sortHandle = new GrassSortNativeSamplesJob { Samples = nativeOut }.Schedule(sampleHandle);
+        snapshot.RegisterReaderDependency(sortHandle);
         JobHandle.ScheduleBatchedJobs();
 
         GrassAsyncSampleRequest req = new GrassAsyncSampleRequest

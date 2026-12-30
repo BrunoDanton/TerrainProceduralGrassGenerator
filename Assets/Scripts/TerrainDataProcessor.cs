@@ -319,6 +319,7 @@ public class TerrainDataProcessor
         bool wantNoise = noiseSettingsForMask.HasValue;
 
         TerrainNativeSnapshot snap = existing ?? new TerrainNativeSnapshot();
+        snap.CompleteActiveReaders();
         if (!snap.MatchesDimensions(_terrainWidth, _terrainHeight, _heightmapResolution, _alphamapWidth, _alphamapHeight, _alphamapLayers, effDW, effDH)
             || snap.HasNoisePassMask != wantNoise)
         {
@@ -384,6 +385,9 @@ public class TerrainDataProcessor
         if (snap == null || !snap.IsCreated)
             return region;
 
+        // Garante que nenhum job paralelo esteja lendo os NativeArrays durante a escrita regional
+        snap.CompleteActiveReaders();
+
         Vector2 minUV = WorldToNormalized(region.WorldBounds.min);
         Vector2 maxUV = WorldToNormalized(region.WorldBounds.max);
 
@@ -420,6 +424,7 @@ public class TerrainDataProcessor
                     snap.DensityMaskR[row + x] = densityMaskR[row + x];
             }
             snap.DensityMaskVersion++;
+            _dataVersion++;
         }
 
         snap.DataVersion = _dataVersion;

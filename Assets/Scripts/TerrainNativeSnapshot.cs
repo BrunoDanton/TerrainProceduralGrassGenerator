@@ -1,5 +1,6 @@
 using System;
 using Unity.Collections;
+using Unity.Jobs;
 using Unity.Mathematics;
 using UnityEngine;
 
@@ -69,6 +70,28 @@ public sealed class TerrainNativeSnapshot : IDisposable
     public NativeArray<byte> AllowedLayerFlags;
     public NativeArray<byte> DensityMaskR;
     public NativeArray<byte> CellNoisePassMask;
+
+    // Dependência explícita de todos os jobs leitores ativos (proteção contra escrita/descarte concorrente)
+    private JobHandle _activeReadersHandle;
+    public bool HasPendingReaders => !_activeReadersHandle.IsCompleted;
+
+    /// <summary>
+    /// Registra um JobHandle leitor que acessa os NativeArrays deste snapshot.
+    /// Qualquer escrita regional, realocação ou Dispose aguardará sua conclusão automaticamente.
+    /// </summary>
+    public void RegisterReaderDependency(JobHandle readerHandle)
+    {
+        _activeReadersHandle = JobHandle.CombineDependencies(_activeReadersHandle, readerHandle);
+    }
+
+    /// <summary>
+    /// Aguarda todos os jobs leitores ativos antes de mutar, realocar ou descartar o snapshot.
+    /// </summary>
+    public void CompleteActiveReaders()
+    {
+        _activeReadersHandle.Complete();
+        _activeReadersHandle = default;
+    }
 
     public bool IsCreated => Heights.IsCreated && Normals.IsCreated && AllowedLayerFlags.IsCreated;
 
@@ -148,6 +171,7 @@ public sealed class TerrainNativeSnapshot : IDisposable
 
     public void Dispose()
     {
+        CompleteActiveReaders();
         if (Heights.IsCreated) Heights.Dispose();
         if (Normals.IsCreated) Normals.Dispose();
         if (Alphamaps.IsCreated) Alphamaps.Dispose();

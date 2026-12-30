@@ -4,14 +4,16 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Text;
+using Unity.Collections.LowLevel.Unsafe;
 using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
 
 /// <summary>
-/// Exporta benchmark controlado da Sprint 09 (5 execuções independentes -> mediana):
+/// Exporta benchmark controlado da Sprint 09 (20 execuções independentes em ordem alternada -> P50 e P95 + CSV bruto):
 /// compara execução síncrona (GrassDistributionSampler) vs paralela com Jobs + Burst (GrassParallelSampler)
-/// em CampoMultibioma por seed, espécie, posição, tempo, alocações GC, memória nativa e latência até o chunk ficar visível.
+/// em CampoMultibioma, validando explicitamente out bool usedBurst (sem fallback silencioso) e medindo
+/// alocações gerenciadas reais com GC.GetAllocatedBytesForCurrentThread() separadas da memória nativa.
 /// </summary>
 public static class Sprint09ValidationExporter
 {
@@ -69,80 +71,117 @@ public static class Sprint09ValidationExporter
         TerrainNativeSnapshot snap = proc.BuildOrUpdateNativeSnapshot(null, syncSampler.DensityMapR, syncSampler.DensityMapWidth, syncSampler.DensityMapHeight, settings);
         swSnap.Stop();
 
-        // Mede atualização regional de 1 chunk (32x32 m) sem realocar NativeArrays
         Bounds patchBounds = new Bounds(proc.TerrainPosition + new Vector3(64f, 0f, 64f), new Vector3(16f, 20f, 16f));
         Stopwatch swPatch = Stopwatch.StartNew();
         proc.RefreshHeightmapRegion(patchBounds);
         TerrainInvalidationRegion reg = proc.RefreshNativeSnapshotRegion(snap, patchBounds, TerrainInvalidationKind.HeightSculpt, 32);
         swPatch.Stop();
 
+        // Pré-dimensiona buffers gerenciados ANTES de iniciar qualquer medição (evita picos de crescimento em 64×64 m)
+        const int preAllocCapacity = 220000;
+        var syncBatch = new List<GrassBladeSample>(preAllocCapacity);
+        var parBatch = new List<GrassBladeSample>(preAllocCapacity);
+
         using (var parSampler = new GrassParallelSampler(syncSampler, species, proc.AlphamapLayers))
         {
-            // Aquecimento do JIT Burst antes das 5 medições independentes
-            var warmList = new List<GrassBladeSample>(8192);
-            bool wh = false; Vector3 wmin = Vector3.zero, wmax = Vector3.zero;
-            parSampler.SampleRegionWithFallback(snap, 0, 32, 0, 32, 0f, 1f, true, warmList, ref wh, ref wmin, ref wmax, out _);
-
-            int[] regionSizes = { 64, 128, 256 }; // 4, 16, 64 chunks de 32×32 m
-            const int runs = 5;
-            CultureInfo pt = CultureInfo.GetCultureInfo("pt-BR");
-
-            StringBuilder md = new StringBuilder(4096);
-            md.AppendLine("# Benchmark Controlado Síncrono vs. Jobs + Burst — Sprint 09");
-            md.AppendLine();
-            md.AppendLine($"- **Cena:** `CampoMultibioma.unity` (`{proc.TerrainWidth} × {proc.TerrainHeight} m`, `{species.Count}` espécies com habitats compilados, `ProgressiveV2`, `WorldMeters`, seed `42`).");
-            md.AppendLine($"- **Protocolo:** aquecimento prévio do Burst + **`{runs}` execuções independentes** por área (mediana registrada).");
-            md.AppendLine($"- **Tolerância de posição documentada antes do teste:** `{GrassParallelSampler.DocumentedMaxPositionToleranceMeters * 1000f:F1} mm` (`{GrassParallelSampler.DocumentedMaxPositionToleranceMeters:F4} m`).");
-            md.AppendLine($"- **Snapshot nativo (`TerrainNativeSnapshot`):** extração inicial em `{swSnap.Elapsed.TotalMilliseconds.ToString("F2", pt)} ms` (`{(snap.EstimatedNativeBytes / (1024f * 1024f)).ToString("F2", pt)} MiB`); atualização regional `16 × 16 m` (`HeightSculpt`, `{reg.AffectedChunkCount}` chunk(s)) em **`{swPatch.Elapsed.TotalMilliseconds.ToString("F3", pt)} ms`** (`0` realocações).");
-            md.AppendLine();
-            md.AppendLine("## Comparação Síncrono vs. Paralelo (Mediana de 5 execuções)");
-            md.AppendLine();
-            md.AppendLine("| Região (chunks 32×32 m) | Amostras | Síncrono (ms) | Burst Paralelo (ms) | Speedup | GC Síncrono (KiB) | GC Paralelo (KiB) | Divergências (célula/espécie) | Erro máx. posição (mm) |");
-            md.AppendLine("|---|---:|---:|---:|---:|---:|---:|---:|---:|");
-
-            var syncBatch = new List<GrassBladeSample>(65536);
-            var parBatch = new List<GrassBladeSample>(65536);
-
-            foreach (int sz in regionSizes)
+            int maxSide = Mathf.Min(256, Mathf.Min(proc.TerrainWidth, proc.TerrainHeight));
+            // Aquecimento completo (JIT Burst + caches CPU) na maior região antes das 20 medições
+            for (int w = 0; w < 2; w++)
             {
-                int side = Mathf.Min(sz, Mathf.Min(proc.TerrainWidth, proc.TerrainHeight));
-                int chunks = Mathf.CeilToInt(side / 32f) * Mathf.CeilToInt(side / 32f);
-                double[] syncTimes = new double[runs];
-                double[] parTimes = new double[runs];
-                long[] syncGc = new long[runs];
-                long[] parGc = new long[runs];
-                int sampleCount = 0;
-                int divergences = 0;
-                float maxPosErrMeters = 0f;
+                syncBatch.Clear();
+                bool wh = false; Vector3 wmin = Vector3.zero, wmax = Vector3.zero; long wc = 0L;
+                syncSampler.AppendCellRangeProgressive(0, maxSide, 0, maxSide, 0f, 1f, syncBatch, ref wh, ref wmin, ref wmax, ref wc, true);
 
-                for (int r = 0; r < runs; r++)
+                parBatch.Clear();
+                wh = false;
+                parSampler.SampleRegionWithFallback(snap, 0, maxSide, 0, maxSide, 0f, 1f, true, parBatch, ref wh, ref wmin, ref wmax, out bool warmBurst);
+                if (!warmBurst)
                 {
+                    UnityEngine.Debug.LogError("[Sprint09ValidationExporter] Aquecimento acionou fallback síncrono inesperadamente!");
+                    snap.Dispose();
+                    return;
+                }
+            }
+
+            int[] regionSizes = { 64, 128, 256 };
+            const int runs = 20;
+            CultureInfo pt = CultureInfo.GetCultureInfo("pt-BR");
+            CultureInfo inv = CultureInfo.InvariantCulture;
+
+            var syncTimesByReg = new double[regionSizes.Length][];
+            var parTimesByReg = new double[regionSizes.Length][];
+            var syncAllocByReg = new long[regionSizes.Length][];
+            var parAllocByReg = new long[regionSizes.Length][];
+            var burstValidRuns = new int[regionSizes.Length];
+            var sampleCounts = new int[regionSizes.Length];
+            var divergencesByReg = new int[regionSizes.Length];
+            var maxPosErrByReg = new float[regionSizes.Length];
+            var nativeTempBytesByReg = new long[regionSizes.Length];
+
+            for (int i = 0; i < regionSizes.Length; i++)
+            {
+                syncTimesByReg[i] = new double[runs];
+                parTimesByReg[i] = new double[runs];
+                syncAllocByReg[i] = new long[runs];
+                parAllocByReg[i] = new long[runs];
+            }
+
+            StringBuilder csv = new StringBuilder(8192);
+            csv.AppendLine("run,region_side_m,chunks,samples,sync_ms,parallel_ms,used_burst,sync_gc_alloc_bytes,parallel_gc_alloc_bytes,native_temp_bytes");
+
+            int sampleStructSize = UnsafeUtility.SizeOf<NativeGrassBladeSample>();
+
+            // Alterna ordem das regiões (crescente em execuções pares, decrescente em ímpares) para eliminar viés de ordem
+            for (int r = 0; r < runs; r++)
+            {
+                bool reverseOrder = (r & 1) == 1;
+                for (int step = 0; step < regionSizes.Length; step++)
+                {
+                    int idx = reverseOrder ? (regionSizes.Length - 1 - step) : step;
+                    int side = Mathf.Min(regionSizes[idx], Mathf.Min(proc.TerrainWidth, proc.TerrainHeight));
+                    int chunks = Mathf.CeilToInt(side / 32f) * Mathf.CeilToInt(side / 32f);
+
                     syncBatch.Clear();
                     bool sHas = false; Vector3 sMin = Vector3.zero, sMax = Vector3.zero; long cands = 0L;
-                    long gc0 = GC.GetTotalMemory(true);
+                    long allocS0 = GC.GetAllocatedBytesForCurrentThread();
                     Stopwatch swS = Stopwatch.StartNew();
                     syncSampler.AppendCellRangeProgressive(0, side, 0, side, 0f, 1f, syncBatch, ref sHas, ref sMin, ref sMax, ref cands, true);
                     swS.Stop();
-                    long gc1 = GC.GetTotalMemory(false);
-                    syncTimes[r] = swS.Elapsed.TotalMilliseconds;
-                    syncGc[r] = Math.Max(0L, gc1 - gc0);
+                    long allocS1 = GC.GetAllocatedBytesForCurrentThread();
 
                     parBatch.Clear();
                     bool pHas = false; Vector3 pMin = Vector3.zero, pMax = Vector3.zero;
-                    long gc2 = GC.GetTotalMemory(true);
+                    long allocP0 = GC.GetAllocatedBytesForCurrentThread();
                     Stopwatch swP = Stopwatch.StartNew();
-                    parSampler.SampleRegionWithFallback(snap, 0, side, 0, side, 0f, 1f, true, parBatch, ref pHas, ref pMin, ref pMax, out _);
+                    parSampler.SampleRegionWithFallback(snap, 0, side, 0, side, 0f, 1f, true, parBatch, ref pHas, ref pMin, ref pMax, out bool usedBurst);
                     swP.Stop();
-                    long gc3 = GC.GetTotalMemory(false);
-                    parTimes[r] = swP.Elapsed.TotalMilliseconds;
-                    parGc[r] = Math.Max(0L, gc3 - gc2);
+                    long allocP1 = GC.GetAllocatedBytesForCurrentThread();
+
+                    syncTimesByReg[idx][r] = swS.Elapsed.TotalMilliseconds;
+                    parTimesByReg[idx][r] = swP.Elapsed.TotalMilliseconds;
+                    syncAllocByReg[idx][r] = Math.Max(0L, allocS1 - allocS0);
+                    parAllocByReg[idx][r] = Math.Max(0L, allocP1 - allocP0);
+                    if (usedBurst) burstValidRuns[idx]++;
+
+                    int maxPerCellEst = Mathf.CeilToInt(syncSampler.BaseClumpsPerSquareMeter) + 2;
+                    long nativeTempEst = (long)Mathf.Max(64, side * side * maxPerCellEst) * sampleStructSize;
+                    nativeTempBytesByReg[idx] = nativeTempEst;
+
+                    csv.AppendFormat(
+                        inv,
+                        "{0},{1},{2},{3},{4:F3},{5:F3},{6},{7},{8},{9}\n",
+                        r, side, chunks, syncBatch.Count,
+                        syncTimesByReg[idx][r], parTimesByReg[idx][r],
+                        usedBurst ? 1 : 0,
+                        syncAllocByReg[idx][r], parAllocByReg[idx][r], nativeTempEst);
 
                     if (r == 0)
                     {
-                        sampleCount = syncBatch.Count;
+                        sampleCounts[idx] = syncBatch.Count;
                         GrassDistributionSampler.SortSamplesByCellAndAttempt(syncBatch);
                         GrassDistributionSampler.SortSamplesByCellAndAttempt(parBatch);
-                        divergences = Math.Abs(syncBatch.Count - parBatch.Count);
+                        int div = Math.Abs(syncBatch.Count - parBatch.Count);
+                        float maxErr = 0f;
                         int n = Math.Min(syncBatch.Count, parBatch.Count);
                         for (int i = 0; i < n; i++)
                         {
@@ -151,29 +190,23 @@ public static class Sprint09ValidationExporter
                                 syncBatch[i].SourceAttemptIndex != parBatch[i].SourceAttemptIndex ||
                                 syncBatch[i].BladeTypeIndex != parBatch[i].BladeTypeIndex)
                             {
-                                divergences++;
+                                div++;
                             }
                             float d = Vector3.Distance(syncBatch[i].RootWorldPosition, parBatch[i].RootWorldPosition);
-                            if (d > maxPosErrMeters) maxPosErrMeters = d;
+                            if (d > maxErr) maxErr = d;
                         }
+                        divergencesByReg[idx] = div;
+                        maxPosErrByReg[idx] = maxErr;
                     }
                 }
-
-                Array.Sort(syncTimes);
-                Array.Sort(parTimes);
-                Array.Sort(syncGc);
-                Array.Sort(parGc);
-
-                double medSync = syncTimes[runs / 2];
-                double medPar = parTimes[runs / 2];
-                double speedup = medPar > 0.0001 ? (medSync / medPar) : 1.0;
-
-                md.AppendLine($"| `{side} × {side} m` (`{chunks}` chunks) | `{sampleCount:N0}` | `{medSync.ToString("F2", pt)}` | **`{medPar.ToString("F2", pt)}`** | **`{speedup.ToString("F2", pt)}×`** | `{(syncGc[runs / 2] / 1024.0).ToString("F1", pt)}` | `{(parGc[runs / 2] / 1024.0).ToString("F1", pt)}` | **`{divergences}`** | **`{(maxPosErrMeters * 1000f).ToString("F4", pt)}`** |");
             }
 
-            // Latência até 1 chunk (32×32 m) ficar pronto para upload na GPU
+            File.WriteAllText(Path.Combine(OutputDir, "sync-vs-parallel-raw.csv"), csv.ToString(), Encoding.UTF8);
+
+            // Latência de amostragem + cópia de 1 chunk (32×32 m) em 20 execuções
             double[] latSync = new double[runs];
             double[] latPar = new double[runs];
+            int latBurstValid = 0;
             for (int r = 0; r < runs; r++)
             {
                 syncBatch.Clear();
@@ -186,23 +219,74 @@ public static class Sprint09ValidationExporter
                 parBatch.Clear();
                 bool pHas = false; Vector3 pMin = Vector3.zero, pMax = Vector3.zero;
                 Stopwatch sw2 = Stopwatch.StartNew();
-                parSampler.SampleRegionWithFallback(snap, 64, 96, 64, 96, 0f, 1f, true, parBatch, ref pHas, ref pMin, ref pMax, out _);
+                parSampler.SampleRegionWithFallback(snap, 64, 96, 64, 96, 0f, 1f, true, parBatch, ref pHas, ref pMin, ref pMax, out bool ub);
                 sw2.Stop();
                 latPar[r] = sw2.Elapsed.TotalMilliseconds;
+                if (ub) latBurstValid++;
             }
-            Array.Sort(latSync);
-            Array.Sort(latPar);
+
+            StringBuilder md = new StringBuilder(4096);
+            md.AppendLine("# Benchmark Controlado Síncrono vs. Jobs + Burst — Sprint 09");
+            md.AppendLine();
+            md.AppendLine($"- **Cena:** `CampoMultibioma.unity` (`{proc.TerrainWidth} × {proc.TerrainHeight} m`, `{species.Count}` espécies com habitats compilados, `ProgressiveV2`, `WorldMeters`, seed `42`).");
+            md.AppendLine($"- **Protocolo:** buffers gerenciados pré-dimensionados (`{preAllocCapacity:N0}` slots), aquecimento completo em `256 × 256 m`, **`{runs}` execuções independentes** por região em ordem alternada, validação estrita de `out bool usedBurst` (sem fallback silencioso) e medições individuais exportadas em [`sync-vs-parallel-raw.csv`](./sync-vs-parallel-raw.csv).");
+            md.AppendLine($"- **Tolerância de posição documentada antes do teste:** `{GrassParallelSampler.DocumentedMaxPositionToleranceMeters * 1000f:F1} mm` (`{GrassParallelSampler.DocumentedMaxPositionToleranceMeters:F4} m`).");
+            md.AppendLine($"- **Memória residente do snapshot (`TerrainNativeSnapshot`):** `{(snap.EstimatedNativeBytes / (1024f * 1024f)).ToString("F2", pt)} MiB` (extração inicial `{swSnap.Elapsed.TotalMilliseconds.ToString("F2", pt)} ms`); atualização regional `16 × 16 m` (`HeightSculpt`, `{reg.AffectedChunkCount}` chunk(s)) em **`{swPatch.Elapsed.TotalMilliseconds.ToString("F3", pt)} ms`** (`0` realocações).");
+            md.AppendLine();
+            md.AppendLine("## Comparação Síncrono vs. Paralelo (`20` execuções · P50 / P95)");
+            md.AppendLine();
+            md.AppendLine("| Região (chunks `32×32 m`) | Amostras | Burst válidas | Síncrono P50 / P95 (ms) | Burst P50 / P95 (ms) | Speedup (P50) | GC Alloc Síncrono (B) | GC Alloc Burst (B) | Native Temp (KiB) | Divergências | Erro máx. (mm) |");
+            md.AppendLine("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|");
+
+            for (int i = 0; i < regionSizes.Length; i++)
+            {
+                int side = Mathf.Min(regionSizes[i], Mathf.Min(proc.TerrainWidth, proc.TerrainHeight));
+                int chunks = Mathf.CeilToInt(side / 32f) * Mathf.CeilToInt(side / 32f);
+                double sP50 = Percentile(syncTimesByReg[i], 0.50);
+                double sP95 = Percentile(syncTimesByReg[i], 0.95);
+                double pP50 = Percentile(parTimesByReg[i], 0.50);
+                double pP95 = Percentile(parTimesByReg[i], 0.95);
+                double speedup = pP50 > 0.0001 ? (sP50 / pP50) : 1.0;
+                long sGcP50 = PercentileLong(syncAllocByReg[i], 0.50);
+                long pGcP50 = PercentileLong(parAllocByReg[i], 0.50);
+                double nativeKiB = nativeTempBytesByReg[i] / 1024.0;
+
+                md.AppendLine($"| `{side} × {side} m` (`{chunks}` chunks) | `{sampleCounts[i]:N0}` | `{burstValidRuns[i]}/{runs}` | `{sP50.ToString("F2", pt)} / {sP95.ToString("F2", pt)}` | **`{pP50.ToString("F2", pt)} / {pP95.ToString("F2", pt)}`** | **`{speedup.ToString("F2", pt)}×`** | `{sGcP50:N0}` | **`{pGcP50:N0}`** | `{nativeKiB.ToString("F0", pt)}` | **`{divergencesByReg[i]}`** | **`{(maxPosErrByReg[i] * 1000f).ToString("F4", pt)}`** |");
+            }
+
+            double latSP50 = Percentile(latSync, 0.50);
+            double latSP95 = Percentile(latSync, 0.95);
+            double latPP50 = Percentile(latPar, 0.50);
+            double latPP95 = Percentile(latPar, 0.95);
 
             md.AppendLine();
-            md.AppendLine("## Latência até 1 Chunk (`32 × 32 m`) Ficar Pronto para Visibilidade");
+            md.AppendLine("## Latência de Amostragem + Cópia de 1 Chunk (`32 × 32 m`, `20` execuções)");
             md.AppendLine();
-            md.AppendLine($"- **Síncrono (mediana de 5):** `{latSync[runs / 2].ToString("F3", pt)} ms`");
-            md.AppendLine($"- **Jobs + Burst paralelo (mediana de 5):** **`{latPar[runs / 2].ToString("F3", pt)} ms`** (`{(latSync[runs / 2] / Math.Max(0.001, latPar[runs / 2])).ToString("F2", pt)}×` mais rápido)");
+            md.AppendLine("> Nota metodológica: mede exclusivamente amostragem + ordenação + cópia para a thread principal; a latência ponta a ponta (solicitação → fila → upload GPU → primeira renderização) será medida na **Sprint 10**.");
+            md.AppendLine();
+            md.AppendLine($"- **Síncrono (P50 / P95):** `{latSP50.ToString("F3", pt)} / {latSP95.ToString("F3", pt)} ms`");
+            md.AppendLine($"- **Jobs + Burst paralelo (P50 / P95, `{latBurstValid}/{runs}` válidas):** **`{latPP50.ToString("F3", pt)} / {latPP95.ToString("F3", pt)} ms`** (**`{(latSP50 / Math.Max(0.001, latPP50)).ToString("F2", pt)}×`** mais rápido no P50)");
 
             File.WriteAllText(Path.Combine(OutputDir, "sync-vs-parallel-benchmark.md"), md.ToString(), Encoding.UTF8);
         }
 
         snap.Dispose();
-        UnityEngine.Debug.Log("[Sprint09ValidationExporter] Benchmark Sprint 09 exportado com sucesso.");
+        UnityEngine.Debug.Log("[Sprint09ValidationExporter] Benchmark Sprint 09 (20 runs + CSV + GetAllocatedBytes) exportado com sucesso.");
+    }
+
+    private static double Percentile(double[] values, double p)
+    {
+        double[] copy = (double[])values.Clone();
+        Array.Sort(copy);
+        int idx = Mathf.Clamp((int)Math.Ceiling(p * copy.Length) - 1, 0, copy.Length - 1);
+        return copy[idx];
+    }
+
+    private static long PercentileLong(long[] values, double p)
+    {
+        long[] copy = (long[])values.Clone();
+        Array.Sort(copy);
+        int idx = Mathf.Clamp((int)Math.Ceiling(p * copy.Length) - 1, 0, copy.Length - 1);
+        return copy[idx];
     }
 }
