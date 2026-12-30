@@ -21,7 +21,7 @@ public sealed class GrassDemoHUD
         Action<string> onLoadScene,
         Action onToggleMode,
         Action<bool, float> onWindChanged,
-        Action<bool, float> onInteractionChanged)
+        Action<bool, float, float> onInteractionChanged)
     {
         if (!Visible)
             return;
@@ -32,7 +32,7 @@ public sealed class GrassDemoHUD
             ? "Ativa (esfera conectada)"
             : (status == GrassRuntimeControls.InteractionStatus.ArmedWaitingTarget ? "Habilitada (aguardando esfera)" : "Desabilitada");
 
-        GUI.Box(new Rect(14, 14, 380, 266), $"Terrain Procedural Grass · {Screen.width}×{Screen.height} · {smoothedFps:F0} FPS");
+        GUI.Box(new Rect(14, 14, 380, 290), $"Terrain Procedural Grass · {Screen.width}×{Screen.height} · {smoothedFps:F0} FPS");
         GUI.Label(new Rect(26, 38, 356, 20), $"Cena: {activeSceneName}  |  Modo: {modeLabel}");
 
         for (int i = 0; i < sceneNames.Length; i++)
@@ -54,21 +54,28 @@ public sealed class GrassDemoHUD
         if (newWind != runtimeControls.WindEnabled || Mathf.Abs(newWindStr - runtimeControls.WindStrength) > 0.005f)
             onWindChanged?.Invoke(newWind, newWindStr);
 
-        bool newInter = GUI.Toggle(new Rect(26, 150, 115, 20), runtimeControls.InteractionEnabled, " I: Colisão");
-        float newRadius = GUI.HorizontalSlider(new Rect(145, 154, 165, 16), runtimeControls.InteractionRadius, 1.0f, 5.0f);
+        bool newInter = GUI.Toggle(new Rect(26, 150, 115, 20), runtimeControls.InteractionEnabled, " I: Colisão (Raio)");
+        float newRadius = GUI.HorizontalSlider(new Rect(145, 154, 165, 16), runtimeControls.InteractionRadius, 0.5f, 8.0f);
         GUI.Label(new Rect(316, 150, 62, 20), $"{newRadius:F1}m");
-        if (newInter != runtimeControls.InteractionEnabled || Mathf.Abs(newRadius - runtimeControls.InteractionRadius) > 0.01f)
-            onInteractionChanged?.Invoke(newInter, newRadius);
 
-        GUI.Label(new Rect(26, 174, 356, 20), $"Colisão: {statusText}");
+        GUI.Label(new Rect(32, 174, 109, 20), "Força interação");
+        float newInterStr = GUI.HorizontalSlider(new Rect(145, 178, 165, 16), runtimeControls.InteractionStrength, 0f, 5.0f);
+        GUI.Label(new Rect(316, 174, 62, 20), $"{newInterStr:F2}");
+
+        if (newInter != runtimeControls.InteractionEnabled
+            || Mathf.Abs(newRadius - runtimeControls.InteractionRadius) > 0.01f
+            || Mathf.Abs(newInterStr - runtimeControls.InteractionStrength) > 0.01f)
+            onInteractionChanged?.Invoke(newInter, newRadius, newInterStr);
+
+        GUI.Label(new Rect(26, 198, 356, 20), $"Colisão: {statusText}");
 
         string controlsLine = mode == GrassDemoController.ControlMode.PlayerBall
             ? "WASD/Setas: rolar bola | Shift: correr | Espaço: pular"
             : "WASD/QE + Botão Direito: voar | Shift: rápido";
-        GUI.Label(new Rect(26, 198, 356, 20), controlsLine);
-        GUI.Label(new Rect(26, 218, 356, 20), mode == GrassDemoController.ControlMode.PlayerBall
+        GUI.Label(new Rect(26, 222, 356, 20), controlsLine);
+        GUI.Label(new Rect(26, 242, 356, 20), mode == GrassDemoController.ControlMode.PlayerBall
             ? "Botão Direito: girar câmera | Scroll: zoom"
             : "Pressione P para controlar a bola sobre o terreno");
-        GUI.Label(new Rect(26, 240, 356, 20), "Tab: ocultar HUD | Esc: sair");
+        GUI.Label(new Rect(26, 264, 356, 20), "Tab: ocultar HUD | Esc: sair");
     }
 }

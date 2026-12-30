@@ -151,13 +151,18 @@ public sealed class GrassDemoController : MonoBehaviour
 
     public void SetInteractionRuntime(bool enabled, float radius)
     {
+        SetInteractionRuntime(enabled, radius, -1f);
+    }
+
+    public void SetInteractionRuntime(bool enabled, float radius, float strength)
+    {
         if (enabled && BallController.BallTransform == null)
         {
             Camera cam = FreeCamera.ResolveCamera();
             Terrain terrain = Terrain.activeTerrain ?? FindFirstObjectByType<Terrain>();
             BallController.EnsureBallSpawned(cam, terrain);
         }
-        RuntimeControls.SetInteraction(BallController.BallTransform, enabled, radius);
+        RuntimeControls.SetInteraction(BallController.BallTransform, enabled, radius, strength);
     }
 
     /// <summary>
