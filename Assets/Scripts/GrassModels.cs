@@ -152,7 +152,8 @@ public enum GrassDebugVisualizationMode
     RootFill = 5,
     ExclusionMask = 6,
     CoverageMap = 7,
-    UnlitFinalColor = 8
+    UnlitFinalColor = 8,
+    LodTransitionHeatmap = 9
 }
 
 /// <summary>

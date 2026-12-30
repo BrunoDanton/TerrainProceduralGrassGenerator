@@ -962,6 +962,107 @@ public struct GrassLodBand
 }
 
 /// <summary>
+/// Configurações de LOD contínuo e transição individual por raiz na GPU (Sprint 07.1).
+/// Mantém chunks para streaming/culling e suaviza densidade, geometria e largura por raiz.
+/// </summary>
+[Serializable]
+public class GrassSmoothLodSettings
+{
+    [SerializeField] private bool _enabled = true;
+    [SerializeField] private bool _perRootDistance = true;
+    [SerializeField] private bool _deterministicDensityFade = true;
+    [SerializeField] private bool _geometryMorphing = true;
+    [SerializeField] private bool _continuousWidthCompensation = true;
+
+    [Range(0.05f, 0.50f)] [SerializeField] private float _transitionRatio = 0.25f;
+    [Range(0.5f, 10.0f)] [SerializeField] private float _minimumTransitionWidth = 2.0f;
+    [Range(2.0f, 40.0f)] [SerializeField] private float _maximumTransitionWidth = 20.0f;
+    [Range(0f, 0.5f)] [SerializeField] private float _rootDistanceJitter = 0.15f;
+    [Range(0.01f, 0.25f)] [SerializeField] private float _densityFadeSoftness = 0.08f;
+    [Range(0f, 1f)] [SerializeField] private float _widthCompensationStrength = 0.85f;
+
+    public bool Enabled { get => _enabled; set => _enabled = value; }
+    public bool PerRootDistance { get => _perRootDistance; set => _perRootDistance = value; }
+    public bool DeterministicDensityFade { get => _deterministicDensityFade; set => _deterministicDensityFade = value; }
+    public bool GeometryMorphing { get => _geometryMorphing; set => _geometryMorphing = value; }
+    public bool ContinuousWidthCompensation { get => _continuousWidthCompensation; set => _continuousWidthCompensation = value; }
+
+    public float TransitionRatio
+    {
+        get => Mathf.Clamp(_transitionRatio, 0.05f, 0.50f);
+        set => _transitionRatio = Mathf.Clamp(value, 0.05f, 0.50f);
+    }
+
+    public float MinimumTransitionWidth
+    {
+        get => Mathf.Clamp(_minimumTransitionWidth, 0.5f, 10.0f);
+        set => _minimumTransitionWidth = Mathf.Clamp(value, 0.5f, 10.0f);
+    }
+
+    public float MaximumTransitionWidth
+    {
+        get => Mathf.Clamp(_maximumTransitionWidth, MinimumTransitionWidth, 40.0f);
+        set => _maximumTransitionWidth = Mathf.Clamp(value, MinimumTransitionWidth, 40.0f);
+    }
+
+    public float RootDistanceJitter
+    {
+        get => Mathf.Clamp(_rootDistanceJitter, 0f, 0.5f);
+        set => _rootDistanceJitter = Mathf.Clamp(value, 0f, 0.5f);
+    }
+
+    public float DensityFadeSoftness
+    {
+        get => Mathf.Clamp(_densityFadeSoftness, 0.01f, 0.25f);
+        set => _densityFadeSoftness = Mathf.Clamp(value, 0.01f, 0.25f);
+    }
+
+    public float WidthCompensationStrength
+    {
+        get => Mathf.Clamp01(_widthCompensationStrength);
+        set => _widthCompensationStrength = Mathf.Clamp01(value);
+    }
+
+    public Vector4 ToFlagsVector()
+    {
+        return new Vector4(
+            _enabled ? 1f : 0f,
+            _perRootDistance ? 1f : 0f,
+            _deterministicDensityFade ? 1f : 0f,
+            _geometryMorphing ? 1f : 0f
+        );
+    }
+
+    public Vector4 ToParamsVector()
+    {
+        return new Vector4(
+            RootDistanceJitter,
+            DensityFadeSoftness,
+            WidthCompensationStrength,
+            _continuousWidthCompensation ? 1f : 0f
+        );
+    }
+
+    public GrassSmoothLodSettings Clone()
+    {
+        return new GrassSmoothLodSettings
+        {
+            _enabled = _enabled,
+            _perRootDistance = _perRootDistance,
+            _deterministicDensityFade = _deterministicDensityFade,
+            _geometryMorphing = _geometryMorphing,
+            _continuousWidthCompensation = _continuousWidthCompensation,
+            _transitionRatio = _transitionRatio,
+            _minimumTransitionWidth = _minimumTransitionWidth,
+            _maximumTransitionWidth = _maximumTransitionWidth,
+            _rootDistanceJitter = _rootDistanceJitter,
+            _densityFadeSoftness = _densityFadeSoftness,
+            _widthCompensationStrength = _widthCompensationStrength
+        };
+    }
+}
+
+/// <summary>
 /// Lista validada e editável de faixas de LOD de densidade residente, folhas por tufo e geometria.
 /// Suporta de 1 a 12 faixas preservando integralmente o preset legado de 5 faixas e adicionando o preset Campo Contínuo de 7 faixas.
 /// </summary>
@@ -980,6 +1081,18 @@ public class GrassLodSettings
     [Range(0f, 15f)] [SerializeField] private float _hysteresisMeters = 4f;
     [SerializeField] private GrassLodPreset _activePreset = GrassLodPreset.Legacy5Bands;
     [SerializeField] private GrassLodBand[] _bands = CreateDefaultBands();
+    [SerializeField] private GrassSmoothLodSettings _smoothLod = new GrassSmoothLodSettings();
+
+    public GrassSmoothLodSettings SmoothLod
+    {
+        get
+        {
+            if (_smoothLod == null)
+                _smoothLod = new GrassSmoothLodSettings();
+            return _smoothLod;
+        }
+        set => _smoothLod = value ?? new GrassSmoothLodSettings();
+    }
 
     public bool Enabled
     {
@@ -1147,7 +1260,8 @@ public class GrassLodSettings
             _enabled = _enabled,
             _hysteresisMeters = _hysteresisMeters,
             _activePreset = _activePreset,
-            _bands = copy
+            _bands = copy,
+            _smoothLod = SmoothLod.Clone()
         };
     }
 
@@ -1336,9 +1450,243 @@ public class GrassLodSettings
         float upper = bands[bandIndex].MaxDistance;
         float lower = bandIndex > 0 ? bands[bandIndex - 1].MaxDistance : 0f;
         float span = Mathf.Max(2f, upper - lower);
+        if (SmoothLod.Enabled)
+        {
+            ComputeSmoothTransitionWindow(bandIndex, out shrinkStart, out shrinkEnd);
+            return;
+        }
         float window = Mathf.Min(span * 0.45f, Mathf.Max(2.5f, _hysteresisMeters * 1.25f));
         shrinkStart = Mathf.Max(lower, upper - window);
         shrinkEnd = upper + Mathf.Min(2f, _hysteresisMeters * 0.5f);
+    }
+
+    /// <summary>
+    /// Calcula a janela parametrizada [transitionStart, transitionEnd] ao redor da fronteira bandIndex -> bandIndex+1.
+    /// </summary>
+    public void ComputeSmoothTransitionWindow(int bandIndex, out float transitionStart, out float transitionEnd)
+    {
+        GrassLodBand[] bands = Bands;
+        if (bandIndex < 0 || bandIndex >= bands.Length - 1)
+        {
+            transitionStart = 99999f;
+            transitionEnd = 99999f;
+            return;
+        }
+
+        GrassSmoothLodSettings sl = SmoothLod;
+        float lower = bandIndex > 0 ? bands[bandIndex - 1].MaxDistance : 0f;
+        float boundary = bands[bandIndex].MaxDistance;
+        float nextUpper = bands[bandIndex + 1].MaxDistance;
+
+        float prevSpan = Mathf.Max(1f, boundary - lower);
+        float nextSpan = Mathf.Max(1f, nextUpper - boundary);
+        float refSpan = Mathf.Min(prevSpan, nextSpan);
+        float fullWidth = Mathf.Clamp(refSpan * sl.TransitionRatio * 2f, sl.MinimumTransitionWidth, sl.MaximumTransitionWidth);
+        float halfWidth = fullWidth * 0.5f;
+
+        // Evita sobrepor o centro da faixa anterior ou seguinte
+        float maxBack = Mathf.Max(0.5f, prevSpan * 0.48f);
+        float maxFwd = Mathf.Max(0.5f, nextSpan * 0.48f);
+        transitionStart = Mathf.Max(lower, boundary - Mathf.Min(halfWidth, maxBack));
+        transitionEnd = Mathf.Min(nextUpper, boundary + Mathf.Min(halfWidth, maxFwd));
+        if (transitionEnd <= transitionStart + 0.05f)
+            transitionEnd = transitionStart + 0.05f;
+    }
+
+    /// <summary>
+    /// Seleção conservadora de faixa para um chunk: quando Smooth LOD está ativo, mantém a faixa mais detalhada
+    /// até que o ponto mais próximo do chunk ultrapasse o fim da janela de transição, evitando troca coletiva prematura.
+    /// </summary>
+    public int EvaluateBandIndexConservative(float chunkMinDistance, int previousBandIndex = -1)
+    {
+        if (!_enabled)
+            return 0;
+
+        if (!SmoothLod.Enabled)
+            return EvaluateBandIndex(chunkMinDistance, previousBandIndex);
+
+        GrassLodBand[] bands = Bands;
+        int chosen = bands.Length - 1;
+        for (int i = 0; i < bands.Length; i++)
+        {
+            if (i < bands.Length - 1)
+            {
+                ComputeSmoothTransitionWindow(i, out _, out float tEnd);
+                if (chunkMinDistance <= tEnd)
+                {
+                    chosen = i;
+                    break;
+                }
+            }
+            else
+            {
+                chosen = i;
+            }
+        }
+
+        if (previousBandIndex >= 0 && previousBandIndex < bands.Length && previousBandIndex != chosen)
+        {
+            float hyst = GetEffectiveHysteresisForBand(previousBandIndex);
+            float lowerBoundary = previousBandIndex > 0 ? bands[previousBandIndex - 1].MaxDistance : 0f;
+            float upperBoundary = bands[previousBandIndex].MaxDistance;
+            if (previousBandIndex < bands.Length - 1)
+                ComputeSmoothTransitionWindow(previousBandIndex, out _, out upperBoundary);
+            if (chunkMinDistance >= Mathf.Max(0f, lowerBoundary - hyst) && chunkMinDistance <= upperBoundary + hyst)
+                return previousBandIndex;
+        }
+
+        return chosen;
+    }
+
+    /// <summary>
+    /// Preenche arrays fixos (12 elementos, 0 alocações) com as janelas de transição e parâmetros de cada faixa para o shader.
+    /// bandParamsDest[i]        = (maxDist, densityFrac, geometryTier, widthMult)
+    /// transitionWindowsDest[i] = (transStart, transEnd, nextDensityFrac, nextGeometryTier)
+    /// </summary>
+    public int FillSmoothLodGpuBuffers(Vector4[] bandParamsDest, Vector4[] transitionWindowsDest, float maxWidthCap = GrassLodBand.MaxWidthCompensation)
+    {
+        if (bandParamsDest == null || transitionWindowsDest == null)
+            return 0;
+
+        GrassLodBand[] bands = Bands;
+        int count = Mathf.Min(bands.Length, Mathf.Min(bandParamsDest.Length, transitionWindowsDest.Length));
+        float cap = Mathf.Clamp(maxWidthCap, 1f, GrassLodBand.MaxWidthCompensation);
+
+        for (int i = 0; i < count; i++)
+        {
+            GrassLodBand b = bands[i];
+            bandParamsDest[i] = new Vector4(
+                b.MaxDistance,
+                b.SafeDrawDensityFraction,
+                b.GeometryTier,
+                Mathf.Clamp(b.WidthMultiplier, 1f, cap)
+            );
+
+            if (i < count - 1)
+            {
+                ComputeSmoothTransitionWindow(i, out float tStart, out float tEnd);
+                GrassLodBand next = bands[i + 1];
+                transitionWindowsDest[i] = new Vector4(tStart, tEnd, next.SafeDrawDensityFraction, next.GeometryTier);
+            }
+            else
+            {
+                transitionWindowsDest[i] = new Vector4(99999f, 99999f, b.SafeDrawDensityFraction, b.GeometryTier);
+            }
+        }
+
+        for (int i = count; i < bandParamsDest.Length; i++)
+        {
+            bandParamsDest[i] = count > 0 ? bandParamsDest[count - 1] : new Vector4(99999f, 1f, 0f, 1f);
+            transitionWindowsDest[i] = new Vector4(99999f, 99999f, 1f, 0f);
+        }
+
+        return count;
+    }
+
+    /// <summary>
+    /// Avaliação de referência na CPU idêntica ao shader HLSL (Sprint 07.1):
+    /// retorna densidade efetiva, visibilidade estocástica determinística, fator de geomorphing,
+    /// multiplicador contínuo de largura e calor de transição [0..1] para diagnóstico.
+    /// </summary>
+    public void EvaluateContinuousLodAtRoot(
+        float rootDistance,
+        float clumpRandom01,
+        int currentBandIndex,
+        float maxWidthCap,
+        out float effectiveDensity,
+        out float densityVisibility,
+        out float geomMorphBlend,
+        out float widthMultiplier,
+        out float transitionHeat)
+    {
+        GrassLodBand[] bands = Bands;
+        int count = bands.Length;
+        int curIdx = Mathf.Clamp(currentBandIndex, 0, Mathf.Max(0, count - 1));
+        GrassLodBand curBand = bands[curIdx];
+        GrassSmoothLodSettings sl = SmoothLod;
+
+        float cap = Mathf.Clamp(maxWidthCap, 1f, GrassLodBand.MaxWidthCompensation);
+        effectiveDensity = curBand.SafeDrawDensityFraction;
+        densityVisibility = 1f;
+        geomMorphBlend = 0f;
+        widthMultiplier = Mathf.Clamp(curBand.WidthMultiplier, 1f, cap);
+        transitionHeat = 0f;
+
+        if (!_enabled || !sl.Enabled || count <= 1)
+            return;
+
+        float d = Mathf.Max(0f, rootDistance);
+        float rand01 = Mathf.Clamp01(clumpRandom01);
+
+        // 1. Densidade contínua e calor de transição ao longo de todas as janelas
+        float contDensity = bands[0].SafeDrawDensityFraction;
+        float maxHeat = 0f;
+
+        for (int i = 0; i < count - 1; i++)
+        {
+            ComputeSmoothTransitionWindow(i, out float tStart, out float tEnd);
+            float winW = Mathf.Max(0.05f, tEnd - tStart);
+            float jitter = (rand01 - 0.5f) * 2f * winW * sl.RootDistanceJitter;
+            float u = SmoothStep01(tStart, tEnd, d + jitter);
+
+            float nextD = bands[i + 1].SafeDrawDensityFraction;
+            contDensity = Mathf.Lerp(contDensity, nextD, u);
+
+            // Sino suave de calor: 0 fora da transição, 1 no centro da transição (u = 0.5)
+            float bandHeat = 4f * u * (1f - u);
+            if (bandHeat > maxHeat)
+                maxHeat = bandHeat;
+
+            if (i == curIdx)
+            {
+                if (bands[i + 1].GeometryTier > curBand.GeometryTier && sl.GeometryMorphing)
+                {
+                    geomMorphBlend = u;
+                }
+            }
+        }
+
+        effectiveDensity = Mathf.Clamp(contDensity, 0.01f, 1f);
+        transitionHeat = Mathf.Clamp01(maxHeat);
+
+        // 2. Redução estocástica determinística sincronizada com a densidade da faixa atual
+        if (sl.DeterministicDensityFade)
+        {
+            float bandRefDens = Mathf.Max(0.001f, curBand.SafeDrawDensityFraction);
+            float relTarget = Mathf.Clamp01(effectiveDensity / bandRefDens);
+            if (relTarget >= 0.999f)
+            {
+                densityVisibility = 1f;
+            }
+            else if (relTarget <= 0.001f)
+            {
+                densityVisibility = 0f;
+            }
+            else
+            {
+                float halfSoft = Mathf.Max(0.005f, sl.DensityFadeSoftness * 0.5f);
+                densityVisibility = SmoothStep01(rand01 - halfSoft, rand01 + halfSoft, relTarget);
+            }
+        }
+
+        // 3. Compensação contínua de largura sincronizada com effectiveDensity
+        if (sl.ContinuousWidthCompensation)
+        {
+            float rsqrtComp = 1f / Mathf.Sqrt(Mathf.Max(effectiveDensity, 0.1f));
+            float continuousW = Mathf.Lerp(1f, Mathf.Clamp(rsqrtComp, 1f, cap), sl.WidthCompensationStrength);
+            widthMultiplier = Mathf.Clamp(Mathf.Max(EvaluateWidthMultiplier(d, cap), continuousW), 1f, cap);
+        }
+        else
+        {
+            widthMultiplier = EvaluateWidthMultiplier(d, cap);
+        }
+    }
+
+    private static float SmoothStep01(float edge0, float edge1, float x)
+    {
+        float span = Mathf.Max(0.0001f, edge1 - edge0);
+        float t = Mathf.Clamp01((x - edge0) / span);
+        return t * t * (3f - 2f * t);
     }
 }
 

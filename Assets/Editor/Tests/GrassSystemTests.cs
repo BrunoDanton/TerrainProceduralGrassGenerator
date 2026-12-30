@@ -5953,4 +5953,86 @@ public class GrassSystemTests
         if (grassLayer != null) Object.DestroyImmediate(grassLayer);
         if (roadLayer != null) Object.DestroyImmediate(roadLayer);
     }
+
+    [Test]
+    public void Sprint07_1_SmoothLod_PerRootDensityFade_Geomorphing_WidthCompensation_AndConservativeSelection()
+    {
+        GrassLodSettings lod = new GrassLodSettings();
+        lod.ApplyPreset(GrassLodPreset.LushField9Bands, targetFadeEnd: 250f, nearMultiplier: 1f);
+        lod.SmoothLod.Enabled = true;
+        lod.SmoothLod.PerRootDistance = true;
+        lod.SmoothLod.DeterministicDensityFade = true;
+        lod.SmoothLod.GeometryMorphing = true;
+        lod.SmoothLod.ContinuousWidthCompensation = true;
+        lod.SmoothLod.TransitionRatio = 0.25f;
+        lod.SmoothLod.MinimumTransitionWidth = 2f;
+        lod.SmoothLod.MaximumTransitionWidth = 20f;
+        lod.SmoothLod.RootDistanceJitter = 0.15f;
+        lod.SmoothLod.DensityFadeSoftness = 0.08f;
+        lod.SmoothLod.WidthCompensationStrength = 0.85f;
+
+        // 1. Janelas parametrizadas crescentes, positivas e dentro dos limites
+        for (int i = 0; i < lod.ActiveBandCount - 1; i++)
+        {
+            lod.ComputeSmoothTransitionWindow(i, out float tStart, out float tEnd);
+            float width = tEnd - tStart;
+            Assert.Greater(tEnd, tStart, $"Janela da faixa {i} deve ter tEnd > tStart.");
+            Assert.LessOrEqual(width, lod.SmoothLod.MaximumTransitionWidth + 1e-3f, $"Largura da faixa {i} excedeu o máximo.");
+            float boundary = lod.GetBand(i).MaxDistance;
+            Assert.LessOrEqual(tStart, boundary, $"tStart da faixa {i} deve iniciar antes ou na fronteira nominal.");
+            Assert.GreaterOrEqual(tEnd, boundary, $"tEnd da faixa {i} deve terminar na fronteira nominal ou depois dela.");
+        }
+
+        // 2. Seleção conservadora mantém faixa detalhada até que chunkMinDistance ultrapasse tEnd
+        lod.ComputeSmoothTransitionWindow(3, out _, out float band3End); // Fronteira 45 m (100% -> 65%)
+        Assert.AreEqual(3, lod.EvaluateBandIndexConservative(45f), "No limite nominal 45m, chunk ainda deve permanecer na faixa 3 (conservadora).");
+        Assert.AreEqual(3, lod.EvaluateBandIndexConservative(band3End - 0.1f), "Antes de tEnd, chunk deve permanecer na faixa 3.");
+        Assert.GreaterOrEqual(lod.EvaluateBandIndexConservative(band3End + 0.5f), 4, "Após tEnd, chunk pode descer para a faixa 4.");
+
+        // 3. Cobertura integral a 100% e redução estocástica determinística progressiva por raiz
+        lod.EvaluateContinuousLodAtRoot(10f, 0.99f, 1, 2.5f, out float dNear, out float visNear, out _, out _, out _);
+        Assert.AreEqual(1f, dNear, 1e-4f, "A 10m a densidade efetiva deve ser 100%.");
+        Assert.AreEqual(1f, visNear, 1e-4f, "Em densidade 100%, nenhuma folha pode encolher mesmo com clumpRandom01=0.99.");
+
+        // Na transição 3->4 (45m: 100% -> 65%), raízes com random alto somem antes das raízes com random baixo
+        lod.EvaluateContinuousLodAtRoot(46.5f, 0.20f, 3, 2.5f, out float dMidLow, out float visMidLow, out _, out float wMid, out float heatMid);
+        lod.EvaluateContinuousLodAtRoot(46.5f, 0.92f, 3, 2.5f, out float dMidHigh, out float visMidHigh, out _, out _, out _);
+        Assert.Less(dMidLow, 1f);
+        Assert.Greater(dMidLow, 0.60f);
+        Assert.AreEqual(1f, visMidLow, 1e-3f, "Raiz com random=0.20 deve permanecer 100% visível quando densidade > 0.65.");
+        Assert.Less(visMidHigh, 0.2f, "Raiz com random=0.92 deve encolher quando a densidade cai abaixo de 0.85.");
+        Assert.Greater(wMid, 1.05f, "Compensação contínua de largura deve aumentar ao reduzir densidade.");
+        Assert.Greater(heatMid, 0.5f, "Calor de transição deve ser alto próximo ao centro da janela.");
+
+        // Determinismo: chamadas repetidas com mesmos parâmetros retornam exatamente o mesmo resultado
+        lod.EvaluateContinuousLodAtRoot(46.5f, 0.92f, 3, 2.5f, out float dRep, out float visRep, out _, out float wRep, out float heatRep);
+        Assert.AreEqual(dMidHigh, dRep, 1e-6f);
+        Assert.AreEqual(visMidHigh, visRep, 1e-6f);
+        Assert.Greater(wRep, 1f);
+        Assert.GreaterOrEqual(heatRep, 0f);
+
+        // 4. Geomorphing monotônico 0 -> 1 na transição de GeometryTier (faixa 2 -> 3: tier 0 -> 1 em 25m)
+        lod.ComputeSmoothTransitionWindow(2, out float gStart, out float gEnd);
+        lod.EvaluateContinuousLodAtRoot(gStart - 4f, 0.5f, 2, 2.5f, out _, out _, out float morphBefore, out _, out float heatOutside);
+        lod.EvaluateContinuousLodAtRoot((gStart + gEnd) * 0.5f, 0.5f, 2, 2.5f, out _, out _, out float morphMid, out _, out float heatCenter);
+        lod.EvaluateContinuousLodAtRoot(gEnd + 4f, 0.5f, 2, 2.5f, out _, out _, out float morphAfter, out _, out _);
+        Assert.AreEqual(0f, morphBefore, 1e-4f);
+        Assert.AreEqual(0.5f, morphMid, 0.05f);
+        Assert.AreEqual(1f, morphAfter, 1e-4f);
+        Assert.AreEqual(0f, heatOutside, 1e-4f, "Fora da janela de transição o calor deve ser zero.");
+        Assert.AreEqual(1f, heatCenter, 0.05f, "No centro da janela de transição o calor deve ser máximo (1.0).");
+
+        // 5. Preenchimento dos buffers GPU com 0 alocações GC
+        Vector4[] bandParams = new Vector4[GrassLodSettings.MaxSupportedBands];
+        Vector4[] transWins = new Vector4[GrassLodSettings.MaxSupportedBands];
+        lod.FillSmoothLodGpuBuffers(bandParams, transWins, 2.5f); // aquecimento JIT
+        long gcBefore = System.GC.GetTotalMemory(false);
+        for (int k = 0; k < 200; k++)
+        {
+            int count = lod.FillSmoothLodGpuBuffers(bandParams, transWins, 2.5f);
+            Assert.AreEqual(9, count);
+        }
+        long gcAfter = System.GC.GetTotalMemory(false);
+        Assert.AreEqual(gcBefore, gcAfter, "FillSmoothLodGpuBuffers deve executar com 0 bytes de alocação GC.");
+    }
 }

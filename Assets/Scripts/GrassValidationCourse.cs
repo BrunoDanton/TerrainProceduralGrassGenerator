@@ -115,6 +115,7 @@ public class GrassValidationCourse : MonoBehaviour
     private string _cliExportDirectory;
     private bool _quitOnComplete;
     private GrassLodBenchmarkRegime _activeLodRegime = GrassLodBenchmarkRegime.SceneDefault;
+    private int _smoothLodOverride = -1; // -1 = default da cena, 0 = desligado, 1 = ligado
 
     public bool IsRunning => _isRunning;
     public bool IsCompleted => !_isRunning && _samples.Count > 0;
@@ -200,6 +201,7 @@ public class GrassValidationCourse : MonoBehaviour
         int framesPerSeg = 40;
         int settleCap = 2400;
         GrassLodBenchmarkRegime lodRegime = GrassLodBenchmarkRegime.SceneDefault;
+        int smoothOverride = -1;
 
         for (int i = 0; i < args.Length; i++)
         {
@@ -217,6 +219,8 @@ public class GrassValidationCourse : MonoBehaviour
                 int.TryParse(args[++i], out settleCap);
             else if (string.Equals(args[i], "-lodRegime", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
                 Enum.TryParse(args[++i], ignoreCase: true, out lodRegime);
+            else if (string.Equals(args[i], "-smoothLod", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+                int.TryParse(args[++i], out smoothOverride);
         }
 
         if (!runCourse)
@@ -228,6 +232,7 @@ public class GrassValidationCourse : MonoBehaviour
         course._cliExportDirectory = outputDir;
         course._quitOnComplete = quitAfter;
         course._activeLodRegime = lodRegime;
+        course._smoothLodOverride = smoothOverride;
         course.Configure(null, null, warmupFrames: warmup, framesPerSegment: framesPerSeg, outputSubfolder: "devbuild-course", maxInitialSettleFrames: settleCap);
         course.BeginCourse();
     }
@@ -286,7 +291,14 @@ public class GrassValidationCourse : MonoBehaviour
 
         if (_controller != null && _activeLodRegime != GrassLodBenchmarkRegime.SceneDefault)
         {
+            if (_smoothLodOverride >= 0)
+                _controller.LodSettings.SmoothLod.Enabled = _smoothLodOverride > 0;
             ApplyLodBenchmarkRegime(_controller, _activeLodRegime);
+        }
+        else if (_controller != null && _smoothLodOverride >= 0)
+        {
+            _controller.LodSettings.SmoothLod.Enabled = _smoothLodOverride > 0;
+            _controller.SyncShaderProperties();
         }
         else if (_controller != null && !_controller.IsIndirectActive && _controller.ActiveChunks.Count == 0)
         {

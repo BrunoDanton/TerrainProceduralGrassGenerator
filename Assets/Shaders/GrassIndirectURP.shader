@@ -64,6 +64,9 @@ Shader "Grass/IndirectURP"
         _BladeTwistDegrees ("Blade Twist Degrees", Range(0, 120)) = 0
         _BladeTwistVariation ("Blade Twist Variation", Range(0, 1)) = 0.35
         _LayerFadeRange ("Enrichment Layer Fade Range", Vector) = (99999, 99999, 0, 0)
+        _SmoothLodFlags ("Smooth LOD Flags (Enable, PerRoot, DensityFade, GeomMorph)", Vector) = (1, 1, 1, 1)
+        _SmoothLodParams ("Smooth LOD Params (Jitter, Softness, WidthStrength, ContWidth)", Vector) = (0.15, 0.08, 0.85, 1)
+        _SmoothLodBandCount ("Smooth LOD Band Count", Float) = 0
     }
 
     SubShader
@@ -119,6 +122,8 @@ Shader "Grass/IndirectURP"
         float4 _GrassSpeciesVariationParams[16]; // x=regStr, y=clumpStr, z=bladeStr, w=validFlag
         float4 _GrassSpeciesShapeParams[16];     // x=curvature, y=maxTwistDeg, z=stiffness, w=useCustomShape
         float4 _LodWidthCurvePoints[12];         // x=bandMidDist, y=widthMult, z=bandLower, w=bandUpper
+        float4 _LodSmoothBandParams[12];         // x=maxDist, y=densityFrac, z=geomTier, w=widthMult
+        float4 _LodSmoothTransitionWindows[12];  // x=transStart, y=transEnd, z=nextDensityFrac, w=nextGeomTier
 
         CBUFFER_START(UnityPerMaterial)
             float _Smoothness;
@@ -177,7 +182,91 @@ Shader "Grass/IndirectURP"
             float _BladeTwistDegrees;
             float _BladeTwistVariation;
             float4 _LayerFadeRange;
+            float4 _SmoothLodFlags;
+            float4 _SmoothLodParams;
+            float _SmoothLodBandCount;
         CBUFFER_END
+
+        void EvaluateSmoothLodForRoot(
+            float rootDist,
+            float clumpRandom01,
+            float currentBandF,
+            out float outEffectiveDensity,
+            out float outDensityVis,
+            out float outGeomMorph,
+            out float outMorphTargetTier,
+            out float outContinuousWidth,
+            out float outTransitionHeat)
+        {
+            int count = min(12, (int)round(_SmoothLodBandCount));
+            int curIdx = clamp((int)round(currentBandF), 0, max(0, count - 1));
+            float maxCap = clamp(_MaxWidthMultiplier, 1.0, 2.5);
+
+            outEffectiveDensity = 1.0;
+            outDensityVis = 1.0;
+            outGeomMorph = 0.0;
+            outMorphTargetTier = 0.0;
+            outContinuousWidth = 1.0;
+            outTransitionHeat = 0.0;
+
+            if (_SmoothLodFlags.x < 0.5 || count <= 1)
+                return;
+
+            float d = max(0.0, rootDist);
+            float rand01 = saturate(clumpRandom01);
+            float jitterRatio = saturate(_SmoothLodParams.x);
+            float contDensity = _LodSmoothBandParams[0].y;
+            float curBandGeomTier = _LodSmoothBandParams[curIdx].z;
+            float curBandRefDensity = max(0.001, _LodSmoothBandParams[curIdx].y);
+            float maxHeat = 0.0;
+
+            [loop]
+            for (int i = 0; i < count - 1; i++)
+            {
+                float4 win = _LodSmoothTransitionWindows[i];
+                float winW = max(0.05, win.y - win.x);
+                float jitter = (rand01 - 0.5) * 2.0 * winW * jitterRatio;
+                float u = smoothstep(win.x, win.y, d + jitter);
+
+                contDensity = lerp(contDensity, win.z, u);
+
+                float bandHeat = 4.0 * u * (1.0 - u);
+                maxHeat = max(maxHeat, bandHeat);
+
+                if (i == curIdx && _SmoothLodFlags.w > 0.5 && win.w > curBandGeomTier + 0.5)
+                {
+                    outGeomMorph = u;
+                    outMorphTargetTier = win.w;
+                }
+            }
+
+            outEffectiveDensity = clamp(contDensity, 0.01, 1.0);
+            outTransitionHeat = saturate(maxHeat);
+
+            if (_SmoothLodFlags.z > 0.5)
+            {
+                float relTarget = saturate(outEffectiveDensity / curBandRefDensity);
+                if (relTarget >= 0.999)
+                {
+                    outDensityVis = 1.0;
+                }
+                else if (relTarget <= 0.001)
+                {
+                    outDensityVis = 0.0;
+                }
+                else
+                {
+                    float halfSoft = max(0.005, _SmoothLodParams.y * 0.5);
+                    outDensityVis = smoothstep(rand01 - halfSoft, rand01 + halfSoft, relTarget);
+                }
+            }
+
+            if (_SmoothLodParams.w > 0.5)
+            {
+                float rsqrtComp = rsqrt(max(outEffectiveDensity, 0.1));
+                outContinuousWidth = lerp(1.0, clamp(rsqrtComp, 1.0, maxCap), saturate(_SmoothLodParams.z));
+            }
+        }
 
         float EvaluateDistanceWidthMultiplier(float dist)
         {
@@ -299,6 +388,7 @@ Shader "Grass/IndirectURP"
             float cameraDistanceXZ;
             float profileIndexF;
             float isRootFill;
+            float lodTransitionHeat;
         };
 
         ReconstructedBladeVertex ReconstructGrassVertex(
@@ -335,23 +425,49 @@ Shader "Grass/IndirectURP"
 
             // Métrica de distância unificada com Culling, Streaming, LOD e Terrain (0 = 3D, 1 = Horizontal XZ)
             float3 cameraWS = GetAbsolutePositionWS(GetCameraPositionWS());
-            float dist3D = distance(cameraWS, bladeRootWS);
-            float distXZ = length(bladeRootWS.xz - cameraWS.xz);
+            float3 lodEvalPosWS = lerp(inst.pivotWS, bladeRootWS, step(0.5, _SmoothLodFlags.y));
+            float dist3D = distance(cameraWS, lodEvalPosWS);
+            float distXZ = length(lodEvalPosWS.xz - cameraWS.xz);
             float metricDist = lerp(dist3D, distXZ, step(0.5, _UseHorizontalDistanceMetric));
 
+            // 0. LOD contínuo por raiz (Sprint 07.1): densidade estocástica, geomorphing e largura contínua
+            float effDensity, densityVis, geomMorph, morphTargetTier, continuousWidth, transitionHeat;
+            EvaluateSmoothLodForRoot(
+                metricDist,
+                inst.clumpRandom01,
+                _CurrentLodBand,
+                effDensity,
+                densityVis,
+                geomMorph,
+                morphTargetTier,
+                continuousWidth,
+                transitionHeat
+            );
+
             // 1. Compensação de largura lateral relativa ao centro de cada seção (preserva raiz, altura e afilamento)
-            float widthMult = lerp(EvaluateDistanceWidthMultiplier(metricDist), 1.0, isFill);
+            float curveWidth = EvaluateDistanceWidthMultiplier(metricDist);
+            float maxCap = clamp(_MaxWidthMultiplier, 1.0, 2.5);
+            float targetWidth = (_SmoothLodFlags.x > 0.5 && _SmoothLodParams.w > 0.5)
+                ? clamp(max(curveWidth, continuousWidth), 1.0, maxCap)
+                : curveWidth;
+            float widthMult = lerp(targetWidth, 1.0, isFill);
             float3 scaledLateral = lateralAndSeg.xyz * widthMult;
             float3 sectionCenter = localPos - lateralAndSeg.xyz;
             float3 shapedLocalNormal = localNormal;
 
-            // 2. Curva quadrática de Bézier + torção axial progressiva em torno da tangente local (Sprint 06)
+            // 2. Curva quadrática de Bézier + torção axial progressiva + geomorphing contínuo (Sprints 06 e 07.1)
             //    Raiz estritamente fixa em t=0; padrão 0 preserva perfis antigos; 1 triângulo conserva silhueta simples.
             float4 spShape = _GrassSpeciesShapeParams[min(inst.profileIndex, 15u)];
             float useSpShape = step(0.5, spShape.w);
             float effCurvStrength = lerp(_BladeCurvatureStrength, spShape.x, useSpShape);
             float effTwistDeg = lerp(_BladeTwistDegrees, spShape.y, useSpShape);
             float stiffnessFactor = 1.0 - saturate(spShape.z) * 0.75;
+
+            // Geomorphing: atenua progressivamente curvatura/torção nas seções intermediárias antes da troca de malha
+            float morphShapeTarget = morphTargetTier >= 1.5 ? 0.0 : 0.45;
+            float morphShapeScale = lerp(1.0, morphShapeTarget, geomMorph);
+            effCurvStrength *= morphShapeScale;
+            effTwistDeg *= morphShapeScale;
 
             float isSegmented = step(0.5, lateralAndSeg.w) * (1.0 - isFill);
             float bladeHeight = max(0.0, curveFrame.w);
@@ -471,7 +587,7 @@ Shader "Grass/IndirectURP"
             float fadeT = smoothstep(startD, endD, metricDist + shift);
             float fadeScale = lerp(1.0, 1.0 - fadeT, saturate(_DistanceFadeEnabled));
 
-            float combinedScale = fadeScale * outgoingScale * layerScale;
+            float combinedScale = fadeScale * outgoingScale * layerScale * densityVis;
             float3 finalWS = bladeRootWS + (deformedWS - bladeRootWS) * combinedScale;
 
             ReconstructedBladeVertex OUT;
@@ -485,6 +601,7 @@ Shader "Grass/IndirectURP"
             OUT.cameraDistanceXZ = metricDist;
             OUT.profileIndexF = float(min(inst.profileIndex, 15u));
             OUT.isRootFill = isFill;
+            OUT.lodTransitionHeat = transitionHeat;
             return OUT;
         }
         ENDHLSL
@@ -554,7 +671,7 @@ Shader "Grass/IndirectURP"
                 OUT.vertexColor = v.vertexColor;
                 OUT.extra = float4(v.cameraDistance3D, v.clumpRandom01, ComputeFogFactor(OUT.positionCS.z), v.bladeRandom01);
                 OUT.vertexSH = SampleSHVertex(v.normalWS);
-                OUT.extra2 = float4(v.profileIndexF, v.cameraDistanceXZ, v.isRootFill, 0.0);
+                OUT.extra2 = float4(v.profileIndexF, v.cameraDistanceXZ, v.isRootFill, v.lodTransitionHeat);
 
                 #if defined(REQUIRES_VERTEX_SHADOW_COORD_INTERPOLATOR)
                     OUT.shadowCoord = TransformWorldToShadowCoord(GetCameraRelativePositionWS(v.positionWS));
@@ -644,6 +761,18 @@ Shader "Grass/IndirectURP"
                     occlusion,
                     finalNormalWS
                 );
+
+                if (_DebugVisualizationMode >= 8.5 && _DebugVisualizationMode < 9.5)
+                {
+                    float heat = saturate(IN.extra2.w);
+                    float3 stableCol = float3(0.06, 0.22, 0.30);
+                    float3 midCol = float3(0.98, 0.85, 0.12);
+                    float3 peakCol = float3(0.98, 0.16, 0.38);
+                    float3 heatCol = heat < 0.5
+                        ? lerp(stableCol, midCol, heat * 2.0)
+                        : lerp(midCol, peakCol, (heat - 0.5) * 2.0);
+                    return half4(heatCol, 1.0);
+                }
 
                 if (_DebugVisualizationMode > 0.5)
                 {

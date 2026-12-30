@@ -1057,7 +1057,7 @@ public class GrassIndirectRenderer : IDisposable
             if (useLod && !h.IsEnrichmentLayer)
             {
                 float dist = Mathf.Sqrt(sqrDist);
-                lodBand = Mathf.Clamp(lodSettings.EvaluateBandIndex(dist, h.ResidentLodBand), 0, bandCount - 1);
+                lodBand = Mathf.Clamp(lodSettings.EvaluateBandIndexConservative(dist, h.ResidentLodBand), 0, bandCount - 1);
                 if (lodBand != h.ResidentLodBand)
                 {
                     h.ResidentLodBand = lodBand;

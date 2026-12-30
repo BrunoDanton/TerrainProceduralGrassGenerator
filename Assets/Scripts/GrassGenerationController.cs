@@ -214,6 +214,11 @@ public class GrassGenerationController : MonoBehaviour
     private static readonly int _bladeTwistDegreesId = Shader.PropertyToID("_BladeTwistDegrees");
     private static readonly int _bladeTwistVariationId = Shader.PropertyToID("_BladeTwistVariation");
     private static readonly int _speciesShapeParamsId = Shader.PropertyToID("_GrassSpeciesShapeParams");
+    private static readonly int _smoothLodFlagsId = Shader.PropertyToID("_SmoothLodFlags");
+    private static readonly int _smoothLodParamsId = Shader.PropertyToID("_SmoothLodParams");
+    private static readonly int _smoothLodBandCountId = Shader.PropertyToID("_SmoothLodBandCount");
+    private static readonly int _lodSmoothBandParamsId = Shader.PropertyToID("_LodSmoothBandParams");
+    private static readonly int _lodSmoothTransitionWindowsId = Shader.PropertyToID("_LodSmoothTransitionWindows");
 
     public const string ContinuousTerrainShaderName = "Grass/TerrainContinuousLit";
 
@@ -267,6 +272,8 @@ public class GrassGenerationController : MonoBehaviour
     private readonly Vector4[] _speciesVariationParamsBuffer = new Vector4[GrassPaletteLutBuilder.MaxSupportedSpecies];
     private readonly Vector4[] _speciesShapeParamsBuffer = new Vector4[GrassPaletteLutBuilder.MaxSupportedSpecies];
     private readonly Vector4[] _widthCurvePointsBuffer = new Vector4[GrassLodSettings.MaxSupportedBands];
+    private readonly Vector4[] _smoothLodBandParamsBuffer = new Vector4[GrassLodSettings.MaxSupportedBands];
+    private readonly Vector4[] _smoothLodTransitionWindowsBuffer = new Vector4[GrassLodSettings.MaxSupportedBands];
     private readonly Plane[] _streamingFrustumPlanes = new Plane[6];
     private Vector3 _prevRuntimeCamPos;
     private bool _hasPrevRuntimeCamPos;
@@ -2066,6 +2073,9 @@ public class GrassGenerationController : MonoBehaviour
 
         // 1. Aplica ao material indireto e aos MaterialPropertyBlocks dos blocos (isola múltiplos terrenos compartilhando o mesmo material indireto)
         int widthCurveCount = LodSettings.FillWidthCurvePoints(_widthCurvePointsBuffer, _maxWidthMultiplier);
+        int smoothBandCount = LodSettings.FillSmoothLodGpuBuffers(_smoothLodBandParamsBuffer, _smoothLodTransitionWindowsBuffer, _maxWidthMultiplier);
+        Vector4 smoothLodFlags = LodSettings.Enabled ? LodSettings.SmoothLod.ToFlagsVector() : Vector4.zero;
+        Vector4 smoothLodParams = LodSettings.SmoothLod.ToParamsVector();
 
         // Preenche parâmetros de curvatura, torção máxima e rigidez por espécie (Sprint 06)
         for (int i = 0; i < _speciesShapeParamsBuffer.Length; i++)
@@ -2103,6 +2113,11 @@ public class GrassGenerationController : MonoBehaviour
             indMat.SetFloat(_bladeCurvatureVariationId, _bladeCurvatureVariation);
             indMat.SetFloat(_bladeTwistDegreesId, _bladeTwistDegrees);
             indMat.SetFloat(_bladeTwistVariationId, _bladeTwistVariation);
+            indMat.SetVector(_smoothLodFlagsId, smoothLodFlags);
+            indMat.SetVector(_smoothLodParamsId, smoothLodParams);
+            indMat.SetFloat(_smoothLodBandCountId, smoothBandCount);
+            indMat.SetVectorArray(_lodSmoothBandParamsId, _smoothLodBandParamsBuffer);
+            indMat.SetVectorArray(_lodSmoothTransitionWindowsId, _smoothLodTransitionWindowsBuffer);
 
             _indirectRenderer.ApplyTerrainPropertyBlock(mpb =>
             {
@@ -2120,6 +2135,11 @@ public class GrassGenerationController : MonoBehaviour
                 mpb.SetFloat(_bladeCurvatureVariationId, _bladeCurvatureVariation);
                 mpb.SetFloat(_bladeTwistDegreesId, _bladeTwistDegrees);
                 mpb.SetFloat(_bladeTwistVariationId, _bladeTwistVariation);
+                mpb.SetVector(_smoothLodFlagsId, smoothLodFlags);
+                mpb.SetVector(_smoothLodParamsId, smoothLodParams);
+                mpb.SetFloat(_smoothLodBandCountId, smoothBandCount);
+                mpb.SetVectorArray(_lodSmoothBandParamsId, _smoothLodBandParamsBuffer);
+                mpb.SetVectorArray(_lodSmoothTransitionWindowsId, _smoothLodTransitionWindowsBuffer);
             });
         }
 

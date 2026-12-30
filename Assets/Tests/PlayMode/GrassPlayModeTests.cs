@@ -989,4 +989,83 @@ public class GrassPlayModeTests
             DestroyTerrainBundle(terrainGo, td, layers, texs);
         }
     }
+
+    [UnityTest]
+    public IEnumerator Sprint07_1_PlayMode_SmoothLod_Compact16B_GpuSync_AndTransitionHeatmap()
+    {
+        CreateSlopedDisplacedTerrain(Vector3.zero, new Vector3(128f, 8f, 128f), out var terrainGo, out _, out var td, out var layers, out var texs);
+        GameObject camGo = new GameObject("Sprint07_1_Cam");
+        Camera cam = camGo.AddComponent<Camera>();
+        cam.tag = "MainCamera";
+        cam.clearFlags = CameraClearFlags.SolidColor;
+        cam.backgroundColor = Color.black;
+        camGo.transform.position = new Vector3(64f, 14f, 12f);
+        camGo.transform.LookAt(new Vector3(64f, 2f, 68f));
+
+        RenderTexture rt = null;
+        Texture2D readback = null;
+
+        try
+        {
+            GrassGenerationController ctrl = terrainGo.AddComponent<GrassGenerationController>();
+            ctrl.InjectDefaultTestData();
+            ctrl.SetReferenceCamera(cam);
+            var modeField = typeof(GrassGenerationController).GetField("_renderingMode", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+            var fmtField = typeof(GrassGenerationController).GetField("_instanceFormat", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+            var colorField = typeof(GrassGenerationController).GetField("_colorSourceMode", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+            var streamField = typeof(GrassGenerationController).GetField("_enableProximityStreaming", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+            modeField.SetValue(ctrl, GrassRenderingMode.IndirectInstanced);
+            fmtField.SetValue(ctrl, GrassInstanceFormat.Compact16Bytes);
+            colorField.SetValue(ctrl, GrassColorSourceMode.PalettePlusTerrain);
+            streamField.SetValue(ctrl, false);
+            ctrl.LodSettings.ApplyPreset(GrassLodPreset.LushField9Bands, targetFadeEnd: 120f, nearMultiplier: 1f);
+            ctrl.LodSettings.SmoothLod.Enabled = true;
+            ctrl.LodSettings.SmoothLod.PerRootDistance = true;
+            ctrl.LodSettings.SmoothLod.DeterministicDensityFade = true;
+            ctrl.LodSettings.SmoothLod.GeometryMorphing = true;
+            ctrl.LodSettings.SmoothLod.ContinuousWidthCompensation = true;
+            ctrl.GenerateGrass();
+
+            for (int f = 0; f < 5; f++) yield return null;
+
+            Material indMat = ctrl.IndirectRenderer.IndirectMaterial;
+            Assert.IsNotNull(indMat, "Material indireto deve estar inicializado.");
+            Assert.IsTrue(ctrl.IndirectRenderer.ActiveLayout.IsCompact16, "Deve operar no formato compacto de 16 bytes.");
+            Assert.AreEqual(new Vector4(1f, 1f, 1f, 1f), indMat.GetVector("_SmoothLodFlags"));
+            Assert.AreEqual(9f, indMat.GetFloat("_SmoothLodBandCount"), 1e-3f);
+            Assert.Greater(ctrl.LastGenerationMetrics.DrawnBlades, 0);
+
+            // Renderiza em modo diagnóstico LodTransitionHeatmap e confirma pixels ativos na GPU
+            var debugField = typeof(GrassGenerationController).GetField("_debugVisualizationMode", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+            debugField.SetValue(ctrl, GrassDebugVisualizationMode.LodTransitionHeatmap);
+            ctrl.SyncShaderProperties();
+            yield return null;
+
+            rt = new RenderTexture(128, 72, 24, RenderTextureFormat.ARGB32);
+            readback = new Texture2D(128, 72, TextureFormat.RGBA32, false);
+            cam.targetTexture = rt;
+            cam.Render();
+            RenderTexture.active = rt;
+            readback.ReadPixels(new Rect(0, 0, 128, 72), 0, 0);
+            readback.Apply();
+            RenderTexture.active = null;
+            cam.targetTexture = null;
+
+            Color[] pixels = readback.GetPixels();
+            int nonBlack = 0;
+            for (int i = 0; i < pixels.Length; i++)
+            {
+                if (pixels[i].r + pixels[i].g + pixels[i].b > 0.05f)
+                    nonBlack++;
+            }
+            Assert.Greater(nonBlack, 50, "Modo diagnóstico LodTransitionHeatmap deve renderizar vegetação visível na GPU.");
+        }
+        finally
+        {
+            if (rt != null) Object.Destroy(rt);
+            if (readback != null) Object.Destroy(readback);
+            Object.Destroy(camGo);
+            DestroyTerrainBundle(terrainGo, td, layers, texs);
+        }
+    }
 }

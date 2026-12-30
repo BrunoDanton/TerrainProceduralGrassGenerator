@@ -994,6 +994,30 @@ public class TerrainGrassGeneratorEditor : Editor
 
         SerializedProperty lodProp = serializedObject.FindProperty("_lodSettings");
         EditorGUILayout.PropertyField(lodProp, new GUIContent("LOD de densidade, folhas e geometria"), true);
+
+        SerializedProperty smoothProp = lodProp != null ? lodProp.FindPropertyRelative("_smoothLod") : null;
+        if (smoothProp != null)
+        {
+            EditorGUILayout.Space(4);
+            EditorGUILayout.BeginVertical(EditorStyles.helpBox);
+            EditorGUILayout.LabelField("LOD — Transições suaves (por raiz na GPU)", EditorStyles.boldLabel);
+            EditorGUILayout.PropertyField(smoothProp.FindPropertyRelative("_enabled"), new GUIContent("Enable Smooth LOD"));
+            using (new EditorGUI.DisabledScope(!smoothProp.FindPropertyRelative("_enabled").boolValue))
+            {
+                EditorGUILayout.PropertyField(smoothProp.FindPropertyRelative("_perRootDistance"), new GUIContent("Per Root Distance"));
+                EditorGUILayout.PropertyField(smoothProp.FindPropertyRelative("_deterministicDensityFade"), new GUIContent("Deterministic Density Fade"));
+                EditorGUILayout.PropertyField(smoothProp.FindPropertyRelative("_geometryMorphing"), new GUIContent("Geometry Morphing"));
+                EditorGUILayout.PropertyField(smoothProp.FindPropertyRelative("_continuousWidthCompensation"), new GUIContent("Continuous Width Compensation"));
+                EditorGUILayout.Space(2);
+                EditorGUILayout.PropertyField(smoothProp.FindPropertyRelative("_transitionRatio"), new GUIContent("Transition Ratio"));
+                EditorGUILayout.PropertyField(smoothProp.FindPropertyRelative("_minimumTransitionWidth"), new GUIContent("Minimum Transition Width (m)"));
+                EditorGUILayout.PropertyField(smoothProp.FindPropertyRelative("_maximumTransitionWidth"), new GUIContent("Maximum Transition Width (m)"));
+                EditorGUILayout.PropertyField(smoothProp.FindPropertyRelative("_rootDistanceJitter"), new GUIContent("Root Distance Jitter"));
+                EditorGUILayout.PropertyField(smoothProp.FindPropertyRelative("_densityFadeSoftness"), new GUIContent("Density Fade Softness"));
+                EditorGUILayout.PropertyField(smoothProp.FindPropertyRelative("_widthCompensationStrength"), new GUIContent("Width Compensation"));
+            }
+            EditorGUILayout.EndVertical();
+        }
         if (_controller.RenderingMode == GrassRenderingMode.ChunkMeshes)
         {
             EditorGUILayout.HelpBox(
