@@ -7,6 +7,20 @@ using System.Text;
 using UnityEngine;
 
 /// <summary>
+/// Regimes controlados de LOD para comparação no mesmo percurso (Sprint 07):
+/// todos com o mesmo alcance (205 m) e mesma densidade inicial (100%).
+/// </summary>
+public enum GrassLodBenchmarkRegime
+{
+    SceneDefault = 0,
+    ReferenceNoLod = 1,
+    GeometryOnly = 2,
+    DensityOnly = 3,
+    Both7Bands = 4,
+    Both9Bands = 5
+}
+
+/// <summary>
 /// Percurso repetível de validação e medição para Editor (Play Mode) e Development Build.
 /// Executa cinco trechos determinísticos (aproximação, afastamento, bordas/esquina de chunks, giro 360° e teletransporte),
 /// separa estritamente aquecimento e medição, descarta amostras indisponíveis de GPU/CPU dos percentis
@@ -38,6 +52,7 @@ public class GrassValidationCourse : MonoBehaviour
         public int VisibleChunks;
         public int DrawnBlades;
         public long EstimatedTriangles;
+        public int DrawCalls;
         public float OwnMemoryMiB;
         public int PendingRequests;
     }
@@ -62,6 +77,7 @@ public class GrassValidationCourse : MonoBehaviour
         public float PeakOwnMiB;
         public int DrawnBladesP50;
         public long EstimatedTrianglesP50;
+        public int DrawCallsP50;
     }
 
     [Header("Referências")]
@@ -95,6 +111,7 @@ public class GrassValidationCourse : MonoBehaviour
     private Terrain _terrain;
     private string _cliExportDirectory;
     private bool _quitOnComplete;
+    private GrassLodBenchmarkRegime _activeLodRegime = GrassLodBenchmarkRegime.SceneDefault;
 
     public bool IsRunning => _isRunning;
     public bool IsCompleted => !_isRunning && _samples.Count > 0;
@@ -102,6 +119,68 @@ public class GrassValidationCourse : MonoBehaviour
     public int SettleFramesUsed => _settleFramesUsed;
     public int QueueAtMeasurementStart => _queueAtMeasurementStart;
     public string LastExportDirectory { get; private set; }
+    public GrassLodBenchmarkRegime ActiveLodRegime => _activeLodRegime;
+
+    /// <summary>
+    /// Configura um dos 4 regimes comparativos (mais 7 vs. 9 faixas) mantendo exatamente o mesmo
+    /// alcance (fadeEnd = maxRenderDistance - 5 m) e a mesma densidade inicial (100% perto da câmera).
+    /// </summary>
+    public static void ApplyLodBenchmarkRegime(GrassGenerationController ctrl, GrassLodBenchmarkRegime regime)
+    {
+        if (ctrl == null || regime == GrassLodBenchmarkRegime.SceneDefault)
+            return;
+
+        float fadeEnd = Mathf.Max(20f, ctrl.DistanceFadeEnd);
+        GrassLodSettings lod = ctrl.LodSettings;
+        lod.Enabled = true;
+
+        switch (regime)
+        {
+            case GrassLodBenchmarkRegime.ReferenceNoLod:
+                lod.SetCustomBands(new[]
+                {
+                    new GrassLodBand(fadeEnd, densityFraction: 1f, geometryTier: 0, primaryBladeFraction: 1f, fillBladeFraction: 1f, residentDensityMultiplier: 1f, widthMultiplier: 1f)
+                });
+                break;
+
+            case GrassLodBenchmarkRegime.GeometryOnly:
+                lod.ApplyPreset(GrassLodPreset.LushField9Bands, fadeEnd, nearMultiplier: 1f);
+                GrassLodBand[] geomBands = new GrassLodBand[lod.ActiveBandCount];
+                for (int i = 0; i < geomBands.Length; i++)
+                {
+                    GrassLodBand b = lod.GetBand(i);
+                    geomBands[i] = new GrassLodBand(b.MaxDistance, densityFraction: 1f, geometryTier: b.GeometryTier,
+                        primaryBladeFraction: b.PrimaryBladeFraction, fillBladeFraction: b.FillBladeFraction,
+                        residentDensityMultiplier: 1f, widthMultiplier: b.WidthMultiplier);
+                }
+                lod.SetCustomBands(geomBands);
+                break;
+
+            case GrassLodBenchmarkRegime.DensityOnly:
+                lod.ApplyPreset(GrassLodPreset.LushField9Bands, fadeEnd, nearMultiplier: 1f);
+                GrassLodBand[] densBands = new GrassLodBand[lod.ActiveBandCount];
+                for (int i = 0; i < densBands.Length; i++)
+                {
+                    GrassLodBand b = lod.GetBand(i);
+                    densBands[i] = new GrassLodBand(b.MaxDistance, densityFraction: b.DensityFraction, geometryTier: 0,
+                        primaryBladeFraction: 1f, fillBladeFraction: 1f,
+                        residentDensityMultiplier: b.ResidentDensityMultiplier, widthMultiplier: 1f);
+                }
+                lod.SetCustomBands(densBands);
+                break;
+
+            case GrassLodBenchmarkRegime.Both7Bands:
+                lod.ApplyPreset(GrassLodPreset.ContinuousField7Bands, fadeEnd, nearMultiplier: 1f);
+                break;
+
+            case GrassLodBenchmarkRegime.Both9Bands:
+                lod.ApplyPreset(GrassLodPreset.LushField9Bands, fadeEnd, nearMultiplier: 1f);
+                break;
+        }
+
+        ctrl.SyncShaderProperties();
+        ctrl.GenerateGrass();
+    }
 
     [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
     private static void BootstrapFromCommandLineIfRequested()
@@ -116,6 +195,7 @@ public class GrassValidationCourse : MonoBehaviour
         int warmup = 20;
         int framesPerSeg = 40;
         int settleCap = 600;
+        GrassLodBenchmarkRegime lodRegime = GrassLodBenchmarkRegime.SceneDefault;
 
         for (int i = 0; i < args.Length; i++)
         {
@@ -131,6 +211,8 @@ public class GrassValidationCourse : MonoBehaviour
                 int.TryParse(args[++i], out framesPerSeg);
             else if (string.Equals(args[i], "-courseSettle", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
                 int.TryParse(args[++i], out settleCap);
+            else if (string.Equals(args[i], "-lodRegime", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+                Enum.TryParse(args[++i], ignoreCase: true, out lodRegime);
         }
 
         if (!runCourse)
@@ -141,6 +223,7 @@ public class GrassValidationCourse : MonoBehaviour
         GrassValidationCourse course = runnerGo.AddComponent<GrassValidationCourse>();
         course._cliExportDirectory = outputDir;
         course._quitOnComplete = quitAfter;
+        course._activeLodRegime = lodRegime;
         course.Configure(null, null, warmupFrames: warmup, framesPerSegment: framesPerSeg, outputSubfolder: "devbuild-course", maxInitialSettleFrames: settleCap);
         course.BeginCourse();
     }
@@ -197,9 +280,13 @@ public class GrassValidationCourse : MonoBehaviour
             _controller.SetReferenceCamera(_targetCamera);
         }
 
-        // Em cenas limpas sem malhas serializadas em disco (modo ChunkMeshes), regenera em runtime antes do percurso
-        if (_controller != null && !_controller.IsIndirectActive && _controller.ActiveChunks.Count == 0)
+        if (_controller != null && _activeLodRegime != GrassLodBenchmarkRegime.SceneDefault)
         {
+            ApplyLodBenchmarkRegime(_controller, _activeLodRegime);
+        }
+        else if (_controller != null && !_controller.IsIndirectActive && _controller.ActiveChunks.Count == 0)
+        {
+            // Em cenas limpas sem malhas serializadas em disco (modo ChunkMeshes), regenera em runtime antes do percurso
             _controller.GenerateGrass();
         }
 
@@ -258,6 +345,12 @@ public class GrassValidationCourse : MonoBehaviour
             GrassGenerationMetrics m = _controller != null ? _controller.LastGenerationMetrics : default;
             GrassCullingStats c = _controller != null ? _controller.CullingStats : default;
 
+            int drawCalls = _controller != null
+                ? (_controller.IsIndirectActive && _controller.IndirectRenderer != null
+                    ? _controller.IndirectRenderer.LastDrawCallCount
+                    : c.VisibleChunks)
+                : 0;
+
             _samples.Add(new FrameSample
             {
                 FrameIndex = _stepIndex,
@@ -273,6 +366,7 @@ public class GrassValidationCourse : MonoBehaviour
                 VisibleChunks = c.VisibleChunks,
                 DrawnBlades = m.DrawnBlades,
                 EstimatedTriangles = m.EstimatedDrawnTriangles,
+                DrawCalls = drawCalls,
                 OwnMemoryMiB = m.TotalOwnGeometryAndBuffersMiB,
                 PendingRequests = c.PendingLoadChunks
             });
@@ -357,7 +451,7 @@ public class GrassValidationCourse : MonoBehaviour
 
         CultureInfo inv = CultureInfo.InvariantCulture;
         StringBuilder csv = new StringBuilder(16384);
-        csv.AppendLine("frame,segment,cam_x,cam_y,cam_z,cpu_ms,cpu_valid,gpu_ms,gpu_valid,wall_ms,resident_chunks,visible_chunks,drawn_blades,est_triangles,own_mib,pending_requests");
+        csv.AppendLine("frame,segment,cam_x,cam_y,cam_z,cpu_ms,cpu_valid,gpu_ms,gpu_valid,wall_ms,resident_chunks,visible_chunks,drawn_blades,est_triangles,draw_calls,own_mib,pending_requests");
         for (int i = 0; i < _samples.Count; i++)
         {
             FrameSample s = _samples[i];
@@ -365,13 +459,13 @@ public class GrassValidationCourse : MonoBehaviour
             string gpuStr = s.HasValidGpuTiming ? s.GpuFrameMs.ToString("F3", inv) : "";
             csv.AppendFormat(
                 inv,
-                "{0},{1},{2:F3},{3:F3},{4:F3},{5},{6},{7},{8},{9:F3},{10},{11},{12},{13},{14:F3},{15}\n",
+                "{0},{1},{2:F3},{3:F3},{4:F3},{5},{6},{7},{8},{9:F3},{10},{11},{12},{13},{14},{15:F3},{16}\n",
                 s.FrameIndex, s.Segment,
                 s.CameraPosition.x, s.CameraPosition.y, s.CameraPosition.z,
                 cpuStr, s.HasValidCpuTiming ? 1 : 0,
                 gpuStr, s.HasValidGpuTiming ? 1 : 0,
                 s.WallFrameMs,
-                s.ResidentChunks, s.VisibleChunks, s.DrawnBlades, s.EstimatedTriangles, s.OwnMemoryMiB, s.PendingRequests
+                s.ResidentChunks, s.VisibleChunks, s.DrawnBlades, s.EstimatedTriangles, s.DrawCalls, s.OwnMemoryMiB, s.PendingRequests
             );
         }
         File.WriteAllText(Path.Combine(dir, "course-frames.csv"), csv.ToString(), Encoding.UTF8);
@@ -379,7 +473,7 @@ public class GrassValidationCourse : MonoBehaviour
         PercentileSummary stats = ComputePercentiles(_samples, _warmupFrames, _settleFramesUsed, _queueAtMeasurementStart);
         StringBuilder summary = new StringBuilder(2048);
         summary.AppendLine("# Resumo do Percurso de Validação");
-        summary.AppendLine($"- Cena: `{UnityEngine.SceneManagement.SceneManager.GetActiveScene().name}`");
+        summary.AppendLine($"- Cena: `{UnityEngine.SceneManagement.SceneManager.GetActiveScene().name}` | Regime LOD: `{_activeLodRegime}`");
         summary.AppendLine($"- Unity: `{Application.unityVersion}` | Build: `{(UnityEngine.Debug.isDebugBuild ? "Development" : "Editor/Release")}` | API: `{SystemInfo.graphicsDeviceType}`");
         summary.AppendLine($"- GPU: `{SystemInfo.graphicsDeviceName}` | Resolução: `{Screen.width}x{Screen.height}` | Estabilização inicial: `{stats.SettleFramesUsed}` quadros (fila ao iniciar: `{stats.QueueAtMeasurementStart}`) | Aquecimento: `{stats.WarmupFrames}` quadros | Medidos: `{stats.TotalMeasuredSamples}` quadros");
         summary.AppendLine(stats.ValidCpuSamples > 0
@@ -389,7 +483,7 @@ public class GrassValidationCourse : MonoBehaviour
             ? $"- GPU FrameTiming p50 / p95 (sem ReadPixels): `{stats.GpuP50:F2} / {stats.GpuP95:F2} ms` (`{stats.ValidGpuSamples}/{stats.TotalMeasuredSamples}` amostras válidas)"
             : $"- GPU FrameTiming: `Indisponível (0/{stats.TotalMeasuredSamples} amostras válidas)`");
         summary.AppendLine($"- Frame Wall p50 / p95: `{stats.WallP50:F2} / {stats.WallP95:F2} ms`");
-        summary.AppendLine($"- Folhas desenhadas p50: `{stats.DrawnBladesP50:N0}` | Quadros com 0 folhas: `{stats.ZeroBladeFrames}` | Triângulos estimados p50: `{stats.EstimatedTrianglesP50:N0}` | Pico próprio: `{stats.PeakOwnMiB:F2} MiB` | Fila mín./máx.: `{stats.MinPendingRequests} / {stats.MaxPendingRequests}`");
+        summary.AppendLine($"- Folhas desenhadas p50: `{stats.DrawnBladesP50:N0}` | Quadros com 0 folhas: `{stats.ZeroBladeFrames}` | Triângulos estimados p50: `{stats.EstimatedTrianglesP50:N0}` | Draw Calls p50: `{stats.DrawCallsP50}` | Pico próprio: `{stats.PeakOwnMiB:F2} MiB` | Fila mín./máx.: `{stats.MinPendingRequests} / {stats.MaxPendingRequests}`");
 
         summary.AppendLine();
         summary.AppendLine("## Quebra por trecho");
@@ -443,6 +537,7 @@ public class GrassValidationCourse : MonoBehaviour
         float[] wall = new float[n];
         int[] blades = new int[n];
         long[] tris = new long[n];
+        int[] drawCalls = new int[n];
 
         for (int i = 0; i < n; i++)
         {
@@ -455,6 +550,7 @@ public class GrassValidationCourse : MonoBehaviour
             wall[i] = s.WallFrameMs;
             blades[i] = s.DrawnBlades;
             tris[i] = s.EstimatedTriangles;
+            drawCalls[i] = s.DrawCalls;
             if (s.DrawnBlades == 0) res.ZeroBladeFrames++;
             if (s.OwnMemoryMiB > res.PeakOwnMiB) res.PeakOwnMiB = s.OwnMemoryMiB;
             if (s.PendingRequests < res.MinPendingRequests) res.MinPendingRequests = s.PendingRequests;
@@ -482,6 +578,7 @@ public class GrassValidationCourse : MonoBehaviour
         Array.Sort(wall);
         Array.Sort(blades);
         Array.Sort(tris);
+        Array.Sort(drawCalls);
 
         int i50 = Mathf.Clamp(Mathf.CeilToInt(n * 0.50f) - 1, 0, n - 1);
         int i95 = Mathf.Clamp(Mathf.CeilToInt(n * 0.95f) - 1, 0, n - 1);
@@ -489,6 +586,7 @@ public class GrassValidationCourse : MonoBehaviour
         res.WallP95 = wall[i95];
         res.DrawnBladesP50 = blades[i50];
         res.EstimatedTrianglesP50 = tris[i50];
+        res.DrawCallsP50 = drawCalls[i50];
         return res;
     }
 

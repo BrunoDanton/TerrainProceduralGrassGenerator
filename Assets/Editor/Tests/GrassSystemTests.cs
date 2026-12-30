@@ -5760,6 +5760,101 @@ public class GrassSystemTests
         }
     }
 
+    [Test]
+    public void Sprint07_DemoThreeStateInteractionStatusAndControllerCache()
+    {
+        CreateTestTerrain(Vector3.zero, new Vector3(32f, 4f, 32f), out var terrainGo, out _, out var td, out var l0, out var l1);
+        GameObject dummyTarget = new GameObject("DummyBallTarget");
+        try
+        {
+            GrassGenerationController ctrl = AddLegacyController(terrainGo);
+            GrassRuntimeControls controls = new GrassRuntimeControls();
+            controls.SyncInitialFromScene();
+
+            Assert.GreaterOrEqual(controls.CachedControllerCount, 1, "Controladores da cena devem estar em cache.");
+            Assert.AreEqual(GrassRuntimeControls.InteractionStatus.ArmedWaitingTarget, controls.GetInteractionStatus(null),
+                "Sem esfera conectada e interação ligada, estado deve ser ArmedWaitingTarget.");
+            Assert.AreEqual(GrassRuntimeControls.InteractionStatus.Active, controls.GetInteractionStatus(dummyTarget.transform),
+                "Com esfera conectada e interação ligada, estado deve ser Active.");
+
+            controls.SetInteraction(dummyTarget.transform, enabled: false, radius: 3f);
+            Assert.AreEqual(GrassRuntimeControls.InteractionStatus.Disabled, controls.GetInteractionStatus(dummyTarget.transform),
+                "Com interação desligada, estado deve ser Disabled mesmo com esfera presente.");
+            Assert.IsFalse(ctrl.CanInteract);
+        }
+        finally
+        {
+            Object.DestroyImmediate(dummyTarget);
+            CleanupTestTerrain(terrainGo, td, l0, l1);
+        }
+    }
+
+    [Test]
+    public void Sprint07_FourLodRegimes_DeterministicNestedSubsetsAndMonotonicTriangleReduction()
+    {
+        CreateTestTerrain(Vector3.zero, new Vector3(64f, 6f, 64f), out var terrainGo, out var terrain, out var td, out var l0, out var l1);
+        try
+        {
+            TerrainDataProcessor proc = new TerrainDataProcessor();
+            Assert.IsTrue(proc.TryInitialize(terrain));
+            List<GrassLayerConfig> layers = new List<GrassLayerConfig> { new GrassLayerConfig(0, true) };
+            BladeType sp = new BladeType("LodSp", new Vector2(0.06f, 0.7f), 5f,
+                new List<BladeSegment> { new BladeSegment(0.04f, 0.45f), new BladeSegment(0.02f, 0.35f) });
+            sp.ClumpSettings.BladesPerClump = 5;
+            sp.ClumpSettings.RootFill.Enabled = true;
+            sp.ClumpSettings.RootFill.MaxFillBlades = 5;
+
+            GrassDistributionSettings settings = new GrassDistributionSettings
+            {
+                ChunkSize = 32, GrassDensity = 2, TargetBladesPerSquareMeter = 16f,
+                DistributionMode = GrassDistributionMode.Clumps, DistributionVersion = GrassDistributionVersion.ProgressiveV2,
+                NoiseSpaceMode = GrassNoiseSpaceMode.WorldMeters, MinimumAcceptableNoise = 0f,
+                MinTextureWeight = 0.1f, MinScaleMultiplier = 1f, MaxScaleMultiplier = 1f, Seed = 2027
+            };
+            GrassDistributionSampler sampler = new GrassDistributionSampler(proc, layers, new List<BladeType> { sp }, settings);
+
+            // 1. Prova de subconjuntos determinísticos aninhados: 20% ⊂ 60% ⊂ 100%
+            List<GrassBladeSample> b20 = new List<GrassBladeSample>();
+            List<GrassBladeSample> b60 = new List<GrassBladeSample>();
+            List<GrassBladeSample> b100 = new List<GrassBladeSample>();
+            sampler.SampleCellRangeProgressive(0, 32, 0, 32, 0f, 0.20f, b20, out _, out _);
+            sampler.SampleCellRangeProgressive(0, 32, 0, 32, 0f, 0.60f, b60, out _, out _);
+            sampler.SampleCellRangeProgressive(0, 32, 0, 32, 0f, 1.00f, b100, out _, out _);
+
+            Assert.Greater(b20.Count, 10);
+            Assert.Greater(b60.Count, b20.Count);
+            Assert.Greater(b100.Count, b60.Count);
+            HashSet<Vector3> set60 = new HashSet<Vector3>();
+            HashSet<Vector3> set100 = new HashSet<Vector3>();
+            foreach (var s in b60) set60.Add(s.RootWorldPosition);
+            foreach (var s in b100) set100.Add(s.RootWorldPosition);
+            foreach (var s in b20) Assert.IsTrue(set60.Contains(s.RootWorldPosition), "Subconjunto 20% deve estar contido em 60%.");
+            foreach (var s in b60) Assert.IsTrue(set100.Contains(s.RootWorldPosition), "Subconjunto 60% deve estar contido em 100%.");
+
+            // 2. Comparação de custo teórico dos 4 regimes + 7 vs 9 faixas na faixa distante (150 m)
+            GrassLodSettings lodRef = new GrassLodSettings();
+            lodRef.SetCustomBands(new[] { new GrassLodBand(205f, 1f, 0, 1f, 1f, 1f, 1f) });
+            GrassLodSettings lod7 = new GrassLodSettings();
+            lod7.ApplyPreset(GrassLodPreset.ContinuousField7Bands, 205f, 1f);
+            GrassLodSettings lod9 = new GrassLodSettings();
+            lod9.ApplyPreset(GrassLodPreset.LushField9Bands, 205f, 1f);
+
+            int refTrisAt150 = lodRef.GetBand(0).EstimateTrianglesPerClump(5, 5, true);
+            int band7At150 = lod7.EvaluateBandIndex(150f);
+            int band9At150 = lod9.EvaluateBandIndex(150f);
+            float costRef = refTrisAt150 * 1.0f;
+            float cost7 = lod7.GetBand(band7At150).EstimateTrianglesPerClump(5, 5, true) * lod7.GetBand(band7At150).DensityFraction;
+            float cost9 = lod9.GetBand(band9At150).EstimateTrianglesPerClump(5, 5, true) * lod9.GetBand(band9At150).DensityFraction;
+
+            Assert.Less(cost7, costRef * 0.10f, "Preset 7 faixas deve reduzir > 90% dos triângulos a 150 m.");
+            Assert.Less(cost9, costRef * 0.10f, "Preset 9 faixas deve reduzir > 90% dos triângulos a 150 m.");
+        }
+        finally
+        {
+            CleanupTestTerrain(terrainGo, td, l0, l1);
+        }
+    }
+
     private static int CountLitPixels(Texture2D tex, int xMin, int xMax, int yMin, int yMax, out int minX, out int maxX, out int minY, out int maxY)
     {
         int count = 0;

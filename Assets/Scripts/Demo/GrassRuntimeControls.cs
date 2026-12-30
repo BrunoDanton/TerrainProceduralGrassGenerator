@@ -1,24 +1,47 @@
 using UnityEngine;
 
 /// <summary>
-/// Centraliza os controles de runtime de vento e interação/colisão da esfera com todos os
-/// GrassGenerationController ativos na cena, sem exigir regeneração geométrica.
+/// Centraliza os controles de runtime de vento e interação/colisão da esfera com cache dos
+/// GrassGenerationController da cena (evitando FindObjectsByType durante arraste de sliders)
+/// e distinção explícita dos 3 estados de interação no HUD.
 /// </summary>
 public sealed class GrassRuntimeControls
 {
+    public enum InteractionStatus
+    {
+        Disabled = 0,
+        ArmedWaitingTarget = 1,
+        Active = 2
+    }
+
     public bool WindEnabled { get; private set; } = true;
     public float WindStrength { get; private set; } = 0.8f;
     public bool InteractionEnabled { get; private set; } = true;
     public float InteractionRadius { get; private set; } = 2.8f;
     public float InteractionStrength { get; private set; } = 1.6f;
+    public int CachedControllerCount => _cachedControllers != null ? _cachedControllers.Length : 0;
+
+    private GrassGenerationController[] _cachedControllers = System.Array.Empty<GrassGenerationController>();
+
+    public InteractionStatus GetInteractionStatus(Transform target)
+    {
+        if (!InteractionEnabled)
+            return InteractionStatus.Disabled;
+        return target != null ? InteractionStatus.Active : InteractionStatus.ArmedWaitingTarget;
+    }
+
+    public void RefreshControllerCache()
+    {
+        _cachedControllers = Object.FindObjectsByType<GrassGenerationController>(FindObjectsSortMode.None);
+    }
 
     public void SyncInitialFromScene()
     {
-        GrassGenerationController ctrl = Object.FindFirstObjectByType<GrassGenerationController>();
-        if (ctrl != null)
+        RefreshControllerCache();
+        if (_cachedControllers.Length > 0 && _cachedControllers[0] != null)
         {
-            WindEnabled = ctrl.IsWindEnabled;
-            WindStrength = Mathf.Max(0.2f, ctrl.WindStrength);
+            WindEnabled = _cachedControllers[0].IsWindEnabled;
+            WindStrength = Mathf.Max(0.2f, _cachedControllers[0].WindStrength);
         }
     }
 
@@ -51,20 +74,39 @@ public sealed class GrassRuntimeControls
 
     public void ApplyWindToControllers()
     {
-        GrassGenerationController[] controllers = Object.FindObjectsByType<GrassGenerationController>(FindObjectsSortMode.None);
-        for (int i = 0; i < controllers.Length; i++)
+        EnsureValidCache();
+        for (int i = 0; i < _cachedControllers.Length; i++)
         {
-            controllers[i].SetWindRuntime(WindEnabled, WindStrength);
+            if (_cachedControllers[i] != null)
+                _cachedControllers[i].SetWindRuntime(WindEnabled, WindStrength);
         }
     }
 
     public void ApplyInteractionToControllers(Transform target)
     {
-        GrassGenerationController[] controllers = Object.FindObjectsByType<GrassGenerationController>(FindObjectsSortMode.None);
+        EnsureValidCache();
         bool active = InteractionEnabled && target != null;
-        for (int i = 0; i < controllers.Length; i++)
+        for (int i = 0; i < _cachedControllers.Length; i++)
         {
-            controllers[i].SetPlayerInteraction(target, active, InteractionRadius, InteractionStrength);
+            if (_cachedControllers[i] != null)
+                _cachedControllers[i].SetPlayerInteraction(target, active, InteractionRadius, InteractionStrength);
+        }
+    }
+
+    private void EnsureValidCache()
+    {
+        if (_cachedControllers == null || _cachedControllers.Length == 0)
+        {
+            RefreshControllerCache();
+            return;
+        }
+        for (int i = 0; i < _cachedControllers.Length; i++)
+        {
+            if (_cachedControllers[i] == null)
+            {
+                RefreshControllerCache();
+                return;
+            }
         }
     }
 }

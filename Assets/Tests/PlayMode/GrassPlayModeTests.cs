@@ -915,4 +915,78 @@ public class GrassPlayModeTests
             if (terrainGoB != null) DestroyTerrainBundle(terrainGoB, tdB, layersB, texsB);
         }
     }
+
+    [UnityTest]
+    public IEnumerator Sprint07_PlayMode_InteractionDisabledKeepsZeroRadiusAcrossFrames_AndFourLodRegimesReduceTriangles()
+    {
+        CreateSlopedDisplacedTerrain(Vector3.zero, new Vector3(192f, 12f, 192f), out var terrainGo, out _, out var td, out var layers, out var texs);
+        GameObject camGo = new GameObject("Sprint07PlayCam");
+        Camera cam = camGo.AddComponent<Camera>();
+        cam.tag = "MainCamera";
+        camGo.transform.position = new Vector3(96f, 8f, 16f);
+        camGo.transform.LookAt(new Vector3(96f, 2f, 140f));
+
+        GameObject dummyBall = GameObject.CreatePrimitive(PrimitiveType.Sphere);
+        dummyBall.transform.position = new Vector3(96f, 3f, 28f);
+
+        try
+        {
+            GrassGenerationController ctrl = terrainGo.AddComponent<GrassGenerationController>();
+            ctrl.InjectDefaultTestData();
+            ctrl.ApplyLushFieldPreset(205f, enableExtendedFill11: false, nearDensityMultiplier: 1.0f, budgetMiB: 128f);
+            ctrl.SetReferenceCamera(cam);
+
+            // 1. Verifica consistência de _InteractionRadius == 0 ao longo de 6 quadros consecutivos após desabilitar
+            ctrl.SetPlayerInteraction(dummyBall.transform, true, 3.2f, 1.5f);
+            ctrl.GenerateGrass();
+            for (int f = 0; f < 10; f++) yield return null;
+
+            ctrl.SetPlayerInteraction(dummyBall.transform, false, 3.2f, 1.5f);
+            for (int f = 0; f < 6; f++)
+            {
+                yield return null;
+                Assert.AreEqual(0f, ctrl.IndirectRenderer.IndirectMaterial.GetFloat("_InteractionRadius"), 1e-4f,
+                    $"Quadro {f + 1}: _InteractionRadius deve permanecer 0 enquanto interação está desabilitada.");
+                Assert.AreEqual(0f, ctrl.IndirectRenderer.IndirectMaterial.GetVector("_InteractionPos").w, 1e-4f);
+            }
+
+            // 2. Compara os 4 regimes de LOD no mesmo terreno e câmera: ReferenceNoLod > GeometryOnly/DensityOnly > Both9Bands
+            long MeasureTriangles(GrassLodBenchmarkRegime regime, out int drawCalls, out int blades)
+            {
+                GrassValidationCourse.ApplyLodBenchmarkRegime(ctrl, regime);
+                drawCalls = 0;
+                blades = 0;
+                return 0L;
+            }
+
+            long[] regimeTris = new long[4];
+            GrassLodBenchmarkRegime[] four =
+            {
+                GrassLodBenchmarkRegime.ReferenceNoLod,
+                GrassLodBenchmarkRegime.GeometryOnly,
+                GrassLodBenchmarkRegime.DensityOnly,
+                GrassLodBenchmarkRegime.Both9Bands
+            };
+
+            for (int r = 0; r < four.Length; r++)
+            {
+                MeasureTriangles(four[r], out _, out _);
+                for (int f = 0; f < 30; f++) yield return null;
+                regimeTris[r] = ctrl.LastGenerationMetrics.EstimatedDrawnTriangles;
+                Assert.Greater(ctrl.LastGenerationMetrics.DrawnBlades, 0, $"Regime {four[r]} não pode ter 0 folhas desenhadas.");
+                Assert.Greater(ctrl.IndirectRenderer.LastDrawCallCount, 0);
+            }
+
+            Assert.Less(regimeTris[1], regimeTris[0], "GeometryOnly deve reduzir triângulos em relação à referência sem LOD.");
+            Assert.Less(regimeTris[2], regimeTris[0], "DensityOnly deve reduzir triângulos em relação à referência sem LOD.");
+            Assert.Less(regimeTris[3], regimeTris[1], "Both9Bands deve reduzir triângulos abaixo de GeometryOnly.");
+            Assert.Less(regimeTris[3], regimeTris[2], "Both9Bands deve reduzir triângulos abaixo de DensityOnly.");
+        }
+        finally
+        {
+            Object.Destroy(dummyBall);
+            Object.Destroy(camGo);
+            DestroyTerrainBundle(terrainGo, td, layers, texs);
+        }
+    }
 }

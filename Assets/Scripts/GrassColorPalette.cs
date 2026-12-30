@@ -1001,6 +1001,12 @@ public class GrassLodSettings
 
     public int ActiveBandCount => Bands.Length;
 
+    public void SetCustomBands(GrassLodBand[] customBands)
+    {
+        Bands = customBands;
+        _activePreset = GrassLodPreset.Custom;
+    }
+
     public GrassLodBand[] Bands
     {
         get

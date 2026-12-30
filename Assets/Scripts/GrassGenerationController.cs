@@ -487,7 +487,7 @@ public class GrassGenerationController : MonoBehaviour
         else
         {
             SetVectorOnActiveMaterials(_interactionPosId, DisabledInteractionPos);
-            SetFloatOnActiveMaterials(_interactionRadiusId, Mathf.Max(0.01f, _interactionRadius));
+            SetFloatOnActiveMaterials(_interactionRadiusId, 0f);
         }
 
         if (!_isIndirectActive && _terrainPropertyBlock != null)
@@ -2496,7 +2496,7 @@ public class GrassGenerationController : MonoBehaviour
         else
         {
             SetVectorOnActiveMaterials(_interactionPosId, DisabledInteractionPos);
-            SetFloatOnActiveMaterials(_interactionRadiusId, Mathf.Max(0.01f, _interactionRadius));
+            SetFloatOnActiveMaterials(_interactionRadiusId, 0f);
         }
     }
 

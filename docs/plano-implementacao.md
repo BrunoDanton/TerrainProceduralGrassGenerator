@@ -66,9 +66,9 @@ A sequência de calendário permite comparar mudanças isoladas. A sprint 09 dep
 
 ### Sprint 07 · #11 · 29 mar–11 abr
 
-- [ ] Medir no mesmo percurso quatro configurações com alcance e densidade inicial iguais — referência sem redução, apenas geometria, apenas densidade e ambas. Conferir subconjuntos determinísticos e transições dos presets de sete e nove faixas.
-- [ ] Registrar tempo de GPU, CPU p50/p95, triângulos, chamadas de desenho e overdraw. Usar ferramenta de GPU disponível na plataforma e identificar métricas estimadas ou indisponíveis.
-- **Aceite** — anexar tabela antes/depois, capturas das transições e justificativa do preset escolhido. Rejeitar configurações que abram lacunas visíveis.
+- [x] Medir no mesmo percurso quatro configurações com alcance e densidade inicial iguais — referência sem redução, apenas geometria, apenas densidade e ambas. Conferir subconjuntos determinísticos e transições dos presets de sete e nove faixas.
+- [x] Registrar tempo de GPU, CPU p50/p95, triângulos, chamadas de desenho e overdraw. Usar ferramenta de GPU disponível na plataforma e identificar métricas estimadas ou indisponíveis.
+- **Aceite** — concluído em [docs/validacao/sprint-07/README.md](validacao/sprint-07/README.md): **78/78 Edit Mode** e **14/14 Play Mode** aprovados (`92/92`), benchmark controlado em Development Build Full HD `1920 × 1080` (`Direct3D 12`, `RTX 5060`) nos 5 regimes (`ReferenceNoLod`, `GeometryOnly`, `DensityOnly`, `Both7Bands`, `Both9Bands`) com `Both9Bands` (`LushField9Bands`) reduzindo **GPU p50 em -56,9%** (`20,86 → 8,99 ms`, `2,32×` mais rápido), **GPU p95 em -62,0%** (`31,05 → 11,79 ms`), **triângulos em -68,7%** (`-79,1%` na panorâmica), **memória própria em -41,9%** (`9,36 → 5,44 MiB`) e overdraw estimado para `0,21×`, com `0` quadros vazios, subconjuntos determinísticos aninhados verificados, zero lacunas visíveis ([lod-transitions-comparison.png](validacao/sprint-07/lod-transitions-comparison.png), [lod-bands-7-vs-9.png](validacao/sprint-07/lod-bands-7-vs-9.png)) e justificativa documentada.
 
 ### Sprint 08 · #12 · 12–25 abr
 

@@ -308,6 +308,7 @@ public sealed class GrassDemoController : MonoBehaviour
             SceneSwitcher.SceneNames,
             CurrentMode,
             RuntimeControls,
+            BallController.BallTransform,
             sceneName => SceneSwitcher.TryLoadScene(sceneName),
             ToggleControlMode,
             SetWindRuntime,
