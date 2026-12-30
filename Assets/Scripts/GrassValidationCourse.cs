@@ -55,6 +55,11 @@ public class GrassValidationCourse : MonoBehaviour
         public int DrawCalls;
         public float OwnMemoryMiB;
         public int PendingRequests;
+        public int ActiveInteractors;
+        public int AffectedChunks;
+        public int InteractionBuckets;
+        public float InteractionVegPct;
+        public float AvgInteractorsPerBucket;
     }
 
     public struct PercentileSummary
@@ -119,6 +124,7 @@ public class GrassValidationCourse : MonoBehaviour
     private int _gpuCullingOverride = -1; // -1 = default da cena, 0 = CPU, 1 = GPU Compute
     private int _gpuOcclusionOverride = -1; // -1 = default da cena, 0 = OFF, 1 = ON
     private int _benchmarkInteractorCount = 0;
+    private bool _freezeCamera = false;
     private readonly List<GameObject> _benchmarkInteractors = new List<GameObject>(16);
 
     public bool IsRunning => _isRunning;
@@ -210,6 +216,7 @@ public class GrassValidationCourse : MonoBehaviour
         int gpuCullingOverride = -1;
         int gpuOcclusionOverride = -1;
         int benchmarkInteractors = 0;
+        bool freezeCamera = false;
 
         for (int i = 0; i < args.Length; i++)
         {
@@ -237,6 +244,8 @@ public class GrassValidationCourse : MonoBehaviour
                 int.TryParse(args[++i], out gpuOcclusionOverride);
             else if (string.Equals(args[i], "-benchmarkInteractors", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
                 int.TryParse(args[++i], out benchmarkInteractors);
+            else if (string.Equals(args[i], "-courseFreezeCamera", StringComparison.OrdinalIgnoreCase))
+                freezeCamera = true;
         }
 
         if (!runCourse)
@@ -252,6 +261,7 @@ public class GrassValidationCourse : MonoBehaviour
         course._gpuCullingOverride = gpuCullingOverride;
         course._gpuOcclusionOverride = gpuOcclusionOverride;
         course._benchmarkInteractorCount = Mathf.Clamp(benchmarkInteractors, 0, GrassInteractionManager.MaxGpuInteractors);
+        course._freezeCamera = freezeCamera;
         course.Configure(null, null, warmupFrames: warmup, framesPerSegment: framesPerSeg, outputSubfolder: "devbuild-course", maxInitialSettleFrames: settleCap);
         // A demonstração troca de cena após o bootstrap. Vincule a câmera só na cena solicitada.
         if (!string.IsNullOrEmpty(requestedScene) && Application.CanStreamedLevelBeLoaded(requestedScene) &&
@@ -480,6 +490,7 @@ public class GrassValidationCourse : MonoBehaviour
                     : c.VisibleChunks)
                 : 0;
 
+            GrassIndirectRenderer ir = _controller != null && _controller.IsIndirectActive ? _controller.IndirectRenderer : null;
             _samples.Add(new FrameSample
             {
                 FrameIndex = _stepIndex,
@@ -497,7 +508,12 @@ public class GrassValidationCourse : MonoBehaviour
                 EstimatedTriangles = m.EstimatedDrawnTriangles,
                 DrawCalls = drawCalls,
                 OwnMemoryMiB = m.TotalOwnGeometryAndBuffersMiB,
-                PendingRequests = c.PendingLoadChunks
+                PendingRequests = c.PendingLoadChunks,
+                ActiveInteractors = _controller != null ? _controller.ActiveInteractorCount : 0,
+                AffectedChunks = ir != null ? ir.LastInteractionAffectedChunkCount : 0,
+                InteractionBuckets = ir != null ? ir.LastInteractionBucketCount : 0,
+                InteractionVegPct = ir != null ? ir.LastInteractionVegetationPercent : 0f,
+                AvgInteractorsPerBucket = ir != null ? ir.LastAverageInteractorsPerActiveBucket : 0f
             });
         }
 
@@ -518,7 +534,8 @@ public class GrassValidationCourse : MonoBehaviour
             return;
         }
 
-        ApplyPoseForStep(Mathf.Max(0, _stepIndex));
+        if (!_freezeCamera)
+            ApplyPoseForStep(Mathf.Max(0, _stepIndex));
     }
 
     public void ApplyPoseForStep(int step)
@@ -580,7 +597,7 @@ public class GrassValidationCourse : MonoBehaviour
 
         CultureInfo inv = CultureInfo.InvariantCulture;
         StringBuilder csv = new StringBuilder(16384);
-        csv.AppendLine("frame,segment,cam_x,cam_y,cam_z,cpu_ms,cpu_valid,gpu_ms,gpu_valid,wall_ms,resident_chunks,visible_chunks,drawn_blades,est_triangles,draw_calls,own_mib,pending_requests");
+        csv.AppendLine("frame,segment,cam_x,cam_y,cam_z,cpu_ms,cpu_valid,gpu_ms,gpu_valid,wall_ms,resident_chunks,visible_chunks,drawn_blades,est_triangles,draw_calls,own_mib,pending_requests,active_interactors,affected_chunks,interaction_buckets,interaction_veg_pct,avg_interactors_per_bucket");
         for (int i = 0; i < _samples.Count; i++)
         {
             FrameSample s = _samples[i];
@@ -588,13 +605,14 @@ public class GrassValidationCourse : MonoBehaviour
             string gpuStr = s.HasValidGpuTiming ? s.GpuFrameMs.ToString("F3", inv) : "";
             csv.AppendFormat(
                 inv,
-                "{0},{1},{2:F3},{3:F3},{4:F3},{5},{6},{7},{8},{9:F3},{10},{11},{12},{13},{14},{15:F3},{16}\n",
+                "{0},{1},{2:F3},{3:F3},{4:F3},{5},{6},{7},{8},{9:F3},{10},{11},{12},{13},{14},{15:F3},{16},{17},{18},{19},{20:F2},{21:F2}\n",
                 s.FrameIndex, s.Segment,
                 s.CameraPosition.x, s.CameraPosition.y, s.CameraPosition.z,
                 cpuStr, s.HasValidCpuTiming ? 1 : 0,
                 gpuStr, s.HasValidGpuTiming ? 1 : 0,
                 s.WallFrameMs,
-                s.ResidentChunks, s.VisibleChunks, s.DrawnBlades, s.EstimatedTriangles, s.DrawCalls, s.OwnMemoryMiB, s.PendingRequests
+                s.ResidentChunks, s.VisibleChunks, s.DrawnBlades, s.EstimatedTriangles, s.DrawCalls, s.OwnMemoryMiB, s.PendingRequests,
+                s.ActiveInteractors, s.AffectedChunks, s.InteractionBuckets, s.InteractionVegPct, s.AvgInteractorsPerBucket
             );
         }
         File.WriteAllText(Path.Combine(dir, "course-frames.csv"), csv.ToString(), Encoding.UTF8);

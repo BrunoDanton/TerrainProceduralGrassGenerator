@@ -200,6 +200,17 @@ public class GrassIndirectRenderer : IDisposable
     private Vector4[] _activeInteractorPosRadius;
     private Vector4[] _activeInteractorShapeParams;
     public int LastInteractionAffectedChunkCount { get; private set; }
+    public int LastInteractionBucketCount { get; private set; }
+    public int LastTotalActiveBucketCount { get; private set; }
+    public float LastInteractionVegetationPercent { get; private set; }
+    public float LastAverageInteractorsPerActiveBucket { get; private set; }
+
+    private static int CountMaskBits(uint mask)
+    {
+        int c = 0;
+        while (mask != 0u) { mask &= mask - 1u; c++; }
+        return c;
+    }
 
     public Material IndirectInteractionMaterial => _indirectMaterialInteraction;
 
@@ -1017,6 +1028,11 @@ public class GrassIndirectRenderer : IDisposable
         LastDrawnBladesCount = 0;
         LastEstimatedDrawnTriangles = 0L;
         LastVisibleChunkCount = 0;
+        LastInteractionAffectedChunkCount = 0;
+        LastInteractionBucketCount = 0;
+        LastTotalActiveBucketCount = 0;
+        LastInteractionVegetationPercent = 0f;
+        LastAverageInteractorsPerActiveBucket = 0f;
         LastVisibleSliceCount = 0;
         LastDrawCallCount = 0;
         LastSubmittedCommandCount = 0;
@@ -1170,6 +1186,11 @@ public class GrassIndirectRenderer : IDisposable
             if (sqrDist > farthestVisSqr) farthestVisSqr = sqrDist;
         }
 
+        int interactionDrawnInstances = 0;
+        int interactionBuckets = 0;
+        int totalActiveBuckets = 0;
+        int sumMaskBits = 0;
+
         // 2. Empacota comandos por bloco agrupados por (camada, espécie, faixa de LOD) sem alocações GC e submete RenderMeshIndirect
         for (int b = 0; b < _blocks.Count; b++)
         {
@@ -1233,6 +1254,7 @@ public class GrassIndirectRenderer : IDisposable
                         int trisPerInstance = (int)(indexCountPerInstance / 3);
                         int bladesPerInst = _speciesBladesPerClump[sp];
                         int emittedForBucket = 0;
+                        int bucketInstances = 0;
 
                         for (int k = 0; k < draws.Count; k++)
                         {
@@ -1287,12 +1309,24 @@ public class GrassIndirectRenderer : IDisposable
 
                             writeCursor++;
                             emittedForBucket++;
+                            bucketInstances += drawInstanceCount;
                             LastDrawnInstanceCount += drawInstanceCount;
                             LastDrawnBladesCount += drawInstanceCount * Mathf.Max(1, bladesPerInst);
                             LastEstimatedDrawnTriangles += (long)drawInstanceCount * trisPerInstance;
                         }
 
                         block.BucketCmdCounts[bucketIdx] = emittedForBucket;
+                        if (emittedForBucket > 0)
+                        {
+                            totalActiveBuckets++;
+                            uint bMask = block.BucketInteractorMasks[bucketIdx];
+                            if (bMask != 0u)
+                            {
+                                interactionBuckets++;
+                                interactionDrawnInstances += bucketInstances;
+                                sumMaskBits += CountMaskBits(bMask);
+                            }
+                        }
                     }
                 }
             }
@@ -1351,6 +1385,14 @@ public class GrassIndirectRenderer : IDisposable
         }
 
         LastVisibleSliceCount = LastSubmittedCommandCount;
+        LastInteractionBucketCount = interactionBuckets;
+        LastTotalActiveBucketCount = totalActiveBuckets;
+        LastInteractionVegetationPercent = LastDrawnInstanceCount > 0
+            ? (interactionDrawnInstances * 100f / LastDrawnInstanceCount)
+            : 0f;
+        LastAverageInteractorsPerActiveBucket = interactionBuckets > 0
+            ? (sumMaskBits / (float)interactionBuckets)
+            : 0f;
         cullingStats.ResidentChunks = _residentHandles.Count;
         cullingStats.VisibleChunks = LastVisibleChunkCount;
         cullingStats.DistanceCulledChunks = distanceCulled;
@@ -1471,9 +1513,19 @@ public class GrassIndirectRenderer : IDisposable
 
                         Graphics.RenderMeshIndirect(rp, lodMesh, block.CommandBuffer, cap, startCmd);
                         LastDrawCallCount++;
+                        LastTotalActiveBucketCount++;
+                        if (_activeInteractorCount > 0)
+                            LastInteractionBucketCount++;
                     }
                 }
             }
+        }
+
+        if (_activeInteractorCount > 0 && LastTotalActiveBucketCount > 0)
+        {
+            LastInteractionVegetationPercent = 100f;
+            LastAverageInteractorsPerActiveBucket = _activeInteractorCount;
+            LastInteractionAffectedChunkCount = LastVisibleChunkCount;
         }
 
         // Telemetria assíncrona via AsyncGPUReadback (mantém desenhadas estritamente separadas de residentes!)

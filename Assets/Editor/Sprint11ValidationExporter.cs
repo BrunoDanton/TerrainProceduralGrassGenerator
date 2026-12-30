@@ -324,6 +324,99 @@ public static class Sprint11ValidationExporter
         Debug.Log("[Sprint11ValidationExporter] Captura próxima da esfera (2m vs 12m) exportada com sucesso.");
     }
 
+    [MenuItem("Tools/Grass Validation/Export Sprint 11.2 Constant-Strength 4x3 Matrix")]
+    public static void ExportSprint11_2ConstantStrengthMatrix()
+    {
+        const string outDir = "docs/validacao/sprint-11-2";
+        Directory.CreateDirectory(outDir);
+        GrassInteractionManager.ClearAllForTesting();
+        GrassInteractionManager.GlobalInteractionEnabled = true;
+
+        EditorSceneManager.OpenScene("Assets/Scenes/CampoMultibioma.unity", OpenSceneMode.Single);
+        GrassGenerationController ctrl = Object.FindFirstObjectByType<GrassGenerationController>();
+        if (ctrl == null) return;
+
+        Camera cam = Camera.main ?? Object.FindFirstObjectByType<Camera>();
+        if (cam == null)
+        {
+            GameObject camGo = new GameObject("Sprint11_2_MatrixCam");
+            cam = camGo.AddComponent<Camera>();
+        }
+        cam.farClipPlane = 400f;
+        ctrl.SetReferenceCamera(cam);
+
+        Terrain t = ctrl.TerrainInstance ?? Object.FindFirstObjectByType<Terrain>();
+        float GroundY(float x, float z) => t != null ? t.GetPosition().y + t.SampleHeight(new Vector3(x, 0f, z)) : 0f;
+
+        Vector3 ballPos = new Vector3(96f, GroundY(96f, 96f) + 0.55f, 96f);
+        cam.transform.position = new Vector3(96f, ballPos.y + 2.0f, 91.0f);
+        cam.transform.LookAt(ballPos);
+
+        GameObject sphereGo = GameObject.CreatePrimitive(PrimitiveType.Sphere);
+        sphereGo.name = "Sprint11_2_MatrixBall";
+        sphereGo.transform.position = ballPos;
+        sphereGo.transform.localScale = Vector3.one * 1.1f;
+        var inter = sphereGo.AddComponent<GrassInteractor>();
+        inter.Shape = GrassInteractorShape.Sphere;
+        inter.SetExternalVelocity(Vector3.zero);
+
+        float[] radii = { 0.5f, 2.0f, 6.0f, 12.0f };
+        float[] strengths = { 1.0f, 3.0f, 5.0f };
+        const int cellW = 320;
+        const int cellH = 180;
+        const int gap = 4;
+
+        var debugField = typeof(GrassGenerationController).GetField("_debugVisualizationMode", BindingFlags.NonPublic | BindingFlags.Instance);
+        GrassDebugVisualizationMode origDebug = (GrassDebugVisualizationMode)debugField.GetValue(ctrl);
+
+        Texture2D grid = new Texture2D(strengths.Length * cellW + (strengths.Length - 1) * gap,
+                                       radii.Length * cellH + (radii.Length - 1) * gap,
+                                       TextureFormat.RGBA32, false);
+        Color32[] bg = new Color32[grid.width * grid.height];
+        for (int i = 0; i < bg.Length; i++) bg[i] = new Color32(28, 28, 32, 255);
+        grid.SetPixels32(bg);
+
+        try
+        {
+            debugField.SetValue(ctrl, GrassDebugVisualizationMode.UnlitFinalColor);
+            ctrl.SetWindRuntime(false, 0f);
+            ctrl.LodSettings.SmoothLod.Enabled = true;
+            GrassValidationCourse.ApplyLodBenchmarkRegime(ctrl, GrassLodBenchmarkRegime.Both9Bands);
+            SettleStreamingOnly(ctrl, cam, 300);
+
+            for (int r = 0; r < radii.Length; r++)
+            {
+                for (int s = 0; s < strengths.Length; s++)
+                {
+                    inter.Radius = radii[r];
+                    inter.Strength = strengths[s];
+                    ctrl.SetPlayerInteraction(sphereGo.transform, true, radii[r], strengths[s]);
+
+                    Texture2D cell = RenderIsolatedGrassAndTerrain(ctrl, cam, t, cellW, cellH);
+                    int dstX = s * (cellW + gap);
+                    // Linha 0 (0.5m) no topo da imagem PNG (y invertido em Texture2D)
+                    int dstY = (radii.Length - 1 - r) * (cellH + gap);
+                    grid.SetPixels32(dstX, dstY, cellW, cellH, cell.GetPixels32());
+                    Object.DestroyImmediate(cell);
+                }
+            }
+
+            grid.Apply();
+            File.WriteAllBytes(Path.Combine(outDir, "radius-strength-matrix-4x3.png"), grid.EncodeToPNG());
+        }
+        finally
+        {
+            Object.DestroyImmediate(grid);
+            if (sphereGo != null) Object.DestroyImmediate(sphereGo);
+            debugField.SetValue(ctrl, origDebug);
+            ctrl.SetPlayerInteraction(null, false);
+            ctrl.SyncShaderProperties();
+            GrassInteractionManager.ClearAllForTesting();
+        }
+
+        Debug.Log("[Sprint11ValidationExporter] Matriz visual 4x3 (Raio x Força constante) exportada com sucesso.");
+    }
+
     private static void SettleStreamingOnly(GrassGenerationController ctrl, Camera cam, int maxSteps)
     {
         if (!ctrl.EnableProximityStreaming || !ctrl.StreamingManager.IsInitialized) return;

@@ -6752,6 +6752,35 @@ public class GrassSystemTests
             Assert.AreEqual(2u, maskNear1, "Chunk próximo apenas ao interator 1 deve ativar somente o bit 1.");
             Assert.AreEqual(0u, maskFar, "Chunk distante de todos os interatores deve retornar máscara 0.");
 
+            // 1b. Garante que LastInteractionAffectedChunkCount zera a cada quadro (nunca acumula entre chamadas)
+            CreateTestTerrain(Vector3.zero, new Vector3(64f, 10f, 64f), out var tGo, out _, out var tData, out var tl0, out var tl1);
+            try
+            {
+                var ctrl = tGo.AddComponent<GrassGenerationController>();
+                ctrl.InjectDefaultTestData();
+                typeof(GrassGenerationController).GetField("_renderingMode", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)
+                    .SetValue(ctrl, GrassRenderingMode.IndirectInstanced);
+                typeof(GrassGenerationController).GetField("_enableProximityStreaming", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)
+                    .SetValue(ctrl, false);
+                ctrl.GenerateGrass();
+                ctrl.SetPlayerInteraction(null, true);
+
+                var cStats = ctrl.CullingStats;
+                Bounds wb = new Bounds(new Vector3(32f, 5f, 32f), new Vector3(64f, 20f, 64f));
+                ctrl.IndirectRenderer.RenderVisibleChunks(null, false, 100f, false, 2f, wb, ref cStats, ctrl.LodSettings);
+                int firstFrameAffected = ctrl.IndirectRenderer.LastInteractionAffectedChunkCount;
+                ctrl.IndirectRenderer.RenderVisibleChunks(null, false, 100f, false, 2f, wb, ref cStats, ctrl.LodSettings);
+                int secondFrameAffected = ctrl.IndirectRenderer.LastInteractionAffectedChunkCount;
+
+                Assert.Greater(firstFrameAffected, 0, "Deve haver pelo menos 1 chunk afetado pelo interator em (10,0,10).");
+                Assert.AreEqual(firstFrameAffected, secondFrameAffected,
+                    "LastInteractionAffectedChunkCount deve ser reinicializado a cada quadro e nunca acumular.");
+            }
+            finally
+            {
+                CleanupTestTerrain(tGo, tData, tl0, tl1);
+            }
+
             // 2. Valida todas as 4 espécies (curvadas + rigidez + compressão máxima) e terreno inclinado (30°)
             var speciesProfiles = new (string name, float length, float halfW, float curv, float stiff)[]
             {

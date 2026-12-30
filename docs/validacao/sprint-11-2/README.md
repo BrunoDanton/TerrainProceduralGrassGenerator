@@ -46,14 +46,34 @@
 
 ---
 
-## 3. Validação Visual Próxima à Esfera Jogável (`2 m` vs `12 m`)
+## 3. Benchmark Controlado com Câmera Congelada (`CPU Culling` vs `GPU Compute Culling` × `0–16` Interatores)
 
-- Captura próxima à esfera visível em `CampoMultibioma` com raio `2,0 m` (esquerda) e stress máximo de `12,0 m` (direita): [`closeup-playable-sphere-2m-vs-12m.png`](./closeup-playable-sphere-2m-vs-12m.png).
-- Zero folhas triangulares rasgadas e zero estiramento elástico mesmo no raio máximo de `12 m`.
+Para isolar diferenças sub-milissegundo com **vegetação residente e visível rigorosamente idêntica** (`759.685` folhas / `2.468.041` triângulos em todos os cenários ativos, `fila = 0/0`, `100/100` amostras válidas de GPU, câmera fixa no ponto de maior densidade da cena em `1920 × 1080`), o CSV agora registra `active_interactors`, `affected_chunks`, `interaction_buckets`, `interaction_veg_pct` e `avg_interactors_per_bucket`:
+
+| Interatores | CPU Culling GPU p50 | GPU Compute Culling GPU p50 | Economia da máscara espacial (`CPU` vs `GPU`) | `vegPct` (`CPU` vs `GPU`) | `affectedChunks` / `interBuckets` (`CPU`) |
+|---:|---:|---:|---:|---:|---:|
+| **0** | `10,98 ms` | `11,20 ms` | `-0,22 ms` | `0,00%` vs `0,00%` | `0` / `0` |
+| **1** | **`11,11 ms`** (`+0,13 ms`) | `13,28 ms` (`+2,08 ms`) | **`-2,17 ms` (-16,3%)** | **`25,93%`** vs `100,00%` | `4` / `3` |
+| **4** | **`11,50 ms`** (`+0,52 ms`) | `14,17 ms` (`+2,97 ms`) | **`-2,67 ms` (-18,8%)** | **`25,93%`** vs `100,00%` | `4` / `3` |
+| **8** | **`12,28 ms`** (`+1,30 ms`) | `14,39 ms` (`+3,19 ms`) | **`-2,11 ms` (-14,7%)** | **`25,93%`** vs `100,00%` | `4` / `3` |
+| **16** | **`13,87 ms`** (`+2,89 ms`) | `16,64 ms` (`+5,44 ms`) | **`-2,77 ms` (-16,6%)** | **`25,93%`** vs `100,00%` | `4` / `3` |
+
+- Dados brutos completos: [`frozen-matrix/`](./frozen-matrix/).
+- **Achado quantitativo:** a máscara espacial de 16 bits no caminho CPU limita a variante `_GRASS_INTERACTION_ON` a **`25,93%` das instâncias** (`3` buckets, `4` chunks afetados), reduzindo o custo de `1` interator de `+2,08 ms` para **`+0,13 ms`** (`-2,17 ms` vs GPU Compute Culling sem seleção espacial). A extensão da máscara espacial por chunk para `GrassGpuCulling.compute` e para a tabela de chunks individuais fica registrada como otimização alvo da **Sprint 13**.
 
 ---
 
-## 4. Testes Automatizados (CI 100% Verde)
+## 4. Validação Visual Próxima à Esfera Jogável e Matriz `4 × 3` com Força Constante
+
+- **Matriz controlada `4 × 3` (`Raio` × `Força constante`):** [`radius-strength-matrix-4x3.png`](./radius-strength-matrix-4x3.png)
+  - Linhas (topo → base): raios `0,5 m`, `2,0 m`, `6,0 m`, `12,0 m`.
+  - Colunas (esquerda → direita): força constante `1`, `3`, `5`.
+  - Isola estritamente o efeito do raio (mesma força em cada coluna) e da força (mesmo raio em cada linha), confirmando zero estiramento elástico ou folhas triangulares em todas as 12 células (incluindo `12 m × Força 5`).
+- Captura próxima `2 m vs 12 m`: [`closeup-playable-sphere-2m-vs-12m.png`](./closeup-playable-sphere-2m-vs-12m.png).
+
+---
+
+## 5. Testes Automatizados (CI 100% Verde)
 
 | Suíte | Executados | Aprovados | Falhas | Ignorados |
 |---|---:|---:|---:|---:|
@@ -61,5 +81,5 @@
 | PlayMode | 19 | **19** | 0 | 0 |
 | **Total** | **106** | **106** | **0** | **0** |
 
-Novo teste adicionado na Sprint 11.2:
-- `Sprint11_2_CurvedSlopeSpeciesCompressionAndSpatialChunkMask` (`EditMode`): valida máscara espacial de 16 bits por chunk (`0`, bit 0, bit 1), todas as 4 espécies (`Relva Alpina`, `Encosta Seca`, `Prado Largo`, `Capim Alto`) com curvatura natural, compressão `0` e máxima (`0,5`), terreno plano e encosta de `30°`, verificando raiz fixa (`0 mm`), largura ($\le 1\%$), normal unitária e ausência de estiramento.
+Novos testes e regressões cobertas na Sprint 11.2:
+- `Sprint11_2_CurvedSlopeSpeciesCompressionAndSpatialChunkMask` (`EditMode`): valida máscara espacial de 16 bits por chunk (`0`, bit 0, bit 1), **reset por quadro de `LastInteractionAffectedChunkCount` (sem acumulação entre quadros)**, todas as 4 espécies (`Relva Alpina`, `Encosta Seca`, `Prado Largo`, `Capim Alto`) com curvatura natural, compressão `0` e máxima (`0,5`), terreno plano e encosta de `30°`.
