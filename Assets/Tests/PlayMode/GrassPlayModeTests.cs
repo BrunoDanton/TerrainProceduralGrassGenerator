@@ -1610,4 +1610,92 @@ public class GrassPlayModeTests
             GrassInteractionManager.ClearAllForTesting();
         }
     }
+
+    [UnityTest]
+    public IEnumerator Sprint11_1_PlayMode_InteractorsWithoutPlayer_PlayerDestroyed_AndGlobalDisable()
+    {
+        GrassInteractionManager.ClearAllForTesting();
+        GrassInteractionManager.GlobalInteractionEnabled = true;
+
+        CreateSlopedDisplacedTerrain(
+            Vector3.zero,
+            new Vector3(128f, 30f, 128f),
+            out var terrainGo, out var terrain, out var td, out var layers, out var texs);
+
+        GameObject camGo = new GameObject("Sprint11_1_Cam");
+        GameObject npcGo = null;
+        GameObject playerGo = null;
+
+        try
+        {
+            Camera cam = camGo.AddComponent<Camera>();
+            cam.transform.position = new Vector3(32f, 8f, 44f);
+            cam.transform.LookAt(new Vector3(32f, 3f, 54f));
+
+            GrassGenerationController ctrl = terrainGo.AddComponent<GrassGenerationController>();
+            ctrl.InjectDefaultTestData();
+            ctrl.SetReferenceCamera(cam);
+
+            var modeField = typeof(GrassGenerationController).GetField("_renderingMode", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+            var streamField = typeof(GrassGenerationController).GetField("_enableProximityStreaming", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+            modeField.SetValue(ctrl, GrassRenderingMode.IndirectInstanced);
+            streamField.SetValue(ctrl, false);
+            ctrl.GenerateGrass();
+            yield return null;
+
+            // 1. Interator autônomo (NPC) SEM playerTransform -> deve funcionar normalmente
+            npcGo = new GameObject("NPC_Interactor");
+            npcGo.transform.position = new Vector3(32f, 3f, 54f);
+            var npcInter = npcGo.AddComponent<GrassInteractor>();
+            npcInter.Shape = GrassInteractorShape.Capsule;
+            npcInter.Radius = 1.6f;
+            npcInter.Strength = 1.4f;
+
+            ctrl.SetPlayerInteraction(null, true, 1.5f, 1.0f);
+            yield return null;
+
+            Assert.IsTrue(ctrl.CanInteract, "Interação deve permanecer habilitada mesmo com playerTransform == null.");
+            Assert.AreEqual(1, ctrl.ActiveInteractorCount, "Interator autônomo deve sincronizar mesmo sem jogador atribuído.");
+            Assert.AreEqual(1f, ctrl.IndirectRenderer.IndirectMaterial.GetFloat("_GrassInteractorCount"), 1e-3f);
+
+            // 2. Jogador temporário destruído em runtime -> NPC restante continua interagindo sem erro
+            playerGo = new GameObject("Temp_Player");
+            playerGo.transform.position = new Vector3(35f, 3f, 54f);
+            var playerInter = playerGo.AddComponent<GrassInteractor>();
+            playerInter.Radius = 1.5f;
+            ctrl.SetPlayerInteraction(playerGo.transform, true, 1.5f, 1.0f);
+            yield return null;
+            Assert.AreEqual(2, ctrl.ActiveInteractorCount);
+
+            Object.Destroy(playerGo);
+            playerGo = null;
+            yield return null;
+            yield return null;
+
+            Assert.AreEqual(1, ctrl.ActiveInteractorCount, "Destruição do jogador em runtime não deve interromper outros interatores ativos.");
+
+            // 3. Desativação global silencia completamente _GrassInteractorCount E o fallback legado (_InteractionRadius == 0)
+            GrassInteractionManager.GlobalInteractionEnabled = false;
+            yield return null;
+
+            Assert.AreEqual(0, ctrl.ActiveInteractorCount, "GlobalInteractionEnabled=false deve zerar ActiveInteractorCount.");
+            Assert.AreEqual(0f, ctrl.IndirectRenderer.IndirectMaterial.GetFloat("_GrassInteractorCount"), 1e-4f);
+            Assert.AreEqual(0f, ctrl.IndirectRenderer.IndirectMaterial.GetFloat("_InteractionRadius"), 1e-4f,
+                "GlobalInteractionEnabled=false deve zerar _InteractionRadius para impedir disparo do fallback legado no shader.");
+
+            // Reativa globalmente -> NPC volta a interagir imediatamente
+            GrassInteractionManager.GlobalInteractionEnabled = true;
+            yield return null;
+            Assert.AreEqual(1, ctrl.ActiveInteractorCount);
+        }
+        finally
+        {
+            GrassInteractionManager.GlobalInteractionEnabled = true;
+            if (npcGo != null) Object.Destroy(npcGo);
+            if (playerGo != null) Object.Destroy(playerGo);
+            Object.Destroy(camGo);
+            DestroyTerrainBundle(terrainGo, td, layers, texs);
+            GrassInteractionManager.ClearAllForTesting();
+        }
+    }
 }

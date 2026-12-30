@@ -131,9 +131,13 @@ public class GrassGenerationController : MonoBehaviour
     [SerializeField] private float _windDirection = 45f;
     [SerializeField] private float _windTurbulence = 0.3f;
 
-    [Header("Configurações de Interação (Fallback)")]
-    [SerializeField] private float _interactionRadius = 3f;
+    [Header("Configurações de Interação (Flexão Física)")]
+    [SerializeField] private float _interactionRadius = 1.5f;
     [SerializeField] private float _interactionStrength = 1f;
+    [Range(10f, 88f)] [SerializeField] private float _interactionMaxBendAngle = 75f;
+    [Range(0.5f, 5f)] [SerializeField] private float _interactionFalloff = 2f;
+    [Range(0f, 1f)] [SerializeField] private float _interactionRootStiffness = 0.8f;
+    [Range(0f, 0.5f)] [SerializeField] private float _interactionCompression = 0.15f;
 
     [Header("Distribuição e Ruído")]
     [SerializeField] private GrassNoiseSpaceMode _noiseSpaceMode = GrassNoiseSpaceMode.NormalizedLegacy;
@@ -161,6 +165,7 @@ public class GrassGenerationController : MonoBehaviour
     private static readonly int _grassInteractorPosRadiusId = Shader.PropertyToID("_GrassInteractorPosRadius");
     private static readonly int _grassInteractorVelStrengthId = Shader.PropertyToID("_GrassInteractorVelStrength");
     private static readonly int _grassInteractorShapeParamsId = Shader.PropertyToID("_GrassInteractorShapeParams");
+    private static readonly int _interactionBendParamsId = Shader.PropertyToID("_InteractionBendParams");
 
     private static readonly int _terrainColorMapId = Shader.PropertyToID("_TerrainColorMap");
     private static readonly int _hasTerrainColorMapId = Shader.PropertyToID("_HasTerrainColorMap");
@@ -401,23 +406,25 @@ public class GrassGenerationController : MonoBehaviour
     public Transform PlayerTransform => _playerTransform;
     public float InteractionRadius => _interactionRadius;
     public float InteractionStrength => _interactionStrength;
+    public float InteractionMaxBendAngle => _interactionMaxBendAngle;
+    public float InteractionFalloff => _interactionFalloff;
+    public float InteractionRootStiffness => _interactionRootStiffness;
+    public float InteractionCompression => _interactionCompression;
 
     /// <summary>
-    /// Configura o alvo e os parâmetros de interação (colisão com a vegetação) em tempo de execução.
+    /// Configura o alvo e os parâmetros de interação (colisão física com a vegetação) em tempo de execução.
+    /// Desacoplado de playerTransform != null: permite interatores autônomos (NPCs, veículos) mesmo sem jogador.
     /// </summary>
     public void SetPlayerInteraction(Transform playerTransform, bool enabled, float radius = -1f, float strength = -1f)
     {
         _playerTransform = playerTransform;
-        _canInteract = enabled && playerTransform != null;
+        _canInteract = enabled;
         if (radius > 0f) _interactionRadius = Mathf.Clamp(radius, 0.25f, 12f);
         if (strength >= 0f) _interactionStrength = Mathf.Clamp(strength, 0f, 5f);
 
-        if (!_canInteract)
+        if (!_canInteract || !GrassInteractionManager.GlobalInteractionEnabled)
         {
-            ActiveInteractorCount = 0;
-            SetVectorOnActiveMaterials(_interactionPosId, DisabledInteractionPos);
-            SetFloatOnActiveMaterials(_interactionRadiusId, 0f);
-            SetFloatOnActiveMaterials(_grassInteractorCountId, 0f);
+            ClearInteractionOnActiveMaterials();
         }
         else
         {
@@ -509,16 +516,13 @@ public class GrassGenerationController : MonoBehaviour
             SetFloatOnActiveMaterials(_windStrengthId, 0f);
         }
 
-        if (_canInteract)
+        if (_canInteract && GrassInteractionManager.GlobalInteractionEnabled)
         {
             UpdateInteractionSystem();
         }
         else
         {
-            ActiveInteractorCount = 0;
-            SetVectorOnActiveMaterials(_interactionPosId, DisabledInteractionPos);
-            SetFloatOnActiveMaterials(_interactionRadiusId, 0f);
-            SetFloatOnActiveMaterials(_grassInteractorCountId, 0f);
+            ClearInteractionOnActiveMaterials();
         }
 
         if (!_isIndirectActive && _terrainPropertyBlock != null)
@@ -2179,6 +2183,11 @@ public class GrassGenerationController : MonoBehaviour
             paletteCount, primaryAppearance.TerrainColorInfluence, varStr, maxHsv, globalTintVec);
         _terrainPropertyBlock.SetVectorArray(_speciesColorParamsId, _speciesColorParamsBuffer);
         _terrainPropertyBlock.SetVectorArray(_speciesVariationParamsId, _speciesVariationParamsBuffer);
+        if (!_canInteract || !GrassInteractionManager.GlobalInteractionEnabled || _playerTransform == null)
+        {
+            _terrainPropertyBlock.SetVector(_interactionPosId, DisabledInteractionPos);
+            _terrainPropertyBlock.SetFloat(_interactionRadiusId, 0f);
+        }
 
         for (int i = 0; i < _activeChunksList.Count; i++)
         {
@@ -2368,11 +2377,14 @@ public class GrassGenerationController : MonoBehaviour
         mat.SetVector(_continuousTerrainWorldPosId, terrainWorldPos);
         mat.SetVector(_continuousTerrainWorldSizeId, terrainWorldSize);
         mat.SetFloat(_useHorizontalDistanceMetricId, _distanceMetric == GrassDistanceMetric.HorizontalXZ ? 1f : 0f);
+        mat.SetVector(_interactionBendParamsId, GetInteractionBendParamsVector());
 
-        if (!_canInteract || _playerTransform == null)
+        if (!_canInteract || !GrassInteractionManager.GlobalInteractionEnabled || _playerTransform == null)
         {
             mat.SetVector(_interactionPosId, DisabledInteractionPos);
-            mat.SetFloat(_interactionRadiusId, Mathf.Max(0.01f, _interactionRadius));
+            mat.SetFloat(_interactionRadiusId, 0f);
+            if (!_canInteract || !GrassInteractionManager.GlobalInteractionEnabled)
+                mat.SetFloat(_grassInteractorCountId, 0f);
         }
     }
 
@@ -2437,12 +2449,9 @@ public class GrassGenerationController : MonoBehaviour
         mpb.SetVector(_continuousTerrainWorldPosId, terrainWorldPos);
         mpb.SetVector(_continuousTerrainWorldSizeId, terrainWorldSize);
         mpb.SetFloat(_useHorizontalDistanceMetricId, _distanceMetric == GrassDistanceMetric.HorizontalXZ ? 1f : 0f);
-
-        if (!_canInteract || _playerTransform == null)
-        {
-            mpb.SetVector(_interactionPosId, DisabledInteractionPos);
-            mpb.SetFloat(_interactionRadiusId, Mathf.Max(0.01f, _interactionRadius));
-        }
+        mpb.SetVector(_interactionBendParamsId, GetInteractionBendParamsVector());
+        // Nota: _InteractionPos, _InteractionRadius e _GrassInteractorCount NÃO devem ser gravados aqui
+        // para não sombrear os valores atualizados por quadro no IndirectMaterial dos blocos indiretos.
     }
 
     public void SetReferenceCamera(Camera targetCamera)
@@ -2520,8 +2529,31 @@ public class GrassGenerationController : MonoBehaviour
         SetFloatOnActiveMaterials(_windStrengthId, _windStrength);
     }
 
+    private Vector4 GetInteractionBendParamsVector()
+    {
+        return new Vector4(
+            Mathf.Clamp(_interactionMaxBendAngle, 10f, 88f) * Mathf.Deg2Rad,
+            Mathf.Clamp(_interactionFalloff, 0.5f, 5f),
+            Mathf.Clamp01(_interactionRootStiffness),
+            Mathf.Clamp(_interactionCompression, 0f, 0.5f));
+    }
+
+    private void ClearInteractionOnActiveMaterials()
+    {
+        ActiveInteractorCount = 0;
+        SetVectorOnActiveMaterials(_interactionPosId, DisabledInteractionPos);
+        SetFloatOnActiveMaterials(_interactionRadiusId, 0f);
+        SetFloatOnActiveMaterials(_grassInteractorCountId, 0f);
+    }
+
     private void UpdateInteractionSystem()
     {
+        if (!GrassInteractionManager.GlobalInteractionEnabled)
+        {
+            ClearInteractionOnActiveMaterials();
+            return;
+        }
+
         if (_interactionFadeMaterial != null && _interactionMap1 != null && _interactionMap2 != null)
         {
             RenderTexture sourceMap = _isFirstMapActive ? _interactionMap1 : _interactionMap2;
@@ -2563,6 +2595,7 @@ public class GrassGenerationController : MonoBehaviour
         Material indMat = _indirectRenderer != null ? _indirectRenderer.IndirectMaterial : null;
         if (indMat != null)
         {
+            indMat.SetVector(_interactionBendParamsId, GetInteractionBendParamsVector());
             indMat.SetFloat(_grassInteractorCountId, count);
             indMat.SetVectorArray(_grassInteractorPosRadiusId, _interactorPosRadiusBuffer);
             indMat.SetVectorArray(_grassInteractorVelStrengthId, _interactorVelStrengthBuffer);

@@ -6549,7 +6549,7 @@ public class GrassSystemTests
             Vector3 dispFast = GrassInteractionManager.EvaluateCpuDisplacement(samplePt, 1f, cFast, posRad, velStr, shapeP, out _);
 
             Assert.Greater(dispFast.magnitude, dispStatic.magnitude, "Movimento rápido deve amplificar a intensidade da deformação.");
-            Assert.Greater(dispFast.x, 0.3f, "Movimento em +X deve inclinar a vegetação na direção +X.");
+            Assert.Greater(dispFast.x, 0.08f, "Movimento em +X deve inclinar a vegetação na direção +X (conservando o comprimento da folha).");
             Assert.AreEqual(0f, dispStatic.x, 1e-4f, "Esfera parada ao sul deve empurrar apenas em +Z.");
 
             // Raiz fixa: bendMask = 0 -> deslocamento estritamente zero
@@ -6563,16 +6563,16 @@ public class GrassSystemTests
             spInter.SetExternalVelocity(Vector3.zero);
             int cCap = GrassInteractionManager.FillGpuInteractorBuffers(Vector3.zero, posRad, velStr, shapeP);
             Vector3 dispCapHigh = GrassInteractionManager.EvaluateCpuDisplacement(new Vector3(10.5f, 1.8f, 10f), 1f, cCap, posRad, velStr, shapeP, out float capMask);
-            Assert.Greater(capMask, 0.5f, "Cápsula vertical deve deformar vegetação na altura +1,8m.");
-            Assert.Greater(dispCapHigh.magnitude, 0.5f);
+            Assert.Greater(capMask, 0.35f, "Cápsula vertical deve deformar vegetação na altura +1,8m.");
+            Assert.Greater(dispCapHigh.magnitude, 0.15f);
 
             spInter.Shape = GrassInteractorShape.Box;
             spInter.Radius = 1.2f;
             spInter.BoxHalfExtents = new Vector3(0.8f, 1.0f, 3.5f);
             int cBox = GrassInteractionManager.FillGpuInteractorBuffers(Vector3.zero, posRad, velStr, shapeP);
             Vector3 dispBoxEnd = GrassInteractionManager.EvaluateCpuDisplacement(new Vector3(10f, 0.5f, 13.8f), 1f, cBox, posRad, velStr, shapeP, out float boxMask);
-            Assert.Greater(boxMask, 0.5f, "Caixa com extZ=3.5m deve deformar vegetação a 3.8m no eixo Z.");
-            Assert.Greater(dispBoxEnd.magnitude, 0.5f);
+            Assert.Greater(boxMask, 0.35f, "Caixa com extZ=3.5m deve deformar vegetação a 3.8m no eixo Z.");
+            Assert.Greater(dispBoxEnd.magnitude, 0.15f);
 
             // 4. Múltiplos interatores sobrepostos -> saturação suave (sem explosão)
             for (int m = 0; m < 4; m++)
@@ -6590,6 +6590,127 @@ public class GrassSystemTests
         }
         finally
         {
+            foreach (var g in created)
+                if (g != null) Object.DestroyImmediate(g);
+            GrassInteractionManager.ClearAllForTesting();
+        }
+    }
+
+    [Test]
+    public void Sprint11_1_CircularArcBend_ConservesLengthWidthRootAndNormal_AndGlobalDisable()
+    {
+        GrassInteractionManager.ClearAllForTesting();
+        GrassInteractionManager.GlobalInteractionEnabled = true;
+
+        List<GameObject> created = new List<GameObject>();
+        Vector4[] posRad = new Vector4[GrassInteractionManager.MaxGpuInteractors];
+        Vector4[] velStr = new Vector4[GrassInteractionManager.MaxGpuInteractors];
+        Vector4[] shapeP = new Vector4[GrassInteractionManager.MaxGpuInteractors];
+
+        try
+        {
+            float[] testRadii = { 0.5f, 1.5f, 4.0f, 12.0f };
+            int[] testCounts = { 1, 4, 8, 16 };
+            const float bladeLen = 0.60f;
+            const float halfWidth = 0.03f;
+            const int samples = 16;
+            Vector3 rootWS = new Vector3(10f, 0f, 10f);
+            Vector3 upWS = Vector3.up;
+            Vector3 baseNormal = Vector3.forward;
+
+            foreach (float radius in testRadii)
+            {
+                foreach (int nInteractors in testCounts)
+                {
+                    foreach (var g in created) Object.DestroyImmediate(g);
+                    created.Clear();
+                    GrassInteractionManager.ClearAllForTesting();
+
+                    for (int i = 0; i < nInteractors; i++)
+                    {
+                        GameObject go = new GameObject($"ArcInter_{radius}_{nInteractors}_{i}");
+                        float ang = (i / (float)nInteractors) * Mathf.PI * 0.5f;
+                        go.transform.position = rootWS + new Vector3(Mathf.Cos(ang) * 0.2f, 0.2f, Mathf.Sin(ang) * 0.2f);
+                        var inter = go.AddComponent<GrassInteractor>();
+                        inter.Shape = GrassInteractorShape.Sphere;
+                        inter.Radius = radius;
+                        inter.Strength = 2.0f;
+                        inter.SetExternalVelocity(new Vector3(5f, 0f, 2f));
+                        created.Add(go);
+                    }
+
+                    int count = GrassInteractionManager.FillGpuInteractorBuffers(rootWS, posRad, velStr, shapeP);
+                    Assert.AreEqual(nInteractors, count);
+
+                    // 1. Raiz (t = 0) deve permanecer estritamente imóvel (0 mm)
+                    GrassInteractionManager.EvaluateCircularArcBendCpu(
+                        rootWS, rootWS, Vector3.zero, baseNormal, 0f, bladeLen, 0.5f,
+                        count, posRad, velStr, shapeP,
+                        maxBendDegrees: 75f, falloff: 2f, rootStiffness: 0.8f, compression: 0f,
+                        out Vector3 rootPos, out _, out _, out _);
+                    Assert.AreEqual(0f, Vector3.Distance(rootPos, rootWS), 1e-5f,
+                        $"Deslocamento da raiz deve ser 0 mm (r={radius}, n={nInteractors}).");
+
+                    // 2. Comprimento total da linha poligonal (t=0..1) deve variar <= 2% (conservação de comprimento)
+                    // 3. Largura transversal (|left - right|) deve variar <= 1% (conservação de largura sem rasgo triangular)
+                    // 4. Normal deve manter norma unitária
+                    float bentArcLen = 0f;
+                    Vector3 prevCenter = rootWS;
+                    for (int s = 0; s <= samples; s++)
+                    {
+                        float t = s / (float)samples;
+                        Vector3 center = rootWS + upWS * (bladeLen * t);
+                        GrassInteractionManager.EvaluateCircularArcBendCpu(
+                            rootWS, center, Vector3.zero, baseNormal, t, bladeLen, 0.5f,
+                            count, posRad, velStr, shapeP,
+                            maxBendDegrees: 75f, falloff: 2f, rootStiffness: 0.8f, compression: 0f,
+                            out Vector3 bentCenter, out Vector3 rotN, out _, out _);
+
+                        Assert.AreEqual(1f, rotN.magnitude, 1e-4f, "Normal rotacionada deve permanecer unitária.");
+
+                        GrassInteractionManager.EvaluateCircularArcBendCpu(
+                            rootWS, center, Vector3.left * halfWidth, baseNormal, t, bladeLen, 0.5f,
+                            count, posRad, velStr, shapeP,
+                            maxBendDegrees: 75f, falloff: 2f, rootStiffness: 0.8f, compression: 0f,
+                            out Vector3 bentLeft, out _, out _, out _);
+                        GrassInteractionManager.EvaluateCircularArcBendCpu(
+                            rootWS, center, Vector3.right * halfWidth, baseNormal, t, bladeLen, 0.5f,
+                            count, posRad, velStr, shapeP,
+                            maxBendDegrees: 75f, falloff: 2f, rootStiffness: 0.8f, compression: 0f,
+                            out Vector3 bentRight, out _, out _, out _);
+
+                        float origWidth = halfWidth * 2f;
+                        float bentWidth = Vector3.Distance(bentLeft, bentRight);
+                        float widthErr = Mathf.Abs(bentWidth - origWidth) / origWidth;
+                        Assert.LessOrEqual(widthErr, 0.01f,
+                            $"Largura da seção deve variar <= 1% (r={radius}, n={nInteractors}, t={t:F2}, err={widthErr:P2}).");
+
+                        if (s > 0)
+                            bentArcLen += Vector3.Distance(prevCenter, bentCenter);
+                        prevCenter = bentCenter;
+                    }
+
+                    float lenErr = Mathf.Abs(bentArcLen - bladeLen) / bladeLen;
+                    Assert.LessOrEqual(lenErr, 0.02f,
+                        $"Comprimento físico da folha deve variar <= 2% (r={radius}, n={nInteractors}, bent={bentArcLen:F4}m, orig={bladeLen:F4}m).");
+                }
+            }
+
+            // 5. Desativação global deve zerar completamente qualquer deslocamento
+            GrassInteractionManager.GlobalInteractionEnabled = false;
+            Vector3 tipOrig = rootWS + upWS * bladeLen;
+            GrassInteractionManager.EvaluateCircularArcBendCpu(
+                rootWS, tipOrig, Vector3.zero, baseNormal, 1f, bladeLen, 0.5f,
+                GrassInteractionManager.MaxGpuInteractors, posRad, velStr, shapeP,
+                maxBendDegrees: 75f, falloff: 2f, rootStiffness: 0.8f, compression: 0.15f,
+                out Vector3 tipDisabled, out _, out _, out float disabledMask);
+            Assert.AreEqual(0f, disabledMask, 1e-6f);
+            Assert.AreEqual(0f, Vector3.Distance(tipDisabled, tipOrig), 1e-5f,
+                "GlobalInteractionEnabled=false deve anular 100% da flexão.");
+        }
+        finally
+        {
+            GrassInteractionManager.GlobalInteractionEnabled = true;
             foreach (var g in created)
                 if (g != null) Object.DestroyImmediate(g);
             GrassInteractionManager.ClearAllForTesting();

@@ -8,6 +8,9 @@ Shader "Grass/IndirectURP"
         _InteractionPos ("Interaction Pos", Vector) = (0, 0, 0, 1)
         _InteractionRadius ("Interaction Radius", Float) = 3.0
         _GrassInteractorCount ("Grass Interactor Count", Float) = 0
+        _InteractionBendParams ("Interaction Bend Params (MaxRad, Falloff, RootStiff, Compression)", Vector) = (1.309, 2.0, 0.8, 0.15)
+        _EnableInteraction ("Enable Interaction", Float) = 1.0
+        _CameraPosWS ("Camera Position WS", Vector) = (0, 0, 0, 1)
 
         _TerrainColorMap ("Terrain Color Map", 2D) = "white" {}
         _HasTerrainColorMap ("Has Terrain Color Map", Float) = 0
@@ -140,6 +143,7 @@ Shader "Grass/IndirectURP"
             float4 _InteractionPos;
             float _InteractionRadius;
             float _GrassInteractorCount;
+            float4 _InteractionBendParams;
 
             float _HasTerrainColorMap;
             float _HasTerrainNormalMap;
@@ -541,6 +545,18 @@ Shader "Grass/IndirectURP"
                 -shapedLocalPos.x * sinY + shapedLocalPos.z * cosY
             ) * inst.scale;
 
+            float3 yawCenter = float3(
+                bentCenter.x * cosY + bentCenter.z * sinY,
+                bentCenter.y,
+                -bentCenter.x * sinY + bentCenter.z * cosY
+            ) * inst.scale;
+
+            float3 yawLat = float3(
+                rotatedLateral.x * cosY + rotatedLateral.z * sinY,
+                rotatedLateral.y,
+                -rotatedLateral.x * sinY + rotatedLateral.z * cosY
+            ) * inst.scale;
+
             float3 yawNorm = float3(
                 shapedLocalNormal.x * cosY + shapedLocalNormal.z * sinY,
                 shapedLocalNormal.y,
@@ -548,12 +564,14 @@ Shader "Grass/IndirectURP"
             );
 
             float3 worldOffset = basisR * yawPos.x + basisU * yawPos.y + basisF * yawPos.z;
+            float3 sectionCenterWS = inst.pivotWS + (basisR * yawCenter.x + basisU * yawCenter.y + basisF * yawCenter.z);
+            float3 lateralWS = basisR * yawLat.x + basisU * yawLat.y + basisF * yawLat.z;
             float3 baseWorldPos = inst.pivotWS + worldOffset;
             float3 bladeNormalWS = normalize(basisR * yawNorm.x + basisU * yawNorm.y + basisF * yawNorm.z);
 
             float bendMask = height01 * height01 * windResponse * stiffnessFactor;
 
-            // 3. Vento e interação aplicados uma só vez sobre a geometria já curvada/ajustada
+            // 3. Vento aplicado sobre a geometria já curvada/ajustada
             float t = _WindParams.w;
             float wave1 = sin(baseWorldPos.z * 0.5 + t * 2.0) * 0.5;
             float wave2 = sin(baseWorldPos.x * 0.7 + t) * cos(baseWorldPos.z * 0.7 + t);
@@ -564,94 +582,143 @@ Shader "Grass/IndirectURP"
                 windWave * _WindParams.z * _WindStrength * bendMask
             );
 
-            float3 interactionDisp = float3(0.0, 0.0, 0.0);
+            // 4. Interação física por folha com conservação de comprimento e largura (Sprint 11.1):
+            //    - Referência comum em bladeRootWS (todos os vértices da folha compartilham direção e ângulo)
+            //    - Flexão por arco circular x(t) = (L/θ)(1 - cos(θt)), y(t) = (L/θ)sin(θt)
+            //    - Rotação de Rodrigues da seção transversal e da normal (largura e |N| preservados!)
+            //    - LOD adaptativo: desativa loop de interação além de 110 m
+            float3 deformedWS = baseWorldPos + windDisp;
             float interactionMask = 0.0;
-            int interCount = min(16, (int)round(_GrassInteractorCount));
-            if (interCount > 0)
+            float bladeLenWS = max(0.05, bladeHeight * inst.scale);
+
+            if (metricDist < 110.0)
             {
-                [loop]
-                for (int k = 0; k < interCount; k++)
+                float2 sumBendXZ = float2(0.0, 0.0);
+                float safeFalloff = clamp(_InteractionBendParams.y, 0.5, 5.0);
+                int interCount = min(16, (int)round(_GrassInteractorCount));
+
+                if (interCount > 0)
                 {
-                    float4 pr = _GrassInteractorPosRadius[k];
-                    float radius = pr.w;
-                    float4 vs = _GrassInteractorVelStrength[k];
-                    float strength = vs.w;
-                    if (radius <= 0.0001 || strength <= 0.0001)
-                        continue;
-
-                    float3 center = pr.xyz;
-                    float4 sp = _GrassInteractorShapeParams[k];
-                    float shapeType = sp.x;
-                    float3 diff = baseWorldPos - center;
-
-                    float distToShape;
-                    float2 awayXZ;
-                    if (shapeType > 0.5 && shapeType < 1.5)
+                    [loop]
+                    for (int k = 0; k < interCount; k++)
                     {
-                        // Cápsula vertical
-                        float halfH = max(0.0, sp.y);
-                        float clampedY = clamp(diff.y, -halfH, halfH);
-                        float3 closest = float3(center.x, center.y + clampedY, center.z);
-                        float3 dVec = baseWorldPos - closest;
-                        distToShape = length(dVec);
-                        awayXZ = dVec.xz;
+                        float4 pr = _GrassInteractorPosRadius[k];
+                        float radius = pr.w;
+                        float4 vs = _GrassInteractorVelStrength[k];
+                        float strength = vs.w;
+                        if (radius <= 0.0001 || strength <= 0.0001)
+                            continue;
+
+                        float3 center = pr.xyz;
+                        float4 sp = _GrassInteractorShapeParams[k];
+                        float shapeType = sp.x;
+                        float3 diff = bladeRootWS - center;
+
+                        float distToShape;
+                        float2 awayXZ;
+                        if (shapeType > 0.5 && shapeType < 1.5)
+                        {
+                            float halfH = max(0.0, sp.y);
+                            float clampedY = clamp(diff.y, -halfH, halfH);
+                            float3 closest = float3(center.x, center.y + clampedY, center.z);
+                            float3 dVec = bladeRootWS - closest;
+                            distToShape = length(dVec);
+                            awayXZ = dVec.xz;
+                        }
+                        else if (shapeType >= 1.5)
+                        {
+                            float3 ext = max(float3(0.1, 0.1, 0.1), sp.yzw);
+                            float3 q = max(float3(0.0, 0.0, 0.0), abs(diff) - ext);
+                            distToShape = length(q);
+                            awayXZ = diff.xz;
+                        }
+                        else
+                        {
+                            distToShape = length(diff);
+                            awayXZ = diff.xz;
+                        }
+
+                        if (distToShape >= radius)
+                            continue;
+
+                        float normDist = saturate((radius - distToShape) / radius);
+                        float weight = pow(normDist, safeFalloff) * strength;
+
+                        float lenXZ = length(awayXZ);
+                        float2 radialDir = lenXZ > 0.0001 ? (awayXZ / lenXZ) : float2(cosY, -sinY);
+                        float2 velDirXZ = vs.xz;
+                        // Quebra sutil de simetria radial usando orientação natural da folha
+                        float2 organicBias = float2(cosY, -sinY) * 0.12;
+                        float2 combDir = radialDir + velDirXZ + organicBias;
+                        float combLen = length(combDir);
+                        float2 pushDir = combLen > 0.0001 ? (combDir / combLen) : radialDir;
+
+                        sumBendXZ += pushDir * weight;
                     }
-                    else if (shapeType >= 1.5)
+                }
+                else if (_InteractionRadius > 0.0001 && _InteractionPos.w > 0.0001)
+                {
+                    float3 diff = bladeRootWS - _InteractionPos.xyz;
+                    float distToPlayer = length(diff);
+                    if (distToPlayer < _InteractionRadius)
                     {
-                        // Caixa alinhada aos eixos (AABB)
-                        float3 ext = max(float3(0.1, 0.1, 0.1), sp.yzw);
-                        float3 q = max(float3(0.0, 0.0, 0.0), abs(diff) - ext);
-                        distToShape = length(q);
-                        awayXZ = diff.xz;
+                        float normDist = saturate((_InteractionRadius - distToPlayer) / _InteractionRadius);
+                        float weight = pow(normDist, safeFalloff) * _InteractionPos.w;
+                        float lenXZ = length(diff.xz);
+                        float2 pushDir = lenXZ > 0.0001 ? (diff.xz / lenXZ) : float2(cosY, -sinY);
+                        sumBendXZ = pushDir * weight;
                     }
-                    else
-                    {
-                        // Esfera
-                        distToShape = length(diff);
-                        awayXZ = diff.xz;
-                    }
-
-                    if (distToShape >= radius)
-                        continue;
-
-                    float normDist = saturate((radius - distToShape) / radius);
-                    float localMask = smoothstep(0.0, 1.0, normDist);
-                    interactionMask = max(interactionMask, localMask);
-
-                    float lenXZ = length(awayXZ);
-                    float2 radialDir = lenXZ > 0.0001 ? (awayXZ / lenXZ) : float2(1.0, 0.0);
-                    float2 velDirXZ = vs.xz;
-                    float velMag = length(velDirXZ);
-                    float2 combDir = radialDir + velDirXZ;
-                    float combLen = length(combDir);
-                    float2 pushDir = combLen > 0.0001 ? (combDir / combLen) : radialDir;
-
-                    float pushMag = localMask * strength * bendMask;
-                    interactionDisp += float3(pushDir.x * pushMag, -0.35 * pushMag * (1.0 + 0.25 * min(1.0, velMag)), pushDir.y * pushMag);
                 }
 
-                // Saturação suave para múltiplos interatores sobrepostos
-                float totalLen = length(interactionDisp);
-                float maxAllowed = max(0.001, 2.5 * bendMask);
-                if (totalLen > maxAllowed)
+                float rawMag = length(sumBendXZ);
+                if (rawMag > 1e-5)
                 {
-                    interactionDisp *= (maxAllowed / totalLen);
+                    // Saturação suave assintótica C∞ (evita corte brusco em múltiplos interatores)
+                    float softInf = 1.0 - exp(-rawMag);
+                    interactionMask = softInf;
+                    float maxBendRad = clamp(_InteractionBendParams.x, 0.08, 1.535); // até ~88°
+                    float theta = maxBendRad * softInf * stiffnessFactor * windResponse;
+
+                    if (theta > 1e-4 && height01 > 1e-5)
+                    {
+                        float2 dir2 = sumBendXZ / rawMag;
+                        float3 bendDirWS = float3(dir2.x, 0.0, dir2.y);
+                        float3 upWS = float3(0.0, 1.0, 0.0);
+                        float3 rotAxis = normalize(cross(upWS, bendDirWS));
+
+                        // Arco circular de comprimento constante L
+                        float arcAngle = theta * height01;
+                        float sArc, cArc;
+                        sincos(arcAngle, sArc, cArc);
+                        float arcX = (bladeLenWS / theta) * (1.0 - cArc);
+                        float arcY = (bladeLenWS / theta) * sArc;
+
+                        float effComp = clamp(_InteractionBendParams.w, 0.0, 0.5) * softInf * height01;
+                        arcY *= (1.0 - effComp * 0.15);
+
+                        // Preserva curvatura/torção natural + largura exata via rotação de Rodrigues
+                        float3 relCenter = sectionCenterWS - bladeRootWS;
+                        float axialProj = dot(relCenter, upWS);
+                        float3 naturalDev = relCenter - upWS * axialProj;
+
+                        float stiffPow = lerp(1.0, 1.8, saturate(_InteractionBendParams.z));
+                        float localPhi = theta * pow(height01, stiffPow);
+                        float sPhi, cPhi;
+                        sincos(localPhi, sPhi, cPhi);
+
+                        float3 rotNatural = naturalDev * cPhi + cross(rotAxis, naturalDev) * sPhi + rotAxis * (dot(rotAxis, naturalDev) * (1.0 - cPhi));
+                        float3 rotLat = lateralWS * cPhi + cross(rotAxis, lateralWS) * sPhi + rotAxis * (dot(rotAxis, lateralWS) * (1.0 - cPhi));
+                        float3 rotNorm = normalize(bladeNormalWS * cPhi + cross(rotAxis, bladeNormalWS) * sPhi + rotAxis * (dot(rotAxis, bladeNormalWS) * (1.0 - cPhi)));
+
+                        float3 bentCenterWS = bladeRootWS + upWS * arcY + bendDirWS * arcX + rotNatural;
+                        float3 bentPosWS = bentCenterWS + rotLat;
+
+                        // Mescla vento remanescente atenuado pela pressão do contato
+                        deformedWS = bentPosWS + windDisp * (1.0 - interactionMask * 0.85);
+                        bladeNormalWS = rotNorm;
+                    }
                 }
             }
-            else if (_InteractionRadius > 0.0001 && _InteractionPos.w > 0.0001)
-            {
-                float distToPlayer = distance(baseWorldPos, _InteractionPos.xyz);
-                float normDist = saturate((_InteractionRadius - distToPlayer) / _InteractionRadius);
-                interactionMask = smoothstep(0.0, 1.0, normDist);
-                float2 awayXZ = baseWorldPos.xz - _InteractionPos.xz;
-                float lenXZ = length(awayXZ);
-                float2 pushDir = lenXZ > 0.0001 ? (awayXZ / lenXZ) : float2(1.0, 0.0);
-                float pushMag = interactionMask * _InteractionPos.w * bendMask;
-                interactionDisp = float3(pushDir.x * pushMag, -0.35 * pushMag, pushDir.y * pushMag);
-            }
-
-            float3 totalDisp = lerp(windDisp, interactionDisp, interactionMask);
-            float3 deformedWS = baseWorldPos + totalDisp;
 
             // Redução suave das folhas que saem antes da troca de mesh de LOD
             float outgoingScale = 1.0;

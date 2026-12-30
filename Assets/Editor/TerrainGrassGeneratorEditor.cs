@@ -33,6 +33,7 @@ public class TerrainGrassGeneratorEditor : Editor
         // Movimento
         "_isWindEnabled", "_windSpeed", "_windStrength", "_windDirection", "_windTurbulence",
         "_canInteract", "_playerTransform", "_interactionRadius", "_interactionStrength",
+        "_interactionMaxBendAngle", "_interactionFalloff", "_interactionRootStiffness", "_interactionCompression",
         // Distância e qualidade
         "_shouldUseDistanceCulling", "_maxRenderDistance", "_shouldUseFrustumCulling", "_frustumPadding", "_distanceMetric",
         "_useGpuComputeCulling", "_useGpuTerrainOcclusion",
@@ -882,9 +883,13 @@ public class TerrainGrassGeneratorEditor : Editor
         if (interactProp.boolValue)
         {
             EditorGUI.indentLevel++;
-            EditorGUILayout.PropertyField(serializedObject.FindProperty("_playerTransform"), new GUIContent("Transform do jogador"));
-            EditorGUILayout.PropertyField(serializedObject.FindProperty("_interactionRadius"), new GUIContent("Raio (m)"));
-            EditorGUILayout.PropertyField(serializedObject.FindProperty("_interactionStrength"), new GUIContent("Força"));
+            EditorGUILayout.PropertyField(serializedObject.FindProperty("_playerTransform"), new GUIContent("Transform do jogador (opcional)"));
+            EditorGUILayout.PropertyField(serializedObject.FindProperty("_interactionRadius"), new GUIContent("Raio de influência (m)"));
+            EditorGUILayout.PropertyField(serializedObject.FindProperty("_interactionStrength"), new GUIContent("Força de flexão"));
+            EditorGUILayout.Slider(serializedObject.FindProperty("_interactionMaxBendAngle"), 10f, 88f, new GUIContent("Ângulo máx. de flexão (°)"));
+            EditorGUILayout.Slider(serializedObject.FindProperty("_interactionFalloff"), 0.5f, 5f, new GUIContent("Decaimento radial (falloff)"));
+            EditorGUILayout.Slider(serializedObject.FindProperty("_interactionRootStiffness"), 0f, 1f, new GUIContent("Rigidez da raiz"));
+            EditorGUILayout.Slider(serializedObject.FindProperty("_interactionCompression"), 0f, 0.5f, new GUIContent("Compressão sob pisada"));
             EditorGUI.indentLevel--;
         }
     }

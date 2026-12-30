@@ -17,8 +17,8 @@ public sealed class GrassRuntimeControls
     public bool WindEnabled { get; private set; } = true;
     public float WindStrength { get; private set; } = 0.8f;
     public bool InteractionEnabled { get; private set; } = true;
-    public float InteractionRadius { get; private set; } = 2.8f;
-    public float InteractionStrength { get; private set; } = 1.6f;
+    public float InteractionRadius { get; private set; } = 1.8f;
+    public float InteractionStrength { get; private set; } = 1.2f;
     public int CachedControllerCount => _cachedControllers != null ? _cachedControllers.Length : 0;
 
     private GrassGenerationController[] _cachedControllers = System.Array.Empty<GrassGenerationController>();
@@ -91,7 +91,7 @@ public sealed class GrassRuntimeControls
             ballInteractor.Radius = InteractionRadius;
             ballInteractor.Strength = InteractionStrength;
         }
-        bool active = InteractionEnabled && target != null;
+        bool active = InteractionEnabled && (target != null || GrassInteractionManager.RegisteredCount > 0);
         for (int i = 0; i < _cachedControllers.Length; i++)
         {
             if (_cachedControllers[i] != null)

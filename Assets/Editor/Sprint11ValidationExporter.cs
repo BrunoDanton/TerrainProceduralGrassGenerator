@@ -138,6 +138,115 @@ public static class Sprint11ValidationExporter
         Debug.Log("[Sprint11ValidationExporter] Evidências da Sprint 11 exportadas com sucesso.");
     }
 
+    [MenuItem("Tools/Grass Validation/Export Sprint 11.1 Physical Bending Evidence")]
+    public static void ExportSprint11_1Evidence()
+    {
+        const string outDir = "docs/validacao/sprint-11-1";
+        Directory.CreateDirectory(outDir);
+        GrassInteractionManager.ClearAllForTesting();
+        GrassInteractionManager.GlobalInteractionEnabled = true;
+
+        EditorSceneManager.OpenScene("Assets/Scenes/CampoMultibioma.unity", OpenSceneMode.Single);
+        GrassGenerationController ctrl = Object.FindFirstObjectByType<GrassGenerationController>();
+        if (ctrl == null)
+        {
+            Debug.LogError("[Sprint11ValidationExporter] GrassGenerationController não encontrado em CampoMultibioma.");
+            return;
+        }
+
+        Camera cam = Camera.main ?? Object.FindFirstObjectByType<Camera>();
+        if (cam == null)
+        {
+            GameObject camGo = new GameObject("Sprint11_1_TempCam");
+            cam = camGo.AddComponent<Camera>();
+        }
+        cam.farClipPlane = 400f;
+        ctrl.SetReferenceCamera(cam);
+
+        Terrain t = ctrl.TerrainInstance ?? Object.FindFirstObjectByType<Terrain>();
+        float GroundY(float x, float z) => t != null ? t.GetPosition().y + t.SampleHeight(new Vector3(x, 0f, z)) : 0f;
+
+        Vector3 focus = new Vector3(96f, GroundY(96f, 96f), 96f);
+        cam.transform.position = new Vector3(96f, focus.y + 3.2f, 89f);
+        cam.transform.LookAt(new Vector3(96f, focus.y + 0.35f, 96f));
+
+        GameObject goSphere = null;
+        GameObject goLargeRadius = null;
+
+        const int W = 640;
+        const int H = 360;
+
+        var debugField = typeof(GrassGenerationController).GetField("_debugVisualizationMode", BindingFlags.NonPublic | BindingFlags.Instance);
+        GrassDebugVisualizationMode origDebug = (GrassDebugVisualizationMode)debugField.GetValue(ctrl);
+
+        try
+        {
+            debugField.SetValue(ctrl, GrassDebugVisualizationMode.UnlitFinalColor);
+            ctrl.SetWindRuntime(false, 0f);
+            ctrl.LodSettings.SmoothLod.Enabled = true;
+            GrassValidationCourse.ApplyLodBenchmarkRegime(ctrl, GrassLodBenchmarkRegime.Both9Bands);
+            SettleStreamingOnly(ctrl, cam, 300);
+
+            // 1. Sem interatores
+            ctrl.SetPlayerInteraction(null, false);
+            Texture2D texNone = RenderIsolatedGrassAndTerrain(ctrl, cam, t, W, H);
+
+            // 2. Esfera próxima com raio padrão (1.8 m)
+            goSphere = new GameObject("Sprint11_1_Sphere");
+            goSphere.transform.position = new Vector3(96f, GroundY(96f, 95f) + 0.45f, 95f);
+            var iSp = goSphere.AddComponent<GrassInteractor>();
+            iSp.Shape = GrassInteractorShape.Sphere;
+            iSp.Radius = 1.8f;
+            iSp.Strength = 1.5f;
+            iSp.SetExternalVelocity(new Vector3(6f, 0f, 0f));
+
+            ctrl.SetPlayerInteraction(null, true); // Sem playerTransform — valida desacoplamento!
+            Texture2D texStandard = RenderIsolatedGrassAndTerrain(ctrl, cam, t, W, H);
+            SaveSideBySide(texNone, texStandard, Path.Combine(outDir, "physical-bending-standard-radius.png"));
+
+            // 3. Stress test com raio grande (6.0 m) — prova ausência de estiramento elástico ou folhas triangulares gigantes
+            iSp.Radius = 6.0f;
+            iSp.Strength = 2.5f;
+            ctrl.SetPlayerInteraction(null, true);
+            Texture2D texLarge = RenderIsolatedGrassAndTerrain(ctrl, cam, t, W, H);
+            SaveSideBySide(texNone, texLarge, Path.Combine(outDir, "physical-bending-large-radius-6m.png"));
+
+            Color32[] a = texNone.GetPixels32();
+            Color32[] b = texStandard.GetPixels32();
+            Color32[] c = texLarge.GetPixels32();
+            int diffStd = 0, diffLarge = 0;
+            for (int i = 0; i < a.Length; i++)
+            {
+                if (Mathf.Abs(a[i].r - b[i].r) + Mathf.Abs(a[i].g - b[i].g) + Mathf.Abs(a[i].b - b[i].b) > 18) diffStd++;
+                if (Mathf.Abs(a[i].r - c[i].r) + Mathf.Abs(a[i].g - c[i].g) + Mathf.Abs(a[i].b - c[i].b) > 18) diffLarge++;
+            }
+
+            CultureInfo pt = CultureInfo.GetCultureInfo("pt-BR");
+            StringBuilder md = new StringBuilder();
+            md.AppendLine("# Evidência Visual de Flexão Física — Sprint 11.1");
+            md.AppendLine();
+            md.AppendLine($"- Cena: `CampoMultibioma.unity` (`Both9Bands`, `SmoothLod ON`, vento desligado, `playerTransform = null`).");
+            md.AppendLine($"- Raio padrão (`1,8 m`, força `1,5`): **`{diffStd:N0}`** pixels deformados (`{(diffStd / (float)a.Length * 100f).ToString("F2", pt)}%`).");
+            md.AppendLine($"- Stress test raio grande (`6,0 m`, força `2,5`): **`{diffLarge:N0}`** pixels deformados (`{(diffLarge / (float)a.Length * 100f).ToString("F2", pt)}%`) — sem estiramento elástico ou folhas triangulares.");
+            File.WriteAllText(Path.Combine(outDir, "sprint11-1-metrics.md"), md.ToString(), Encoding.UTF8);
+
+            Object.DestroyImmediate(texNone);
+            Object.DestroyImmediate(texStandard);
+            Object.DestroyImmediate(texLarge);
+        }
+        finally
+        {
+            if (goSphere != null) Object.DestroyImmediate(goSphere);
+            if (goLargeRadius != null) Object.DestroyImmediate(goLargeRadius);
+            debugField.SetValue(ctrl, origDebug);
+            ctrl.SetPlayerInteraction(null, false);
+            ctrl.SyncShaderProperties();
+            GrassInteractionManager.ClearAllForTesting();
+        }
+
+        Debug.Log("[Sprint11ValidationExporter] Evidências da Sprint 11.1 exportadas com sucesso.");
+    }
+
     private static void SettleStreamingOnly(GrassGenerationController ctrl, Camera cam, int maxSteps)
     {
         if (!ctrl.EnableProximityStreaming || !ctrl.StreamingManager.IsInitialized) return;

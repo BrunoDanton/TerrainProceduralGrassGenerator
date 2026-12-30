@@ -72,9 +72,9 @@ public sealed class GrassBallController
         BallObject.transform.position = ClampToTerrainSurface(terrain, spawnPos, 0f);
         BallInteractor = BallObject.GetComponent<GrassInteractor>() ?? BallObject.AddComponent<GrassInteractor>();
         BallInteractor.Shape = GrassInteractorShape.Sphere;
-        BallInteractor.Radius = 2.8f;
-        BallInteractor.Strength = 1.6f;
-        BallInteractor.VelocityInfluence = 0.85f;
+        BallInteractor.Radius = 1.8f;
+        BallInteractor.Strength = 1.2f;
+        BallInteractor.VelocityInfluence = 0.45f;
         BallInteractor.MaxSpeedReference = 12f;
         ResetMotion();
         return BallObject;
