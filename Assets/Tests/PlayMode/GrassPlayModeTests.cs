@@ -1310,4 +1310,156 @@ public class GrassPlayModeTests
             DestroyTerrainBundle(terrainGo, td, layers, texs);
         }
     }
+
+    [UnityTest]
+    public IEnumerator Sprint08_PlayMode_GpuComputeCulling_MatchesCpuVisualOutput_AndOverdrawCounterWorks()
+    {
+        if (!GrassGpuCullingSystem.IsPlatformSupported())
+        {
+            Assert.Ignore("Plataforma sem suporte a Compute Shaders.");
+            yield break;
+        }
+
+        CreateSlopedDisplacedTerrain(Vector3.zero, new Vector3(128f, 10f, 128f), out var terrainGo, out Terrain terrain, out var td, out var layers, out var texs);
+        GameObject camGo = new GameObject("Sprint08_PlayCam");
+        Camera cam = camGo.AddComponent<Camera>();
+        cam.tag = "MainCamera";
+        cam.clearFlags = CameraClearFlags.SolidColor;
+        cam.backgroundColor = Color.black;
+        cam.farClipPlane = 400f;
+
+        RenderTexture rt = new RenderTexture(160, 90, 24, RenderTextureFormat.ARGB32);
+        RenderTexture rtOverdraw = new RenderTexture(160, 90, 24, RenderTextureFormat.ARGBFloat);
+        Texture2D texCpu = new Texture2D(160, 90, TextureFormat.RGBA32, false);
+        Texture2D texGpu = new Texture2D(160, 90, TextureFormat.RGBA32, false);
+        Texture2D texOd = new Texture2D(160, 90, TextureFormat.RGBAFloat, false);
+
+        try
+        {
+            GrassGenerationController ctrl = terrainGo.AddComponent<GrassGenerationController>();
+            ctrl.InjectDefaultTestData();
+            ctrl.SetReferenceCamera(cam);
+
+            var modeField = typeof(GrassGenerationController).GetField("_renderingMode", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+            var fmtField = typeof(GrassGenerationController).GetField("_instanceFormat", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+            var colorField = typeof(GrassGenerationController).GetField("_colorSourceMode", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+            var streamField = typeof(GrassGenerationController).GetField("_enableProximityStreaming", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+            var debugField = typeof(GrassGenerationController).GetField("_debugVisualizationMode", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+
+            modeField.SetValue(ctrl, GrassRenderingMode.IndirectInstanced);
+            fmtField.SetValue(ctrl, GrassInstanceFormat.Compact16Bytes);
+            colorField.SetValue(ctrl, GrassColorSourceMode.PalettePlusTerrain);
+            streamField.SetValue(ctrl, false);
+            debugField.SetValue(ctrl, GrassDebugVisualizationMode.UnlitFinalColor);
+
+            ctrl.SetWindRuntime(false, 0f);
+            ctrl.LodSettings.ApplyPreset(GrassLodPreset.LushField9Bands, targetFadeEnd: 120f, nearMultiplier: 1f);
+            ctrl.LodSettings.SmoothLod.Enabled = true;
+            ctrl.GenerateGrass();
+            yield return null;
+
+            // Testa câmera parada, rápida e elevada: GPU Compute Culling NÃO pode descartar vegetação visível vs CPU!
+            Vector3[] positions =
+            {
+                new Vector3(64f, 4f, 20f),   // parada / baixa
+                new Vector3(72f, 6f, 45f),   // deslocamento rápido
+                new Vector3(40f, 28f, 18f)   // elevada
+            };
+            Vector3[] lookTargets =
+            {
+                new Vector3(64f, 1f, 70f),
+                new Vector3(88f, 1f, 95f),
+                new Vector3(80f, 2f, 80f)
+            };
+
+            for (int p = 0; p < positions.Length; p++)
+            {
+                camGo.transform.position = positions[p];
+                camGo.transform.LookAt(lookTargets[p]);
+
+                ctrl.UseGpuComputeCulling = false;
+                yield return null;
+                cam.targetTexture = rt;
+                cam.Render();
+                RenderTexture.active = rt;
+                texCpu.ReadPixels(new Rect(0, 0, 160, 90), 0, 0);
+                texCpu.Apply();
+
+                ctrl.UseGpuComputeCulling = true;
+                yield return null;
+                Assert.IsTrue(ctrl.IndirectRenderer.LastFrameUsedGpuCulling, "GPU Compute Culling deve estar ativo.");
+                cam.targetTexture = rt;
+                cam.Render();
+                RenderTexture.active = rt;
+                texGpu.ReadPixels(new Rect(0, 0, 160, 90), 0, 0);
+                texGpu.Apply();
+                RenderTexture.active = null;
+                cam.targetTexture = null;
+
+                Color32[] pxCpu = texCpu.GetPixels32();
+                Color32[] pxGpu = texGpu.GetPixels32();
+                int visibleCpu = 0;
+                int lostInGpu = 0;
+                for (int i = 0; i < pxCpu.Length; i++)
+                {
+                    bool hasCpu = pxCpu[i].r + pxCpu[i].g + pxCpu[i].b > 12;
+                    bool hasGpu = pxGpu[i].r + pxGpu[i].g + pxGpu[i].b > 12;
+                    if (hasCpu)
+                    {
+                        visibleCpu++;
+                        if (!hasGpu) lostInGpu++;
+                    }
+                }
+                Assert.Greater(visibleCpu, 100, $"Pose {p} deve ter vegetação visível na referência CPU.");
+                float lostPct = (float)lostInGpu / visibleCpu * 100f;
+                Assert.Less(lostPct, 0.5f, $"Pose {p}: GPU Compute Culling não pode descartar vegetação visível (perdidos={lostPct:F2}%).");
+            }
+
+            // Valida o contador de overdraw real por pixel na GPU (Blend One One, ZWrite Off em ARGBFloat) na pose baixa
+            camGo.transform.position = positions[0];
+            camGo.transform.LookAt(lookTargets[0]);
+            ctrl.UseGpuComputeCulling = false;
+            Material indMat = ctrl.IndirectRenderer.IndirectMaterial;
+            indMat.SetFloat("_SrcBlend", (float)UnityEngine.Rendering.BlendMode.One);
+            indMat.SetFloat("_DstBlend", (float)UnityEngine.Rendering.BlendMode.One);
+            indMat.SetFloat("_ZWrite", 0f);
+            debugField.SetValue(ctrl, (GrassDebugVisualizationMode)10);
+            ctrl.SyncShaderProperties();
+            terrain.drawHeightmap = false;
+            yield return null;
+
+            cam.targetTexture = rtOverdraw;
+            cam.Render();
+            RenderTexture.active = rtOverdraw;
+            texOd.ReadPixels(new Rect(0, 0, 160, 90), 0, 0);
+            texOd.Apply();
+            RenderTexture.active = null;
+            cam.targetTexture = null;
+
+            Color[] odPixels = texOd.GetPixels();
+            int vegPixels = 0;
+            float maxLayers = 0f;
+            for (int i = 0; i < odPixels.Length; i++)
+            {
+                if (odPixels[i].r >= 0.5f)
+                {
+                    vegPixels++;
+                    if (odPixels[i].r > maxLayers) maxLayers = odPixels[i].r;
+                }
+            }
+            Assert.Greater(vegPixels, 20, "Contador de overdraw na GPU deve detectar pixels vegetados.");
+            Assert.GreaterOrEqual(maxLayers, 1f, "Overdraw máximo em hardware deve ser >= 1 camada por pixel.");
+        }
+        finally
+        {
+            if (terrain != null) terrain.drawHeightmap = true;
+            Object.Destroy(rt);
+            Object.Destroy(rtOverdraw);
+            Object.Destroy(texCpu);
+            Object.Destroy(texGpu);
+            Object.Destroy(texOd);
+            Object.Destroy(camGo);
+            DestroyTerrainBundle(terrainGo, td, layers, texs);
+        }
+    }
 }

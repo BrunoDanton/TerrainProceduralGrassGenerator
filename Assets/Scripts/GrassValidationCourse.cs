@@ -116,6 +116,8 @@ public class GrassValidationCourse : MonoBehaviour
     private bool _quitOnComplete;
     private GrassLodBenchmarkRegime _activeLodRegime = GrassLodBenchmarkRegime.SceneDefault;
     private int _smoothLodOverride = -1; // -1 = default da cena, 0 = desligado, 1 = ligado
+    private int _gpuCullingOverride = -1; // -1 = default da cena, 0 = CPU, 1 = GPU Compute
+    private int _gpuOcclusionOverride = -1; // -1 = default da cena, 0 = OFF, 1 = ON
 
     public bool IsRunning => _isRunning;
     public bool IsCompleted => !_isRunning && _samples.Count > 0;
@@ -195,6 +197,7 @@ public class GrassValidationCourse : MonoBehaviour
             return;
 
         bool runCourse = false;
+        string requestedScene = null;
         bool quitAfter = false;
         string outputDir = null;
         int warmup = 20;
@@ -202,10 +205,14 @@ public class GrassValidationCourse : MonoBehaviour
         int settleCap = 2400;
         GrassLodBenchmarkRegime lodRegime = GrassLodBenchmarkRegime.SceneDefault;
         int smoothOverride = -1;
+        int gpuCullingOverride = -1;
+        int gpuOcclusionOverride = -1;
 
         for (int i = 0; i < args.Length; i++)
         {
-            if (string.Equals(args[i], "-grassValidationCourse", StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(args[i], "-loadScene", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+                requestedScene = args[++i];
+            else if (string.Equals(args[i], "-grassValidationCourse", StringComparison.OrdinalIgnoreCase))
                 runCourse = true;
             else if (string.Equals(args[i], "-courseQuit", StringComparison.OrdinalIgnoreCase))
                 quitAfter = true;
@@ -221,6 +228,10 @@ public class GrassValidationCourse : MonoBehaviour
                 Enum.TryParse(args[++i], ignoreCase: true, out lodRegime);
             else if (string.Equals(args[i], "-smoothLod", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
                 int.TryParse(args[++i], out smoothOverride);
+            else if (string.Equals(args[i], "-gpuCulling", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+                int.TryParse(args[++i], out gpuCullingOverride);
+            else if (string.Equals(args[i], "-gpuOcclusion", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+                int.TryParse(args[++i], out gpuOcclusionOverride);
         }
 
         if (!runCourse)
@@ -233,8 +244,31 @@ public class GrassValidationCourse : MonoBehaviour
         course._quitOnComplete = quitAfter;
         course._activeLodRegime = lodRegime;
         course._smoothLodOverride = smoothOverride;
+        course._gpuCullingOverride = gpuCullingOverride;
+        course._gpuOcclusionOverride = gpuOcclusionOverride;
         course.Configure(null, null, warmupFrames: warmup, framesPerSegment: framesPerSeg, outputSubfolder: "devbuild-course", maxInitialSettleFrames: settleCap);
-        course.BeginCourse();
+        // A demonstração troca de cena após o bootstrap. Vincule a câmera só na cena solicitada.
+        if (!string.IsNullOrEmpty(requestedScene) && Application.CanStreamedLevelBeLoaded(requestedScene) &&
+            !UnityEngine.SceneManagement.SceneManager.GetActiveScene().name.Equals(requestedScene, StringComparison.OrdinalIgnoreCase))
+        {
+            course._runOnStart = false;
+            course.StartCoroutine(course.BeginWhenLoaded(requestedScene));
+        }
+        else course.BeginCourse();
+    }
+
+    private System.Collections.IEnumerator BeginWhenLoaded(string sceneName)
+    {
+        for (int frame = 0; frame < 300; frame++)
+        {
+            yield return null;
+            if (!UnityEngine.SceneManagement.SceneManager.GetActiveScene().name.Equals(sceneName, StringComparison.OrdinalIgnoreCase))
+                continue;
+            BeginCourse();
+            yield break;
+        }
+        UnityEngine.Debug.LogError($"Cena de validação não carregada: {sceneName}");
+        if (_quitOnComplete) Application.Quit(1);
     }
 
     private void Start()
@@ -288,6 +322,11 @@ public class GrassValidationCourse : MonoBehaviour
         {
             _controller.SetReferenceCamera(_targetCamera);
         }
+
+        if (_controller != null && _gpuCullingOverride >= 0)
+            _controller.UseGpuComputeCulling = _gpuCullingOverride > 0;
+        if (_controller != null && _gpuOcclusionOverride >= 0)
+            _controller.UseGpuTerrainOcclusion = _gpuOcclusionOverride > 0;
 
         if (_controller != null && _activeLodRegime != GrassLodBenchmarkRegime.SceneDefault)
         {

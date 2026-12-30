@@ -200,6 +200,11 @@ public class GrassIndirectRenderer : IDisposable
     private long _externalOverheadBytes;
     private bool _isDisposed;
 
+    private GrassGpuCullingSystem _gpuCulling;
+    public GrassGpuCullingSystem GpuCullingSystem => _gpuCulling;
+    public bool LastFrameUsedGpuCulling { get; private set; }
+    public bool LastFrameGpuCullingFallback { get; private set; }
+
     public GrassInstanceLayoutInfo ActiveLayout => _layout;
     public Material IndirectMaterial => _indirectMaterial;
     public int SpeciesCount => _speciesCount;
@@ -813,6 +818,7 @@ public class GrassIndirectRenderer : IDisposable
         GpuInstanceBlock block = _blocks[handle.BlockIndex];
         block.UsedInstances += handle.InstanceCount;
         _residentHandles.Add(handle);
+        _gpuCulling?.MarkAllBlocksDirty();
         ResidentInstanceCount += handle.InstanceCount;
         int chunkBlades = handle.TotalBladesInChunk > 0
             ? handle.TotalBladesInChunk
@@ -896,6 +902,7 @@ public class GrassIndirectRenderer : IDisposable
                 int lastIdx = _residentHandles.Count - 1;
                 _residentHandles[i] = _residentHandles[lastIdx];
                 _residentHandles.RemoveAt(lastIdx);
+                _gpuCulling?.MarkAllBlocksDirty();
                 break;
             }
         }
@@ -971,7 +978,10 @@ public class GrassIndirectRenderer : IDisposable
         ref GrassCullingStats cullingStats,
         GrassLodSettings lodSettings = null,
         bool useDynamicDensityPrefixLod = false,
-        GrassDistanceMetric distanceMetric = GrassDistanceMetric.Distance3D)
+        GrassDistanceMetric distanceMetric = GrassDistanceMetric.Distance3D,
+        bool useGpuComputeCulling = false,
+        bool useGpuTerrainOcclusion = false,
+        Terrain occlusionTerrain = null)
     {
         LastDrawnInstanceCount = 0;
         LastDrawnBladesCount = 0;
@@ -979,9 +989,34 @@ public class GrassIndirectRenderer : IDisposable
         LastVisibleChunkCount = 0;
         LastDrawCallCount = 0;
         LastSubmittedCommandCount = 0;
+        LastFrameUsedGpuCulling = false;
+        LastFrameGpuCullingFallback = false;
 
         if (_speciesBandMeshes == null || _speciesCount <= 0 || _indirectMaterial == null || _residentHandles.Count == 0 || _blocks.Count == 0)
             return;
+
+        if (useGpuComputeCulling)
+        {
+            if (_gpuCulling == null)
+                _gpuCulling = new GrassGpuCullingSystem();
+            if (!_gpuCulling.IsReady)
+                _gpuCulling.TryInitialize();
+
+            if (_gpuCulling.IsReady)
+            {
+                if (useGpuTerrainOcclusion && occlusionTerrain != null)
+                    _gpuCulling.UpdateTerrainOcclusionHeightmap(occlusionTerrain);
+
+                RenderVisibleChunksGpuCompute(
+                    targetCamera, useDistanceCulling, maxRenderDistance, useFrustumCulling, frustumPadding,
+                    worldRenderBounds, ref cullingStats, lodSettings, useDynamicDensityPrefixLod,
+                    distanceMetric, useGpuTerrainOcclusion);
+                return;
+            }
+
+            _gpuCulling.BeginFrame(fallbackActive: true);
+            LastFrameGpuCullingFallback = true;
+        }
 
         int bandCount = _activeBandCount;
         int layerStride = _speciesCount * bandCount;
@@ -1263,6 +1298,117 @@ public class GrassIndirectRenderer : IDisposable
         cullingStats.FarthestVisibleChunkDistance = Mathf.Sqrt(farthestVisSqr);
     }
 
+    private void RenderVisibleChunksGpuCompute(
+        Camera targetCamera,
+        bool useDistanceCulling,
+        float maxRenderDistance,
+        bool useFrustumCulling,
+        float frustumPadding,
+        Bounds worldRenderBounds,
+        ref GrassCullingStats cullingStats,
+        GrassLodSettings lodSettings,
+        bool useDynamicDensityPrefixLod,
+        GrassDistanceMetric distanceMetric,
+        bool useGpuTerrainOcclusion)
+    {
+        _gpuCulling.BeginFrame(fallbackActive: false);
+        LastFrameUsedGpuCulling = true;
+
+        int bandCount = _activeBandCount;
+        int layerStride = _speciesCount * bandCount;
+
+        if (targetCamera != null && useFrustumCulling)
+        {
+            GeometryUtility.CalculateFrustumPlanes(targetCamera, _frustumPlanes);
+        }
+
+        for (int b = 0; b < _blocks.Count; b++)
+        {
+            GpuInstanceBlock block = _blocks[b];
+            if (block == null || block.IsReleased || block.ReservedChunkCount <= 0)
+                continue;
+
+            _gpuCulling.SyncBlockMetadataIfDirty(b, _residentHandles, _speciesBandMeshes, _speciesCount, bandCount);
+            GrassGpuCullingSystem.BlockGpuState state = _gpuCulling.GetOrCreateBlockState(b);
+            if (state.CandidateCount <= 0 || state.TotalCommandSlots <= 0)
+                continue;
+
+            if (!TryEnsureCommandCapacity(block, state.TotalCommandSlots, enforceOperationalHeadroom: false))
+                continue;
+
+            if (lodSettings != null)
+            {
+                for (int l = 0; l < block.BandCount; l++)
+                {
+                    if (block.EnrichmentLodPropertyBlocks[l] == null)
+                        continue;
+                    lodSettings.GetOutgoingTransitionWindow(l, out float fStart, out float fEnd);
+                    float jitter = Mathf.Clamp((fEnd - fStart) * 0.45f, 0.5f, 2.5f);
+                    block.EnrichmentLodPropertyBlocks[l].SetVector(_layerFadeRangeId, new Vector4(fStart, fEnd, jitter, 1f));
+                }
+            }
+
+            _gpuCulling.DispatchCullForBlock(
+                state,
+                block.CommandBuffer,
+                block.ChunkTransformBuffer,
+                targetCamera,
+                _frustumPlanes,
+                useDistanceCulling,
+                maxRenderDistance,
+                useFrustumCulling,
+                frustumPadding,
+                lodSettings,
+                useDynamicDensityPrefixLod,
+                distanceMetric,
+                _speciesCount,
+                bandCount,
+                useGpuTerrainOcclusion);
+
+            block.CommandCount = state.TotalCommandSlots;
+            LastSubmittedCommandCount += state.TotalCommandSlots;
+
+            for (int layer = 0; layer < 2; layer++)
+            {
+                int layerOffset = layer * layerStride;
+                MaterialPropertyBlock[] layerMpbs = layer == 1 ? block.EnrichmentLodPropertyBlocks : block.LodPropertyBlocks;
+
+                for (int sp = 0; sp < _speciesCount; sp++)
+                {
+                    int spBase = layerOffset + sp * bandCount;
+                    for (int l = 0; l < bandCount; l++)
+                    {
+                        int bucketIdx = spBase + l;
+                        int cap = (int)state.BucketCapacities[bucketIdx];
+                        if (cap <= 0)
+                            continue;
+
+                        Mesh lodMesh = _speciesBandMeshes[sp, l];
+                        RenderParams rp = new RenderParams(_indirectMaterial)
+                        {
+                            worldBounds = worldRenderBounds,
+                            shadowCastingMode = ShadowCastingMode.Off,
+                            receiveShadows = true,
+                            matProps = layerMpbs[l]
+                        };
+
+                        Graphics.RenderMeshIndirect(rp, lodMesh, block.CommandBuffer, cap, (int)state.BucketBaseOffsets[bucketIdx]);
+                        LastDrawCallCount++;
+                    }
+                }
+            }
+        }
+
+        // Sem readback da GPU a cada quadro: reporta métricas residentes conhecidas na CPU
+        LastVisibleChunkCount = _residentHandles.Count;
+        LastDrawnInstanceCount = ResidentInstanceCount;
+        LastDrawnBladesCount = ResidentBladesCount;
+        cullingStats.ResidentChunks = _residentHandles.Count;
+        cullingStats.VisibleChunks = _residentHandles.Count;
+        cullingStats.DistanceCulledChunks = 0;
+        cullingStats.FrustumCulledChunks = 0;
+    }
+
     public int CopyLastBlockCommands(int blockIndex, GraphicsBuffer.IndirectDrawIndexedArgs[] destination)
     {
         if (blockIndex < 0 || blockIndex >= _blocks.Count || destination == null)
@@ -1357,6 +1503,8 @@ public class GrassIndirectRenderer : IDisposable
         }
         _blocks.Clear();
         _residentHandles.Clear();
+        _gpuCulling?.Dispose();
+        _gpuCulling = null;
 
         for (int i = 0; i < _uniqueOwnedRefMeshes.Count; i++)
         {
@@ -1534,7 +1682,10 @@ public class GrassIndirectRenderer : IDisposable
     {
         int safeInitialCmds = Mathf.Max(64, initialCommands);
         GraphicsBuffer instanceBuf = new GraphicsBuffer(GraphicsBuffer.Target.Structured, capacity, _layout.StrideBytes);
-        GraphicsBuffer commandBuf = new GraphicsBuffer(GraphicsBuffer.Target.IndirectArguments, safeInitialCmds, GraphicsBuffer.IndirectDrawIndexedArgs.size);
+        GraphicsBuffer.Target cmdTarget = SystemInfo.supportsComputeShaders
+            ? (GraphicsBuffer.Target.IndirectArguments | GraphicsBuffer.Target.Structured)
+            : GraphicsBuffer.Target.IndirectArguments;
+        GraphicsBuffer commandBuf = new GraphicsBuffer(cmdTarget, safeInitialCmds, GraphicsBuffer.IndirectDrawIndexedArgs.size);
 
         GraphicsBuffer transformBuf = null;
         GrassChunkQuantizationTransform[] transformStaging = null;
@@ -1700,7 +1851,10 @@ public class GrassIndirectRenderer : IDisposable
         }
 
         block.CommandBuffer?.Release();
-        block.CommandBuffer = new GraphicsBuffer(GraphicsBuffer.Target.IndirectArguments, desiredLen, GraphicsBuffer.IndirectDrawIndexedArgs.size);
+        GraphicsBuffer.Target cmdTarget = SystemInfo.supportsComputeShaders
+            ? (GraphicsBuffer.Target.IndirectArguments | GraphicsBuffer.Target.Structured)
+            : GraphicsBuffer.Target.IndirectArguments;
+        block.CommandBuffer = new GraphicsBuffer(cmdTarget, desiredLen, GraphicsBuffer.IndirectDrawIndexedArgs.size);
         Array.Resize(ref block.CommandStaging, desiredLen);
 
         if (_layout.IsCompact16)

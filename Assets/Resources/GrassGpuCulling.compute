@@ -1,0 +1,257 @@
+#pragma kernel CSClearCommands
+#pragma kernel CSCullAndCompact
+
+struct GpuCandidateSlice
+{
+    float4 boundsCenterAndMaxDist;   // xyz = bounds.center, w = unused
+    float4 boundsExtentsAndLayer;    // xyz = bounds.extents, w = isEnrichment (0 ou 1)
+    uint4  sliceMeta;                // x = startInstance, y = instanceCount, z = speciesIndex, w = residentLodBand
+    float4 quantOriginAndScaleMin;   // GrassChunkQuantizationTransform.OriginAndScaleMin
+    float4 quantExtentAndScaleRange; // GrassChunkQuantizationTransform.ExtentAndScaleRange
+};
+
+struct IndirectDrawIndexedArgsGPU
+{
+    uint indexCountPerInstance;
+    uint instanceCount;
+    uint startIndex;
+    uint baseVertexIndex;
+    uint startInstance;
+};
+
+struct GrassChunkTransformGPU
+{
+    float4 originAndScaleMin;
+    float4 extentAndScaleRange;
+};
+
+// Buffers de entrada (atualizados apenas quando chunks entram/saem do bloco)
+StructuredBuffer<GpuCandidateSlice> _Candidates;
+StructuredBuffer<uint4> _MeshArgsBySpeciesBand; // x=indexCount, y=startIndex, z=baseVertex, w=unused
+StructuredBuffer<uint> _BucketBaseOffsets;      // offset inicial no buffer de comandos para cada bucket
+StructuredBuffer<uint> _BucketCapacities;       // capacidade máxima de comandos para cada bucket
+
+// Buffers de saída na GPU (consumidos diretamente por Graphics.RenderMeshIndirect sem readback CPU)
+RWStructuredBuffer<IndirectDrawIndexedArgsGPU> _OutputCommands;
+RWStructuredBuffer<GrassChunkTransformGPU> _OutputTransforms;
+RWStructuredBuffer<uint> _BucketWriteCounters;
+
+// Parâmetros por quadro
+uint _CandidateCount;
+uint _TotalCommandSlots;
+uint _BucketCount;
+uint _SpeciesCount;
+uint _BandCount;
+uint _UseDistanceCulling;
+uint _UseFrustumCulling;
+uint _UseHorizontalMetric;
+uint _UseLod;
+uint _UseSmoothLod;
+uint _UseDynamicDensityPrefix;
+uint _UseTerrainHeightOcclusion;
+float _MaxRenderDistSqr;
+float _FrustumPadding;
+float4 _CameraPosition;
+float4 _FrustumPlanes[6];
+float4 _LodBandMaxDistAndDensity[12]; // x = maxDistance, y = safeDrawDensityFraction, z = smoothTransEnd, w = unused
+
+// Oclusão opcional por relevo (amostragem de altura do terreno ao longo do raio câmera -> topo do AABB)
+Texture2D<float> _TerrainHeightmapTex;
+SamplerState sampler_TerrainHeightmapTex;
+float4 _TerrainWorldPos;
+float4 _TerrainWorldSize;
+
+[numthreads(64, 1, 1)]
+void CSClearCommands(uint3 id : SV_DispatchThreadID)
+{
+    uint idx = id.x;
+    if (idx < _BucketCount)
+    {
+        _BucketWriteCounters[idx] = 0u;
+    }
+    if (idx < _TotalCommandSlots)
+    {
+        _OutputCommands[idx].indexCountPerInstance = 0u;
+        _OutputCommands[idx].instanceCount = 0u;
+        _OutputCommands[idx].startIndex = 0u;
+        _OutputCommands[idx].baseVertexIndex = 0u;
+        _OutputCommands[idx].startInstance = 0u;
+    }
+}
+
+float ComputeBoundsSqrDistance(float3 center, float3 extents, float3 camPos, uint horizontalOnly)
+{
+    float3 bMin = center - extents;
+    float3 bMax = center + extents;
+    float3 clamped = clamp(camPos, bMin, bMax);
+    float3 diff = camPos - clamped;
+    if (horizontalOnly != 0u)
+    {
+        return diff.x * diff.x + diff.z * diff.z;
+    }
+    return dot(diff, diff);
+}
+
+bool TestFrustumAABB(float3 center, float3 extents, float padding)
+{
+    float3 ext = extents + float3(padding, padding, padding);
+    [unroll]
+    for (int i = 0; i < 6; i++)
+    {
+        float4 p = _FrustumPlanes[i];
+        float r = dot(abs(p.xyz), ext);
+        float d = dot(p.xyz, center) + p.w;
+        if (d + r < 0.0)
+            return false;
+    }
+    return true;
+}
+
+bool IsOccludedByTerrainRelief(float3 camPos, float3 center, float3 extents)
+{
+    // Nunca oclui chunks muito próximos ou quando a câmera está bem acima do terreno
+    float3 topCenter = float3(center.x, center.y + extents.y + 0.35, center.z);
+    float2 deltaXZ = topCenter.xz - camPos.xz;
+    float distXZ = length(deltaXZ);
+    if (distXZ < 24.0 || _TerrainWorldSize.x <= 1.0 || _TerrainWorldSize.z <= 1.0)
+        return false;
+
+    // Testa 4 cantos superiores + centro superior: só considera ocluso se TODOS os 5 pontos estiverem bloqueados pelo relevo
+    float3 targets[5];
+    targets[0] = topCenter;
+    targets[1] = float3(center.x - extents.x, topCenter.y, center.z - extents.z);
+    targets[2] = float3(center.x + extents.x, topCenter.y, center.z - extents.z);
+    targets[3] = float3(center.x - extents.x, topCenter.y, center.z + extents.z);
+    targets[4] = float3(center.x + extents.x, topCenter.y, center.z + extents.z);
+
+    [unroll]
+    for (int p = 0; p < 5; p++)
+    {
+        bool pointBlocked = false;
+        float3 target = targets[p];
+        // 8 amostras conservadoras ao longo do segmento (margem vertical de segurança de 1.5 m)
+        [unroll]
+        for (int s = 1; s <= 8; s++)
+        {
+            float t = (float)s / 9.0;
+            float3 samplePos = lerp(camPos, target, t);
+            float2 uv = (samplePos.xz - _TerrainWorldPos.xz) / _TerrainWorldSize.xz;
+            if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0)
+                continue;
+            float terrainH = _TerrainWorldPos.y + _TerrainHeightmapTex.SampleLevel(sampler_TerrainHeightmapTex, uv, 0) * _TerrainWorldSize.y;
+            if (terrainH > samplePos.y + 1.5)
+            {
+                pointBlocked = true;
+                break;
+            }
+        }
+        if (!pointBlocked)
+            return false;
+    }
+    return true;
+}
+
+uint EvaluateLodBandGPU(float dist, uint prevBand)
+{
+    uint lastBand = _BandCount > 0u ? (_BandCount - 1u) : 0u;
+    uint chosen = lastBand;
+    [loop]
+    for (uint i = 0u; i < lastBand; i++)
+    {
+        float limit = _UseSmoothLod != 0u ? _LodBandMaxDistAndDensity[i].z : _LodBandMaxDistAndDensity[i].x;
+        if (dist <= limit)
+        {
+            chosen = i;
+            break;
+        }
+    }
+
+    // Mesma histerese conservadora da CPU para evitar divergência de faixa na fronteira
+    if (prevBand <= lastBand && prevBand != chosen)
+    {
+        float lower = prevBand > 0u ? _LodBandMaxDistAndDensity[prevBand - 1u].x : 0.0;
+        float upper = prevBand < lastBand
+            ? (_UseSmoothLod != 0u ? _LodBandMaxDistAndDensity[prevBand].z : _LodBandMaxDistAndDensity[prevBand].x)
+            : _LodBandMaxDistAndDensity[prevBand].x;
+        float span = max(1.0, upper - lower);
+        float hyst = min(3.0, span * 0.35);
+        if (dist >= max(0.0, lower - hyst) && dist <= upper + hyst)
+            return prevBand;
+    }
+    return chosen;
+}
+
+[numthreads(64, 1, 1)]
+void CSCullAndCompact(uint3 id : SV_DispatchThreadID)
+{
+    uint idx = id.x;
+    if (idx >= _CandidateCount)
+        return;
+
+    GpuCandidateSlice cand = _Candidates[idx];
+    float3 center = cand.boundsCenterAndMaxDist.xyz;
+    float3 extents = cand.boundsExtentsAndLayer.xyz;
+    uint isEnrichment = cand.boundsExtentsAndLayer.w > 0.5 ? 1u : 0u;
+
+    float sqrDist = ComputeBoundsSqrDistance(center, extents, _CameraPosition.xyz, _UseHorizontalMetric);
+
+    if (_UseDistanceCulling != 0u && sqrDist > _MaxRenderDistSqr)
+        return;
+
+    if (_UseFrustumCulling != 0u && !TestFrustumAABB(center, extents, _FrustumPadding))
+        return;
+
+    if (_UseTerrainHeightOcclusion != 0u && IsOccludedByTerrainRelief(_CameraPosition.xyz, center, extents))
+        return;
+
+    uint speciesIdx = min(cand.sliceMeta.z, _SpeciesCount - 1u);
+    uint lodBand = min(cand.sliceMeta.w, _BandCount - 1u);
+    if (_UseLod != 0u && isEnrichment == 0u)
+    {
+        lodBand = EvaluateLodBandGPU(sqrt(sqrDist), lodBand);
+    }
+
+    uint drawInstances = cand.sliceMeta.y;
+    if (_UseLod != 0u && _UseDynamicDensityPrefix != 0u && isEnrichment == 0u)
+    {
+        float safeFrac = _LodBandMaxDistAndDensity[lodBand].y;
+        if (safeFrac < 0.999)
+        {
+            drawInstances = max(1u, (uint)ceil((float)drawInstances * safeFrac));
+        }
+    }
+    if (drawInstances == 0u)
+        return;
+
+    uint bucketIdx = isEnrichment * (_SpeciesCount * _BandCount) + speciesIdx * _BandCount + lodBand;
+    if (bucketIdx >= _BucketCount)
+        return;
+
+    uint capacity = _BucketCapacities[bucketIdx];
+    if (capacity == 0u)
+        return;
+
+    uint localSlot = 0u;
+    InterlockedAdd(_BucketWriteCounters[bucketIdx], 1u, localSlot);
+    if (localSlot >= capacity)
+        return;
+
+    uint writeIdx = _BucketBaseOffsets[bucketIdx] + localSlot;
+    if (writeIdx >= _TotalCommandSlots)
+        return;
+
+    uint4 meshArgs = _MeshArgsBySpeciesBand[speciesIdx * _BandCount + lodBand];
+
+    IndirectDrawIndexedArgsGPU cmd;
+    cmd.indexCountPerInstance = meshArgs.x;
+    cmd.instanceCount = drawInstances;
+    cmd.startIndex = meshArgs.y;
+    cmd.baseVertexIndex = meshArgs.z;
+    cmd.startInstance = cand.sliceMeta.x;
+    _OutputCommands[writeIdx] = cmd;
+
+    GrassChunkTransformGPU xf;
+    xf.originAndScaleMin = cand.quantOriginAndScaleMin;
+    xf.extentAndScaleRange = cand.quantExtentAndScaleRange;
+    _OutputTransforms[writeIdx] = xf;
+}

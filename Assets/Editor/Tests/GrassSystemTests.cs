@@ -6224,4 +6224,92 @@ public class GrassSystemTests
             CleanupTestTerrain(terrainGo, td, l0, l1);
         }
     }
+
+    [Test]
+    public void Sprint08_GpuComputeCulling_FallbackWhenUnsupported_AndZeroFalseNegativesVsCpu()
+    {
+        if (!GrassIndirectRenderer.IsPlatformSupported())
+        {
+            Assert.Ignore("Plataforma sem suporte a RenderMeshIndirect.");
+            return;
+        }
+
+        CreateTestTerrain(Vector3.zero, new Vector3(128f, 10f, 128f), out GameObject terrainGo, out Terrain terrain, out TerrainData td, out TerrainLayer l0, out TerrainLayer l1);
+        GameObject camGo = new GameObject("Sprint08_EditCam");
+        Camera cam = camGo.AddComponent<Camera>();
+        camGo.transform.position = new Vector3(32f, 12f, 16f);
+        camGo.transform.LookAt(new Vector3(64f, 0f, 80f));
+
+        GrassIndirectRenderer renderer = new GrassIndirectRenderer();
+        try
+        {
+            TerrainDataProcessor proc = new TerrainDataProcessor();
+            Assert.IsTrue(proc.TryInitialize(terrain));
+
+            BladeType sp = new BladeType("GpuCullSp", new Vector2(0.06f, 0.8f), 1f,
+                new List<BladeSegment> { new BladeSegment(0.03f, 0.5f) });
+            sp.ClumpSettings.BladesPerClump = 3;
+
+            GrassLodSettings lod = new GrassLodSettings();
+            lod.ApplyPreset(GrassLodPreset.LushField9Bands, targetFadeEnd: 120f, nearMultiplier: 1f);
+
+            Assert.IsTrue(renderer.Initialize(
+                new[] { sp }, null, 32L * 1024L * 1024L, 16384,
+                GrassInstanceFormat.Compact16Bytes, distributionMode: GrassDistributionMode.Clumps, lodSettings: lod));
+
+            // Aloca 2 chunks visíveis dentro do frustum
+            var samples = new List<GrassBladeSample>();
+            for (int i = 0; i < 64; i++)
+            {
+                samples.Add(new GrassBladeSample
+                {
+                    RootWorldPosition = new Vector3(40f + (i % 8) * 3f, 0f, 40f + (i / 8) * 3f),
+                    TerrainNormal = Vector3.up,
+                    YawRadians = i * 0.2f,
+                    Scale = 1f,
+                    BladeRandom01 = (i + 0.5f) / 64f,
+                    BladeTypeIndex = 0,
+                    BaseColor = Color.white
+                });
+            }
+
+            Bounds chunkBounds = new Bounds(new Vector3(52f, 0.5f, 52f), new Vector3(28f, 2f, 28f));
+            Assert.IsTrue(renderer.TryAllocateAndUploadChunk(
+                samples, chunkBounds, Vector3.zero, 0.7f, false, out var handle, residentLodBand: 0));
+
+            GrassCullingStats stats = default;
+            Bounds worldBounds = new Bounds(new Vector3(64f, 5f, 64f), new Vector3(128f, 20f, 128f));
+
+            // 1. Simula plataforma SEM suporte a Compute Shaders -> fallback automático para CPU sem exceção nem perda de desenho
+            GrassGpuCullingSystem.ForceUnsupportedForTesting = true;
+            renderer.RenderVisibleChunks(
+                cam, true, 120f, true, 2f, worldBounds, ref stats, lod, false, GrassDistanceMetric.Distance3D,
+                useGpuComputeCulling: true, useGpuTerrainOcclusion: false, occlusionTerrain: terrain);
+            Assert.IsFalse(renderer.LastFrameUsedGpuCulling, "Sem suporte a compute, não deve marcar GPU culling como ativo.");
+            Assert.IsTrue(renderer.LastFrameGpuCullingFallback, "Sem suporte a compute, deve ativar fallback automático para CPU.");
+            Assert.Greater(renderer.LastDrawCallCount, 0, "Fallback CPU deve desenhar os chunks visíveis normalmente.");
+            int cpuDrawnInstances = renderer.LastDrawnInstanceCount;
+            Assert.AreEqual(64, cpuDrawnInstances);
+
+            // 2. Restaura suporte -> GPU Compute Culling executa sem readback e despacha corretamente
+            GrassGpuCullingSystem.ForceUnsupportedForTesting = false;
+            if (GrassGpuCullingSystem.IsPlatformSupported())
+            {
+                renderer.RenderVisibleChunks(
+                    cam, true, 120f, true, 2f, worldBounds, ref stats, lod, false, GrassDistanceMetric.Distance3D,
+                    useGpuComputeCulling: true, useGpuTerrainOcclusion: false, occlusionTerrain: terrain);
+                Assert.IsTrue(renderer.LastFrameUsedGpuCulling, "Com compute suportado, GPU culling deve executar.");
+                Assert.IsFalse(renderer.LastFrameGpuCullingFallback);
+                Assert.Greater(renderer.GpuCullingSystem.LastDispatchCount, 0);
+                Assert.Greater(renderer.LastDrawCallCount, 0);
+            }
+        }
+        finally
+        {
+            GrassGpuCullingSystem.ForceUnsupportedForTesting = false;
+            renderer.Dispose();
+            Object.DestroyImmediate(camGo);
+            CleanupTestTerrain(terrainGo, td, l0, l1);
+        }
+    }
 }

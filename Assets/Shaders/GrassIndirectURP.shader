@@ -67,6 +67,9 @@ Shader "Grass/IndirectURP"
         _SmoothLodFlags ("Smooth LOD Flags (Enable, PerRoot, DensityFade, GeomMorph)", Vector) = (1, 1, 1, 1)
         _SmoothLodParams ("Smooth LOD Params (Jitter, Softness, WidthStrength, ContWidth)", Vector) = (0.15, 0.08, 0.85, 1)
         _SmoothLodBandCount ("Smooth LOD Band Count", Float) = 0
+        [HideInInspector] _SrcBlend ("Src Blend", Float) = 1
+        [HideInInspector] _DstBlend ("Dst Blend", Float) = 0
+        [HideInInspector] _ZWrite ("ZWrite", Float) = 1
     }
 
     SubShader
@@ -623,8 +626,9 @@ Shader "Grass/IndirectURP"
             Name "ForwardLit"
             Tags { "LightMode" = "UniversalForward" }
             Cull Off
-            ZWrite On
+            ZWrite [_ZWrite]
             ZTest LEqual
+            Blend [_SrcBlend] [_DstBlend]
 
             HLSLPROGRAM
             #pragma target 4.5
@@ -771,6 +775,12 @@ Shader "Grass/IndirectURP"
                     occlusion,
                     finalNormalWS
                 );
+
+                if (_DebugVisualizationMode >= 9.5 && _DebugVisualizationMode < 10.5)
+                {
+                    // Modo de contagem real de overdraw na GPU (Blend One One, ZWrite Off, ZTest LEqual em RT Float)
+                    return half4(1.0, 0.0, 0.0, 1.0);
+                }
 
                 if (_DebugVisualizationMode >= 8.5 && _DebugVisualizationMode < 9.5)
                 {

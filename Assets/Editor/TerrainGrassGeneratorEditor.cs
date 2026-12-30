@@ -35,6 +35,7 @@ public class TerrainGrassGeneratorEditor : Editor
         "_canInteract", "_playerTransform", "_interactionRadius", "_interactionStrength",
         // Distância e qualidade
         "_shouldUseDistanceCulling", "_maxRenderDistance", "_shouldUseFrustumCulling", "_frustumPadding", "_distanceMetric",
+        "_useGpuComputeCulling", "_useGpuTerrainOcclusion",
         "_isDistanceFadeEnabled", "_distanceFadeStart", "_distanceFadeEnd", "_distanceFadeVariation",
         "_colorBlendStart", "_colorBlendEnd", "_distanceColorBlendStrength",
         "_rootNormalBlendStrength", "_distanceNormalBlendStrength", "_lodSettings",
@@ -1042,6 +1043,11 @@ public class TerrainGrassGeneratorEditor : Editor
             EditorGUILayout.PropertyField(serializedObject.FindProperty("_shouldUseDistanceCulling"), new GUIContent("Distance culling"));
             EditorGUILayout.PropertyField(serializedObject.FindProperty("_shouldUseFrustumCulling"), new GUIContent("Frustum culling"));
             EditorGUILayout.PropertyField(serializedObject.FindProperty("_frustumPadding"), new GUIContent("Margem do frustum (m)"));
+            EditorGUILayout.PropertyField(serializedObject.FindProperty("_useGpuComputeCulling"), new GUIContent("GPU Compute Culling (experimental)", "Filtra bounds e compacta comandos indiretos na GPU sem readback para CPU; fallback automático se indisponível"));
+            using (new EditorGUI.DisabledScope(!serializedObject.FindProperty("_useGpuComputeCulling").boolValue))
+            {
+                EditorGUILayout.PropertyField(serializedObject.FindProperty("_useGpuTerrainOcclusion"), new GUIContent("Oclusão por relevo na GPU (experimental)", "Descarta chunks completamente atrás de relevo/paredões usando o heightmap do terreno"));
+            }
             EditorGUILayout.PropertyField(serializedObject.FindProperty("_colorBlendStart"), new GUIContent("Início cor do solo (m)"));
             EditorGUILayout.PropertyField(serializedObject.FindProperty("_colorBlendEnd"), new GUIContent("Fim cor do solo (m)"));
             EditorGUILayout.Slider(serializedObject.FindProperty("_distanceColorBlendStrength"), 0f, 1f, new GUIContent("Intensidade cor distante"));

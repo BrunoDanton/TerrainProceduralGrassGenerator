@@ -53,6 +53,8 @@ public class GrassGenerationController : MonoBehaviour
     [SerializeField] private bool _shouldUseDistanceCulling = true;
     [SerializeField] private float _maxRenderDistance = 95f;
     [SerializeField] private bool _shouldUseFrustumCulling = true;
+    [SerializeField] private bool _useGpuComputeCulling = false;
+    [SerializeField] private bool _useGpuTerrainOcclusion = false;
     [SerializeField] private float _frustumPadding = 2f;
     [SerializeField] private GrassDistanceMetric _distanceMetric = GrassDistanceMetric.Distance3D;
 
@@ -360,6 +362,16 @@ public class GrassGenerationController : MonoBehaviour
 
     public bool ShouldUseDistanceCulling => _shouldUseDistanceCulling;
     public bool ShouldUseFrustumCulling => _shouldUseFrustumCulling;
+    public bool UseGpuComputeCulling
+    {
+        get => _useGpuComputeCulling;
+        set => _useGpuComputeCulling = value;
+    }
+    public bool UseGpuTerrainOcclusion
+    {
+        get => _useGpuTerrainOcclusion;
+        set => _useGpuTerrainOcclusion = value;
+    }
     public float MaxRenderDistance => _maxRenderDistance;
     public float FrustumPadding => _frustumPadding;
     public GrassDistanceMetric DistanceMetric => _distanceMetric;
@@ -1931,7 +1943,10 @@ public class GrassGenerationController : MonoBehaviour
             ref _liveCullingStats,
             lodSettings: LodSettings,
             useDynamicDensityPrefixLod: !_enableProximityStreaming,
-            distanceMetric: _distanceMetric
+            distanceMetric: _distanceMetric,
+            useGpuComputeCulling: _useGpuComputeCulling,
+            useGpuTerrainOcclusion: _useGpuTerrainOcclusion,
+            occlusionTerrain: _terrainInstance
         );
 
         _liveCullingStats.PreloadedNotVisibleChunks = Mathf.Max(0, _liveCullingStats.ResidentChunks - _liveCullingStats.VisibleChunks);
