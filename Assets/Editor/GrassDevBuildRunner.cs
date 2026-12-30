@@ -11,16 +11,34 @@ using UnityEngine.SceneManagement;
 /// </summary>
 public static class GrassDevBuildRunner
 {
+    [MenuItem("Tools/Grass Validation/Build All Scenes Full HD (1920x1080)")]
+    public static void BuildAllScenesFullHDDevBuild()
+    {
+        string[] allScenes =
+        {
+            "Assets/Scenes/CampoMultibioma.unity",
+            "Assets/Scenes/CampoExuberante.unity",
+            "Assets/Scenes/SampleScene.unity"
+        };
+        BuildScenesFullHDDevBuild(allScenes, "TerrainGrassFullHD.exe");
+    }
+
+    [MenuItem("Tools/Grass Validation/Build CampoMultibioma Full HD (1920x1080)")]
+    public static void BuildCampoMultibiomaDevBuild()
+    {
+        BuildScenesFullHDDevBuild(new[] { "Assets/Scenes/CampoMultibioma.unity" }, "CampoMultibiomaFullHD.exe");
+    }
+
     [MenuItem("Tools/Grass Validation/Build CampoExuberante Development Build")]
     public static void BuildCampoExuberanteDevBuild()
     {
-        BuildSceneDevBuild("Assets/Scenes/CampoExuberante.unity", "CampoExuberanteDev.exe");
+        BuildScenesFullHDDevBuild(new[] { "Assets/Scenes/CampoExuberante.unity" }, "CampoExuberanteDev.exe");
     }
 
     [MenuItem("Tools/Grass Validation/Build SampleScene Development Build")]
     public static void BuildSampleSceneDevBuild()
     {
-        BuildSceneDevBuild("Assets/Scenes/SampleScene.unity", "SampleSceneDev.exe");
+        BuildScenesFullHDDevBuild(new[] { "Assets/Scenes/SampleScene.unity" }, "SampleSceneDev.exe");
     }
 
     [MenuItem("Tools/Grass Validation/Migrate CampoExuberante to WorldMeters (28m / 12m)")]
@@ -101,15 +119,22 @@ public static class GrassDevBuildRunner
         Debug.Log($"[GrassDevBuildRunner] SampleScene validada e salva ({bytes} B) | Mode={ctrl.RenderingMode} | Chunk={ctrl.LastGenerationMetrics.TotalChunks} | Cam={cam.transform.position} | ColorMap={(ctrl.TerrainColorMap != null ? ctrl.TerrainColorMap.name : "null")} | NormalMap={(ctrl.TerrainNormalMap != null ? ctrl.TerrainNormalMap.name : "null")} | Mat={(ctrl.GrassMaterial != null ? ctrl.GrassMaterial.name : "null")}");
     }
 
-    private static void BuildSceneDevBuild(string scenePath, string exeName)
+    private static void BuildScenesFullHDDevBuild(string[] scenes, string exeName)
     {
         string buildDir = Path.GetFullPath(Path.Combine(Application.dataPath, "..", "Builds", "DevBuild"));
         Directory.CreateDirectory(buildDir);
         string exePath = Path.Combine(buildDir, exeName);
 
+        // Garante resolução Full HD 1920×1080 na configuração do player Windows 64
+        PlayerSettings.defaultIsNativeResolution = false;
+        PlayerSettings.defaultScreenWidth = 1920;
+        PlayerSettings.defaultScreenHeight = 1080;
+        PlayerSettings.fullScreenMode = FullScreenMode.FullScreenWindow;
+        PlayerSettings.resizableWindow = true;
+
         BuildPlayerOptions opts = new BuildPlayerOptions
         {
-            scenes = new[] { scenePath },
+            scenes = scenes,
             locationPathName = exePath,
             target = BuildTarget.StandaloneWindows64,
             options = BuildOptions.Development | BuildOptions.AllowDebugging
@@ -118,12 +143,12 @@ public static class GrassDevBuildRunner
         BuildReport report = BuildPipeline.BuildPlayer(opts);
         if (report.summary.result != BuildResult.Succeeded)
         {
-            Debug.LogError($"[GrassDevBuildRunner] Falha ao gerar Development Build ({exeName}): {report.summary.result} (erros={report.summary.totalErrors}).");
+            Debug.LogError($"[GrassDevBuildRunner] Falha ao gerar Development Build Full HD ({exeName}): {report.summary.result} (erros={report.summary.totalErrors}).");
             if (Application.isBatchMode)
                 EditorApplication.Exit(1);
             return;
         }
 
-        Debug.Log($"[GrassDevBuildRunner] Development Build ({exeName}) gerado com sucesso em {exePath} ({report.summary.totalSize / (1024f * 1024f):F1} MiB).");
+        Debug.Log($"[GrassDevBuildRunner] Build Full HD 1920×1080 ({exeName}, {scenes.Length} cena(s)) gerada em {exePath} ({report.summary.totalSize / (1024f * 1024f):F1} MiB).");
     }
 }

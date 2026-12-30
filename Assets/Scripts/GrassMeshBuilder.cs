@@ -3,6 +3,101 @@ using System.Collections.Generic;
 using System.Diagnostics;
 
 /// <summary>
+/// Matemática compartilhada (espelho exato de GrassIndirectURP.shader) para curva quadrática de Bézier
+/// e torção axial progressiva em torno da tangente local (Sprint 06):
+/// - t = 0 na raiz -> deslocamento 0 e torção 0 (raiz estritamente fixa);
+/// - bendAmt = 0 e twistDeg = 0 -> identidade bit-a-bit (preserva perfis antigos);
+/// - Normais analíticas sempre unitárias e ortogonais à tangente e à largura da seção.
+/// </summary>
+public static class GrassBladeDeformationUtility
+{
+    public static Vector3 RotateAroundUnitAxis(Vector3 v, Vector3 unitAxis, float angleRad)
+    {
+        float s = Mathf.Sin(angleRad);
+        float c = Mathf.Cos(angleRad);
+        return v * c + Vector3.Cross(unitAxis, v) * s + unitAxis * (Vector3.Dot(unitAxis, v) * (1f - c));
+    }
+
+    public static void EvaluateSectionDeformation(
+        Vector3 localSectionCenter,
+        Vector3 localLateralOffset,
+        Vector3 bladeUp,
+        Vector3 bladeFwd,
+        Vector3 baseNormal,
+        float height01,
+        float totalBladeHeight,
+        bool isSegmented,
+        float bendAmount,
+        float signedTwistDegrees,
+        out Vector3 outPosition,
+        out Vector3 outNormal,
+        out Vector3 outTangent)
+    {
+        float t = Mathf.Clamp01(height01);
+        if (!isSegmented || totalBladeHeight <= 0.001f || (bendAmount <= 1e-5f && Mathf.Abs(signedTwistDegrees) <= 1e-4f))
+        {
+            outPosition = localSectionCenter + localLateralOffset;
+            outNormal = baseNormal.sqrMagnitude > 1e-8f ? baseNormal.normalized : Vector3.back;
+            outTangent = bladeUp.sqrMagnitude > 1e-8f ? bladeUp.normalized : Vector3.up;
+            return;
+        }
+
+        float bend = Mathf.Clamp(bendAmount, 0f, 0.85f);
+        float t2 = t * t;
+        float deltaU = -0.22f * bend * bend * t2 * totalBladeHeight;
+        float deltaF = bend * totalBladeHeight * (0.70f * t + 0.30f * t2);
+        Vector3 bentCenter = localSectionCenter + bladeUp * deltaU + bladeFwd * deltaF;
+
+        Vector3 tangentVec = bladeUp * Mathf.Max(0.05f, 1f - 0.44f * bend * bend * t) + bladeFwd * (bend * (0.70f + 0.60f * t));
+        Vector3 tangentDir = tangentVec.normalized;
+
+        Vector3 bendSide = Vector3.Cross(bladeUp, bladeFwd);
+        Vector3 safeSide = bendSide.sqrMagnitude > 1e-8f ? bendSide.normalized : Vector3.right;
+        Vector3 curvedNorm = Vector3.Cross(safeSide, tangentDir).normalized;
+        if (Vector3.Dot(curvedNorm, baseNormal) < 0f)
+            curvedNorm = -curvedNorm;
+
+        float clampedTwist = Mathf.Clamp(signedTwistDegrees, -135f, 135f);
+        float twistRad = clampedTwist * Mathf.Deg2Rad * t;
+        Vector3 rotatedLateral = RotateAroundUnitAxis(localLateralOffset, tangentDir, twistRad);
+        Vector3 twistedNorm = RotateAroundUnitAxis(curvedNorm, tangentDir, twistRad).normalized;
+
+        outPosition = bentCenter + rotatedLateral;
+        outNormal = twistedNorm;
+        outTangent = tangentDir;
+    }
+
+    /// <summary>
+    /// Resolve os valores efetivos de curvatura e torção (com sinal determinístico) para uma folha,
+    /// espelhando exatamente o cálculo de variação do shader indireto.
+    /// </summary>
+    public static void ResolveBladeBendAndTwist(
+        BladeType type,
+        float globalCurvature,
+        float curvatureVariation,
+        float globalTwistDegrees,
+        float twistVariation,
+        float clumpRandom01,
+        float bladeRandom01,
+        out float bendAmount,
+        out float signedTwistDegrees)
+    {
+        bool useCustom = type != null && type.ClumpSettings.UseCustomBladeShape;
+        float baseCurv = useCustom ? type.ClumpSettings.BladeCurvature : globalCurvature;
+        float baseTwist = useCustom ? type.ClumpSettings.MaxTwistDegrees : globalTwistDegrees;
+
+        float curvHash = Mathf.Repeat(bladeRandom01 * 1.73205f + clumpRandom01, 1f);
+        float curvVar = Mathf.Lerp(1f - Mathf.Clamp01(curvatureVariation), 1f + Mathf.Clamp01(curvatureVariation), curvHash);
+        bendAmount = Mathf.Clamp(baseCurv * curvVar, 0f, 0.85f);
+
+        float twistHash = Mathf.Repeat(bladeRandom01 * 2.6180339f + clumpRandom01 * 1.4142135f, 1f);
+        float twistSign = twistHash < 0.5f ? -1f : 1f;
+        float twistVar = Mathf.Lerp(1f - Mathf.Clamp01(twistVariation), 1f + Mathf.Clamp01(twistVariation), Mathf.Repeat(twistHash * 2f, 1f));
+        signedTwistDegrees = Mathf.Clamp(baseTwist * twistVar, 0f, 135f) * twistSign;
+    }
+}
+
+/// <summary>
 /// Construtor de malhas por chunk (caminho de compatibilidade) e fábrica de meshes de referência compartilhadas
 /// por espécie, tufo (3/5/8 folhas) e nível de LOD geométrico (5/3/1 triângulos).
 /// </summary>
@@ -89,7 +184,11 @@ public class GrassMeshBuilder
         GrassNoiseSpaceMode noiseSpaceMode = GrassNoiseSpaceMode.NormalizedLegacy,
         float perlinWorldScaleMeters = 24f,
         float clumpingWorldScaleMeters = 12f,
-        Texture2D densityMap = null)
+        Texture2D densityMap = null,
+        float bladeCurvatureStrength = 0f,
+        float bladeCurvatureVariation = 0.35f,
+        float bladeTwistDegrees = 0f,
+        float bladeTwistVariation = 0.35f)
     {
         Stopwatch sw = Stopwatch.StartNew();
 
@@ -182,7 +281,12 @@ public class GrassMeshBuilder
                         markNoLongerReadableInRuntime,
                         maxMemoryBudgetBytes,
                         generatedChunksList,
-                        ref metrics
+                        ref metrics,
+                        maxPartsLimit: int.MaxValue,
+                        bladeCurvatureStrength: bladeCurvatureStrength,
+                        bladeCurvatureVariation: bladeCurvatureVariation,
+                        bladeTwistDegrees: bladeTwistDegrees,
+                        bladeTwistVariation: bladeTwistVariation
                     );
 
                     long currentPeak = metrics.EstimatedMeshMemoryBytes + EstimateReusableBuffersBytes();
@@ -297,9 +401,29 @@ public class GrassMeshBuilder
         return vertsPerPrimary;
     }
 
+    public static int ComputeMaxSingleClumpVertexCount(List<BladeType> bladeTypesList)
+    {
+        if (bladeTypesList == null || bladeTypesList.Count == 0)
+            return 64;
+
+        int maxVerts = 64;
+        for (int i = 0; i < bladeTypesList.Count; i++)
+        {
+            BladeType bt = bladeTypesList[i];
+            if (bt == null) continue;
+            int vertsPerBlade = EstimateBladeVertexCount(bt, int.MaxValue);
+            int primary = Mathf.Max(1, bt.ClumpSettings.BladesPerClump) * vertsPerBlade;
+            GrassRootFillSettings rf = bt.ClumpSettings.RootFill;
+            int fill = (rf.Enabled && rf.MaxFillBlades > 0) ? rf.MaxFillBlades * 3 : 0;
+            maxVerts = Mathf.Max(maxVerts, primary + fill);
+        }
+        return maxVerts;
+    }
+
     /// <summary>
     /// Emite todas as amostras de um chunk dividindo automaticamente em múltiplas submalhas válidas
-    /// sempre que o limite de vértices (maxVerticesPerChunk) seria ultrapassado, garantindo 0 células/tufos truncados.
+    /// sempre que o limite de vértices (maxVerticesPerChunk) seria ultrapassado, garantindo 0 células/tufos truncados
+    /// e ajustando automaticamente o limite mínimo caso seja menor que o maior tufo configurado.
     /// </summary>
     private void BuildChunksFromSamples(
         int chunkX,
@@ -315,9 +439,19 @@ public class GrassMeshBuilder
         long maxMemoryBudgetBytes,
         List<GrassChunk> outputChunks,
         ref GrassGenerationMetrics metrics,
-        int maxPartsLimit = int.MaxValue)
+        int maxPartsLimit = int.MaxValue,
+        float bladeCurvatureStrength = 0f,
+        float bladeCurvatureVariation = 0.35f,
+        float bladeTwistDegrees = 0f,
+        float bladeTwistVariation = 0.35f)
     {
-        int safeMaxVertices = Mathf.Max(64, maxVerticesPerChunk);
+        int minRequiredForLargestClump = ComputeMaxSingleClumpVertexCount(bladeTypesList);
+        int safeMaxVertices = Mathf.Max(64, maxVerticesPerChunk, minRequiredForLargestClump);
+        if (maxVerticesPerChunk < minRequiredForLargestClump)
+        {
+            UnityEngine.Debug.LogWarning(
+                $"GrassMeshBuilder: maxVerticesPerChunk ({maxVerticesPerChunk}) era menor que o maior tufo configurado ({minRequiredForLargestClump} vértices); ajustado para {safeMaxVertices}.");
+        }
         int speciesCount = Mathf.Max(1, bladeTypesList.Count);
         int partIndex = 0;
 
@@ -422,12 +556,16 @@ public class GrassMeshBuilder
 
                     Quaternion bladeRot = sample.FinalRotation * bl.LocalRotation;
                     float bladeScale = sample.Scale * bl.LocalScale;
+                    GrassBladeDeformationUtility.ResolveBladeBendAndTwist(
+                        selectedType, bladeCurvatureStrength, bladeCurvatureVariation, bladeTwistDegrees, bladeTwistVariation,
+                        sample.BladeRandom01, bl.LocalRandom01, out float bendAmt, out float signedTwistDeg);
 
                     BuildBladeGeometry(
                         _verticesBuffer, _trianglesBuffer, _uv0Buffer, _uv1Buffer, _uv2Buffer, _colorsBuffer,
                         bladeRootWorld, sample.BladeRandom01, speciesRowV, bl.LocalRandom01,
                         bladeRot, sample.BaseColor, bladeScale, selectedType, maxSegments: int.MaxValue,
-                        widthScale: bl.WidthScale
+                        widthScale: bl.WidthScale,
+                        bendAmount: bendAmt, signedTwistDegrees: signedTwistDeg
                     );
 
                     chunkCenterAccumulator += bladeRootWorld;
@@ -473,10 +611,15 @@ public class GrassMeshBuilder
                     bladeRot = sample.FinalRotation * speciesClumpLayouts[profileIdx][0].LocalRotation;
                 }
 
+                GrassBladeDeformationUtility.ResolveBladeBendAndTwist(
+                    selectedType, bladeCurvatureStrength, bladeCurvatureVariation, bladeTwistDegrees, bladeTwistVariation,
+                    sample.BladeRandom01, sample.BladeRandom01, out float singleBendAmt, out float singleTwistDeg);
+
                 BuildBladeGeometry(
                     _verticesBuffer, _trianglesBuffer, _uv0Buffer, _uv1Buffer, _uv2Buffer, _colorsBuffer,
                     sample.RootWorldPosition, sample.BladeRandom01, speciesRowV, sample.BladeRandom01,
-                    bladeRot, sample.BaseColor, sample.Scale, selectedType, maxSegments: int.MaxValue
+                    bladeRot, sample.BaseColor, sample.Scale, selectedType, maxSegments: int.MaxValue,
+                    bendAmount: singleBendAmt, signedTwistDegrees: singleTwistDeg
                 );
 
                 chunkCenterAccumulator += sample.RootWorldPosition;
@@ -523,7 +666,9 @@ public class GrassMeshBuilder
         int nextBandPrimaryCount = -1,
         int nextBandFillCount = -1,
         float shrinkStartDist = 99999f,
-        float shrinkEndDist = 99999f)
+        float shrinkEndDist = 99999f,
+        float bakedCurvatureStrength = 0f,
+        float bakedSignedTwistDegrees = 0f)
     {
         int maxSegments = ResolveSegmentsForGeometryTier(type, geometryTier);
         int safePrimary = Mathf.Max(1, clumpBladeCount);
@@ -549,7 +694,8 @@ public class GrassMeshBuilder
                 verts, tris, uv0, uv1, uv2Unused, cols,
                 singleLayout.LocalRootOffset, singleLayout.LocalRandom01, 0.5f, singleLayout.LocalRandom01,
                 singleLayout.LocalRotation, Color.white, singleLayout.LocalScale, type, maxSegments,
-                widthScale: singleLayout.WidthScale, uv3LateralList: uv3Lateral, uv4CurveFrameList: uv4CurveFrame
+                widthScale: singleLayout.WidthScale, uv3LateralList: uv3Lateral, uv4CurveFrameList: uv4CurveFrame,
+                bendAmount: bakedCurvatureStrength, signedTwistDegrees: bakedSignedTwistDegrees
             );
             Vector4 meta = new Vector4(0f, 1f, 99999f, 99999f);
             for (int v = vStart; v < verts.Count; v++) uv2RefMeta.Add(meta);
@@ -563,11 +709,15 @@ public class GrassMeshBuilder
             {
                 ClumpBladeLayout bl = layout[b];
                 int vStart = verts.Count;
+                float bTwist = bakedSignedTwistDegrees != 0f
+                    ? (b % 2 == 0 ? bakedSignedTwistDegrees : -bakedSignedTwistDegrees)
+                    : 0f;
                 BuildBladeGeometry(
                     verts, tris, uv0, uv1, uv2Unused, cols,
                     bl.LocalRootOffset, bl.LocalRandom01, 0.5f, bl.LocalRandom01,
                     bl.LocalRotation, Color.white, bl.LocalScale, type, maxSegments,
-                    widthScale: bl.WidthScale, uv3LateralList: uv3Lateral, uv4CurveFrameList: uv4CurveFrame
+                    widthScale: bl.WidthScale, uv3LateralList: uv3Lateral, uv4CurveFrameList: uv4CurveFrame,
+                    bendAmount: bakedCurvatureStrength, signedTwistDegrees: bTwist
                 );
 
                 bool willDrop = nextBandPrimaryCount > 0 && b >= nextBandPrimaryCount && shrinkEndDist > shrinkStartDist;
@@ -655,7 +805,9 @@ public class GrassMeshBuilder
         Quaternion rotation, Color baseColor, float scale, BladeType type, int maxSegments,
         float widthScale = 1f,
         List<Vector4> uv3LateralList = null,
-        List<Vector4> uv4CurveFrameList = null)
+        List<Vector4> uv4CurveFrameList = null,
+        float bendAmount = 0f,
+        float signedTwistDegrees = 0f)
     {
         Color.RGBToHSV(baseColor, out float hue, out float saturation, out float brightnessValue);
 
@@ -675,8 +827,39 @@ public class GrassMeshBuilder
             uv3LateralList, uv4CurveFrameList, isSegmentedFlag, curveFrame,
             baseVertexIndex, rootPosition, rootData, speciesUv, rotation,
             hue, saturation, brightnessValue,
-            0, effectiveSegmentCount, originalBaseWidth, 0f, 0f, totalBladeHeight, originalBaseWidth, effectiveWidthScale, type
+            0, effectiveSegmentCount, originalBaseWidth, 0f, 0f, totalBladeHeight, originalBaseWidth, effectiveWidthScale,
+            bendAmount, signedTwistDegrees, type
         );
+    }
+
+    private static Vector3 DeformBladeLocalPoint(
+        float lateralX,
+        float sectionY,
+        float totalBladeHeight,
+        bool isSegmented,
+        float bendAmount,
+        float signedTwistDegrees)
+    {
+        if (!isSegmented || (bendAmount <= 1e-5f && Mathf.Abs(signedTwistDegrees) <= 1e-4f))
+            return new Vector3(lateralX, sectionY, 0f);
+
+        float height01 = totalBladeHeight > 1e-4f ? Mathf.Clamp01(sectionY / totalBladeHeight) : 0f;
+        GrassBladeDeformationUtility.EvaluateSectionDeformation(
+            new Vector3(0f, sectionY, 0f),
+            new Vector3(lateralX, 0f, 0f),
+            Vector3.up,
+            Vector3.forward,
+            Vector3.back,
+            height01,
+            totalBladeHeight,
+            isSegmented: true,
+            bendAmount: bendAmount,
+            signedTwistDegrees: signedTwistDegrees,
+            out Vector3 deformedPos,
+            out _,
+            out _
+        );
+        return deformedPos;
     }
 
     private static void BuildBladeRecursive(
@@ -686,10 +869,12 @@ public class GrassMeshBuilder
         int baseVertexIndex, Vector3 rootPosition, Vector4 rootData, Vector2 speciesUv, Quaternion rotation,
         float hue, float saturation, float brightnessValue,
         int segmentIndex, int effectiveSegmentCount, float baseWidth, float baseHeight,
-        float accumHeightPercent, float totalBladeHeight, float originalBaseWidth, float effectiveWidthScale, BladeType type)
+        float accumHeightPercent, float totalBladeHeight, float originalBaseWidth, float effectiveWidthScale,
+        float bendAmount, float signedTwistDegrees, BladeType type)
     {
-        Vector3 baseLeftVertex = new Vector3(-baseWidth * 0.5f, baseHeight, 0f);
-        Vector3 baseRightVertex = new Vector3(baseWidth * 0.5f, baseHeight, 0f);
+        bool isSeg = isSegmentedFlag > 0.5f;
+        Vector3 baseLeftVertex = DeformBladeLocalPoint(-baseWidth * 0.5f, baseHeight, totalBladeHeight, isSeg, bendAmount, signedTwistDegrees);
+        Vector3 baseRightVertex = DeformBladeLocalPoint(baseWidth * 0.5f, baseHeight, totalBladeHeight, isSeg, bendAmount, signedTwistDegrees);
 
         verticesList.Add(rootPosition + rotation * baseLeftVertex);
         verticesList.Add(rootPosition + rotation * baseRightVertex);
@@ -737,7 +922,7 @@ public class GrassMeshBuilder
 
         if (segmentIndex >= effectiveSegmentCount)
         {
-            Vector3 tipVertex = new Vector3(0f, totalBladeHeight, 0f);
+            Vector3 tipVertex = DeformBladeLocalPoint(0f, totalBladeHeight, totalBladeHeight, isSeg, bendAmount, signedTwistDegrees);
             verticesList.Add(rootPosition + rotation * tipVertex);
             uv1List.Add(rootData);
             uv2List.Add(speciesUv);
@@ -766,8 +951,8 @@ public class GrassMeshBuilder
         float newAccumHeightPercent = Mathf.Min(1f, accumHeightPercent + currentSegment.HeightPercentage);
         float topHeight = totalBladeHeight * newAccumHeightPercent;
 
-        Vector3 topLeftVertex = new Vector3(-topWidth * 0.5f, topHeight, 0f);
-        Vector3 topRightVertex = new Vector3(topWidth * 0.5f, topHeight, 0f);
+        Vector3 topLeftVertex = DeformBladeLocalPoint(-topWidth * 0.5f, topHeight, totalBladeHeight, isSeg, bendAmount, signedTwistDegrees);
+        Vector3 topRightVertex = DeformBladeLocalPoint(topWidth * 0.5f, topHeight, totalBladeHeight, isSeg, bendAmount, signedTwistDegrees);
 
         verticesList.Add(rootPosition + rotation * topLeftVertex);
         verticesList.Add(rootPosition + rotation * topRightVertex);
@@ -820,7 +1005,8 @@ public class GrassMeshBuilder
             baseVertexIndex, rootPosition, rootData, speciesUv, rotation,
             hue, saturation, brightnessValue,
             segmentIndex + 1, effectiveSegmentCount, topWidth, topHeight,
-            newAccumHeightPercent, totalBladeHeight, originalBaseWidth, effectiveWidthScale, type
+            newAccumHeightPercent, totalBladeHeight, originalBaseWidth, effectiveWidthScale,
+            bendAmount, signedTwistDegrees, type
         );
     }
 

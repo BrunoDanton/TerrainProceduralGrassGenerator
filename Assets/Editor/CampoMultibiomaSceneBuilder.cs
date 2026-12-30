@@ -66,12 +66,17 @@ public static class CampoMultibiomaSceneBuilder
                 float undulation = (Mathf.PerlinNoise(wx * 0.022f + 13.7f, wz * 0.022f + 7.1f) - 0.5f) * 3.2f;
                 float yMeters = 2.0f + hillX + plateauZ * 0.85f + undulation;
 
-                float cliffStart = 208f + (Mathf.PerlinNoise(wz * 0.022f + 4.3f, 2.7f) - 0.5f) * 28f;
+                // Silhueta irregular e recortada do paredão rochoso com picos e esporões naturais
+                float cliffWave1 = (Mathf.PerlinNoise(wz * 0.018f + 4.3f, 2.7f) - 0.5f) * 34f;
+                float cliffWave2 = (Mathf.PerlinNoise(wz * 0.055f + 11.1f, 8.9f) - 0.5f) * 14f;
+                float cliffStart = 204f + cliffWave1 + cliffWave2;
                 if (wx > cliffStart)
                 {
                     float cliffDist = wx - cliffStart;
-                    // Encosta rochosa orgânica de ~56°–62° que excede o limite de inclinação de todas as espécies
-                    yMeters += cliffDist * 1.65f + (Mathf.PerlinNoise(wx * 0.06f, wz * 0.06f) - 0.5f) * 2.2f;
+                    float peakMod = 0.72f + Mathf.PerlinNoise(wz * 0.032f + 1.5f, wx * 0.025f) * 0.75f;
+                    float cragDetail = (Mathf.PerlinNoise(wx * 0.08f + 5f, wz * 0.08f + 2f) - 0.5f) * 3.8f;
+                    // Encosta rochosa íngreme (~55°–64°) com crista natural recortada
+                    yMeters += cliffDist * 1.55f * peakMod + cragDetail;
                 }
 
                 heights[z, x] = Mathf.Clamp01(yMeters / 38f);
@@ -91,8 +96,9 @@ public static class CampoMultibiomaSceneBuilder
                 float slopeDeg = td.GetSteepness(u, v);
                 float altY = td.GetInterpolatedHeight(u, v);
 
-                float cliffStart = 208f + (Mathf.PerlinNoise(wz * 0.022f + 4.3f, 2.7f) - 0.5f) * 28f;
-                float wRock = Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(38f, 47f, slopeDeg));
+                float cliffStart = 204f + (Mathf.PerlinNoise(wz * 0.018f + 4.3f, 2.7f) - 0.5f) * 34f
+                                        + (Mathf.PerlinNoise(wz * 0.055f + 11.1f, 8.9f) - 0.5f) * 14f;
+                float wRock = Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(36f, 46f, slopeDeg));
                 if (wx > cliffStart) wRock = Mathf.Max(wRock, Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(cliffStart, cliffStart + 6f, wx)));
 
                 float wAlpine = Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(15.5f, 21.5f, altY)) *
@@ -124,18 +130,19 @@ public static class CampoMultibiomaSceneBuilder
         Light sun = Object.FindFirstObjectByType<Light>();
         if (sun != null)
         {
-            sun.transform.rotation = Quaternion.Euler(36f, -34f, 0f);
-            sun.color = new Color(1.0f, 0.95f, 0.86f);
-            sun.intensity = 1.4f;
+            // Sol de fim de tarde (28°) cria profundidade e relevo nas folhas curvadas e torcidas
+            sun.transform.rotation = Quaternion.Euler(28f, -44f, 0f);
+            sun.color = new Color(1.0f, 0.93f, 0.82f);
+            sun.intensity = 1.55f;
         }
 
         Camera cam = Camera.main;
         if (cam != null)
         {
-            cam.transform.position = new Vector3(72f, 13.5f, 52f);
-            cam.transform.LookAt(new Vector3(162f, 15.5f, 142f));
+            cam.transform.position = new Vector3(70f, 11.5f, 54f);
+            cam.transform.LookAt(new Vector3(162f, 15.0f, 140f));
             cam.farClipPlane = 600f;
-            cam.fieldOfView = 52f;
+            cam.fieldOfView = 50f;
             if (cam.GetComponent<UniversalAdditionalCameraData>() == null)
                 cam.gameObject.AddComponent<UniversalAdditionalCameraData>();
         }
@@ -172,14 +179,18 @@ public static class CampoMultibiomaSceneBuilder
         so.FindProperty("_noiseSpaceMode").enumValueIndex = (int)GrassNoiseSpaceMode.WorldMeters;
         so.FindProperty("_perlinWorldScaleMeters").floatValue = 24f;
         so.FindProperty("_clumpingWorldScaleMeters").floatValue = 10f;
-        so.FindProperty("_minimumAcceptableNoise").floatValue = 0.08f;
-        so.FindProperty("_targetBladesPerSquareMeter").floatValue = 48f;
+        so.FindProperty("_minimumAcceptableNoise").floatValue = 0.01f;
+        so.FindProperty("_targetBladesPerSquareMeter").floatValue = 52f;
         so.FindProperty("_leafDispersion").floatValue = 0.35f;
         so.FindProperty("_colorSourceMode").enumValueIndex = (int)GrassColorSourceMode.PalettePlusTerrain;
+        so.FindProperty("_globalGrassSaturation").floatValue = 0.88f;
+        so.FindProperty("_globalGrassIntensity").floatValue = 0.96f;
         so.FindProperty("_continuousFieldEnabled").boolValue = true;
         so.FindProperty("_applyContinuousTerrainMaterial").boolValue = true;
-        so.FindProperty("_bladeCurvatureStrength").floatValue = 0.28f;
-        so.FindProperty("_bladeCurvatureVariation").floatValue = 0.25f;
+        so.FindProperty("_bladeCurvatureStrength").floatValue = 0.30f;
+        so.FindProperty("_bladeCurvatureVariation").floatValue = 0.35f;
+        so.FindProperty("_bladeTwistDegrees").floatValue = 20f;
+        so.FindProperty("_bladeTwistVariation").floatValue = 0.35f;
         so.ApplyModifiedPropertiesWithoutUndo();
 
         ctrl.GrassLayersList.Clear();
@@ -225,7 +236,7 @@ public static class CampoMultibiomaSceneBuilder
 
     public static List<BladeType> CreateFourDistinctBiomeSpecies()
     {
-        // Espécie 0: Prado Largo (2 segmentos · 5 tri/folha · larga e densa, com preenchimento de raiz)
+        // Espécie 0: Prado Largo (2 segmentos · curvatura moderada 0.30 · torção 15° · rigidez média 0.45)
         BladeType sp0 = new BladeType(
             "Prado Largo (2 segs)",
             new Vector2(0.085f, 0.56f),
@@ -237,18 +248,33 @@ public static class CampoMultibiomaSceneBuilder
             },
             GrassAppearancePreset.GreenMeadow
         );
+        Gradient naturalMeadowGrad = new Gradient();
+        naturalMeadowGrad.SetKeys(
+            new[]
+            {
+                new GradientColorKey(new Color(0.14f, 0.23f, 0.10f), 0f),
+                new GradientColorKey(new Color(0.26f, 0.41f, 0.16f), 0.55f),
+                new GradientColorKey(new Color(0.45f, 0.56f, 0.24f), 1f)
+            },
+            new[] { new GradientAlphaKey(1f, 0f), new GradientAlphaKey(1f, 1f) }
+        );
+        sp0.Appearance.HeightGradient = naturalMeadowGrad;
         sp0.Appearance.SpeciesWeight = 2.0f;
-        sp0.Appearance.TerrainColorInfluence = 0.25f;
-        sp0.Appearance.RegionalVariationStrength = 0.18f;
-        sp0.Appearance.ClumpVariationStrength = 0.14f;
-        sp0.Appearance.BladeVariationStrength = 0.10f;
+        sp0.Appearance.TerrainColorInfluence = 0.28f;
+        sp0.Appearance.RegionalVariationStrength = 0.22f;
+        sp0.Appearance.ClumpVariationStrength = 0.16f;
+        sp0.Appearance.BladeVariationStrength = 0.12f;
         sp0.ClumpSettings.BladesPerClump = 6;
         sp0.ClumpSettings.ClumpRadius = 0.22f;
-        sp0.ClumpSettings.OpeningAngleDegrees = 20f;
+        sp0.ClumpSettings.OpeningAngleDegrees = 22f;
         sp0.ClumpSettings.DominantDirectionDegrees = 35f;
         sp0.ClumpSettings.AngularDispersion = 0.45f;
-        sp0.ClumpSettings.TiltDegrees = 10f;
-        sp0.ClumpSettings.IndividualTiltVariationDegrees = 8f;
+        sp0.ClumpSettings.TiltDegrees = 12f;
+        sp0.ClumpSettings.IndividualTiltVariationDegrees = 10f;
+        sp0.ClumpSettings.UseCustomBladeShape = true;
+        sp0.ClumpSettings.BladeCurvature = 0.30f;
+        sp0.ClumpSettings.MaxTwistDegrees = 15f;
+        sp0.ClumpSettings.Stiffness = 0.45f;
         sp0.ClumpSettings.RootFill.Enabled = true;
         sp0.ClumpSettings.RootFill.MaxFillBlades = 5;
         sp0.HabitatSettings.LayerWeights = new List<GrassSpeciesLayerWeight> { new GrassSpeciesLayerWeight(0, 1f) };
@@ -260,7 +286,7 @@ public static class CampoMultibiomaSceneBuilder
         sp0.HabitatSettings.MinSlopeDegrees = 0f;
         sp0.HabitatSettings.MaxSlopeDegrees = 30f;
 
-        // Espécie 1: Capim Alto (3 segmentos · 7 tri/folha · alta e esguia na transição prado/encosta)
+        // Espécie 1: Capim Alto (3 segmentos · curvatura acentuada 0.52 · torção 35° · rigidez baixa 0.20)
         BladeType sp1 = new BladeType(
             "Capim Alto (3 segs)",
             new Vector2(0.065f, 1.15f),
@@ -277,17 +303,17 @@ public static class CampoMultibiomaSceneBuilder
         tallGrad.SetKeys(
             new[]
             {
-                new GradientColorKey(new Color(0.10f, 0.26f, 0.11f), 0f),
-                new GradientColorKey(new Color(0.22f, 0.52f, 0.18f), 0.55f),
-                new GradientColorKey(new Color(0.54f, 0.74f, 0.24f), 1f)
+                new GradientColorKey(new Color(0.13f, 0.22f, 0.10f), 0f),
+                new GradientColorKey(new Color(0.28f, 0.43f, 0.18f), 0.55f),
+                new GradientColorKey(new Color(0.56f, 0.63f, 0.28f), 1f)
             },
             new[] { new GradientAlphaKey(1f, 0f), new GradientAlphaKey(1f, 1f) }
         );
         sp1.Appearance.HeightGradient = tallGrad;
         sp1.Appearance.SpeciesWeight = 1.2f;
-        sp1.Appearance.TerrainColorInfluence = 0.20f;
-        sp1.Appearance.RegionalVariationStrength = 0.20f;
-        sp1.Appearance.ClumpVariationStrength = 0.15f;
+        sp1.Appearance.TerrainColorInfluence = 0.22f;
+        sp1.Appearance.RegionalVariationStrength = 0.22f;
+        sp1.Appearance.ClumpVariationStrength = 0.16f;
         sp1.Appearance.BladeVariationStrength = 0.12f;
         sp1.ClumpSettings.BladesPerClump = 4;
         sp1.ClumpSettings.ClumpRadius = 0.19f;
@@ -296,6 +322,10 @@ public static class CampoMultibiomaSceneBuilder
         sp1.ClumpSettings.AngularDispersion = 0.35f;
         sp1.ClumpSettings.TiltDegrees = 14f;
         sp1.ClumpSettings.IndividualTiltVariationDegrees = 12f;
+        sp1.ClumpSettings.UseCustomBladeShape = true;
+        sp1.ClumpSettings.BladeCurvature = 0.52f;
+        sp1.ClumpSettings.MaxTwistDegrees = 35f;
+        sp1.ClumpSettings.Stiffness = 0.20f;
         sp1.HabitatSettings.LayerWeights = new List<GrassSpeciesLayerWeight>
         {
             new GrassSpeciesLayerWeight(0, 0.85f),
@@ -309,7 +339,7 @@ public static class CampoMultibiomaSceneBuilder
         sp1.HabitatSettings.MinSlopeDegrees = 0f;
         sp1.HabitatSettings.MaxSlopeDegrees = 34f;
 
-        // Espécie 2: Encosta Seca (2 segmentos · folha fina e dourada)
+        // Espécie 2: Encosta Seca (2 segmentos · curvatura moderada 0.28 · torção 20° · rigidez média 0.50)
         BladeType sp2 = new BladeType(
             "Encosta Seca (2 segs fina)",
             new Vector2(0.030f, 0.48f),
@@ -333,6 +363,10 @@ public static class CampoMultibiomaSceneBuilder
         sp2.ClumpSettings.AngularDispersion = 0.40f;
         sp2.ClumpSettings.TiltDegrees = 16f;
         sp2.ClumpSettings.IndividualTiltVariationDegrees = 15f;
+        sp2.ClumpSettings.UseCustomBladeShape = true;
+        sp2.ClumpSettings.BladeCurvature = 0.28f;
+        sp2.ClumpSettings.MaxTwistDegrees = 20f;
+        sp2.ClumpSettings.Stiffness = 0.50f;
         sp2.HabitatSettings.LayerWeights = new List<GrassSpeciesLayerWeight> { new GrassSpeciesLayerWeight(1, 1f) };
         sp2.HabitatSettings.UseAltitudeFilter = true;
         sp2.HabitatSettings.MinAltitudeMeters = 7f;
@@ -342,7 +376,7 @@ public static class CampoMultibiomaSceneBuilder
         sp2.HabitatSettings.MinSlopeDegrees = 0f;
         sp2.HabitatSettings.MaxSlopeDegrees = 40f;
 
-        // Espécie 3: Relva Alpina (1 segmento · 3 tri/folha · compacta e outonal no planalto)
+        // Espécie 3: Relva Alpina (1 segmento · curvatura baixa 0.12 · torção 5° · rigidez alta 0.80)
         BladeType sp3 = new BladeType(
             "Relva Alpina (1 seg curta)",
             new Vector2(0.045f, 0.28f),
@@ -365,6 +399,10 @@ public static class CampoMultibiomaSceneBuilder
         sp3.ClumpSettings.AngularDispersion = 0.55f;
         sp3.ClumpSettings.TiltDegrees = 20f;
         sp3.ClumpSettings.IndividualTiltVariationDegrees = 18f;
+        sp3.ClumpSettings.UseCustomBladeShape = true;
+        sp3.ClumpSettings.BladeCurvature = 0.12f;
+        sp3.ClumpSettings.MaxTwistDegrees = 5f;
+        sp3.ClumpSettings.Stiffness = 0.80f;
         sp3.HabitatSettings.LayerWeights = new List<GrassSpeciesLayerWeight> { new GrassSpeciesLayerWeight(2, 1f) };
         sp3.HabitatSettings.UseAltitudeFilter = true;
         sp3.HabitatSettings.MinAltitudeMeters = 14f;

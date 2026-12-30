@@ -119,7 +119,7 @@ NavMeshSettings:
     debug:
       m_Flags: 0
   m_NavMeshData: {fileID: 0}
---- !u!1 &1360724504
+--- !u!1 &1043132754
 GameObject:
   m_ObjectHideFlags: 0
   m_CorrespondingSourceObject: {fileID: 0}
@@ -127,8 +127,8 @@ GameObject:
   m_PrefabAsset: {fileID: 0}
   serializedVersion: 6
   m_Component:
-  - component: {fileID: 1360724506}
-  - component: {fileID: 1360724505}
+  - component: {fileID: 1043132756}
+  - component: {fileID: 1043132755}
   m_Layer: 0
   m_Name: Directional Light
   m_TagString: Untagged
@@ -136,18 +136,18 @@ GameObject:
   m_NavMeshLayer: 0
   m_StaticEditorFlags: 0
   m_IsActive: 1
---- !u!108 &1360724505
+--- !u!108 &1043132755
 Light:
   m_ObjectHideFlags: 0
   m_CorrespondingSourceObject: {fileID: 0}
   m_PrefabInstance: {fileID: 0}
   m_PrefabAsset: {fileID: 0}
-  m_GameObject: {fileID: 1360724504}
+  m_GameObject: {fileID: 1043132754}
   m_Enabled: 1
   serializedVersion: 12
   m_Type: 1
-  m_Color: {r: 1, g: 0.95, b: 0.86, a: 1}
-  m_Intensity: 1.4
+  m_Color: {r: 1, g: 0.93, b: 0.82, a: 1}
+  m_Intensity: 1.55
   m_Range: 10
   m_SpotAngle: 30
   m_InnerSpotAngle: 21.80208
@@ -201,22 +201,22 @@ Light:
   m_LightUnit: 1
   m_LuxAtDistance: 1
   m_EnableSpotReflector: 1
---- !u!4 &1360724506
+--- !u!4 &1043132756
 Transform:
   m_ObjectHideFlags: 0
   m_CorrespondingSourceObject: {fileID: 0}
   m_PrefabInstance: {fileID: 0}
   m_PrefabAsset: {fileID: 0}
-  m_GameObject: {fileID: 1360724504}
+  m_GameObject: {fileID: 1043132754}
   serializedVersion: 2
-  m_LocalRotation: {x: 0.29551443, y: -0.27806202, z: 0.09034783, w: 0.90949994}
+  m_LocalRotation: {x: 0.22430608, y: -0.36347917, z: 0.09062554, w: 0.8996425}
   m_LocalPosition: {x: 0, y: 3, z: 0}
   m_LocalScale: {x: 1, y: 1, z: 1}
   m_ConstrainProportionsScale: 0
   m_Children: []
   m_Father: {fileID: 0}
   m_LocalEulerAnglesHint: {x: 50, y: -30, z: 0}
---- !u!1 &1527989056
+--- !u!1 &1375089780
 GameObject:
   m_ObjectHideFlags: 0
   m_CorrespondingSourceObject: {fileID: 0}
@@ -224,10 +224,147 @@ GameObject:
   m_PrefabAsset: {fileID: 0}
   serializedVersion: 6
   m_Component:
-  - component: {fileID: 1527989060}
-  - component: {fileID: 1527989059}
-  - component: {fileID: 1527989058}
-  - component: {fileID: 1527989057}
+  - component: {fileID: 1375089784}
+  - component: {fileID: 1375089783}
+  - component: {fileID: 1375089782}
+  - component: {fileID: 1375089781}
+  m_Layer: 0
+  m_Name: Main Camera
+  m_TagString: MainCamera
+  m_Icon: {fileID: 0}
+  m_NavMeshLayer: 0
+  m_StaticEditorFlags: 0
+  m_IsActive: 1
+--- !u!114 &1375089781
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 1375089780}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: a79441f348de89743a2939f4d699eac1, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Unity.RenderPipelines.Universal.Runtime::UnityEngine.Rendering.Universal.UniversalAdditionalCameraData
+  m_RenderShadows: 1
+  m_RequiresDepthTextureOption: 2
+  m_RequiresOpaqueTextureOption: 2
+  m_CameraType: 0
+  m_Cameras: []
+  m_RendererIndex: -1
+  m_VolumeLayerMask:
+    serializedVersion: 2
+    m_Bits: 1
+  m_VolumeTrigger: {fileID: 0}
+  m_VolumeFrameworkUpdateModeOption: 2
+  m_RenderPostProcessing: 0
+  m_Antialiasing: 0
+  m_AntialiasingQuality: 2
+  m_StopNaN: 0
+  m_Dithering: 0
+  m_ClearDepth: 1
+  m_AllowXRRendering: 1
+  m_AllowHDROutput: 1
+  m_UseScreenCoordOverride: 0
+  m_ScreenSizeOverride: {x: 0, y: 0, z: 0, w: 0}
+  m_ScreenCoordScaleBias: {x: 0, y: 0, z: 0, w: 0}
+  m_RequiresDepthTexture: 0
+  m_RequiresColorTexture: 0
+  m_TaaSettings:
+    m_Quality: 3
+    m_FrameInfluence: 0.1
+    m_JitterScale: 1
+    m_MipBias: 0
+    m_VarianceClampScale: 0.9
+    m_ContrastAdaptiveSharpening: 0
+  m_Version: 2
+--- !u!81 &1375089782
+AudioListener:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 1375089780}
+  m_Enabled: 1
+--- !u!20 &1375089783
+Camera:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 1375089780}
+  m_Enabled: 1
+  serializedVersion: 2
+  m_ClearFlags: 1
+  m_BackGroundColor: {r: 0.19215687, g: 0.3019608, b: 0.4745098, a: 0}
+  m_projectionMatrixMode: 1
+  m_GateFitMode: 2
+  m_FOVAxisMode: 0
+  m_Iso: 200
+  m_ShutterSpeed: 0.005
+  m_Aperture: 16
+  m_FocusDistance: 10
+  m_FocalLength: 50
+  m_BladeCount: 5
+  m_Curvature: {x: 2, y: 11}
+  m_BarrelClipping: 0.25
+  m_Anamorphism: 0
+  m_SensorSize: {x: 36, y: 24}
+  m_LensShift: {x: 0, y: 0}
+  m_NormalizedViewPortRect:
+    serializedVersion: 2
+    x: 0
+    y: 0
+    width: 1
+    height: 1
+  near clip plane: 0.3
+  far clip plane: 600
+  field of view: 50
+  orthographic: 0
+  orthographic size: 5
+  m_Depth: -1
+  m_CullingMask:
+    serializedVersion: 2
+    m_Bits: 4294967295
+  m_RenderingPath: -1
+  m_TargetTexture: {fileID: 0}
+  m_TargetDisplay: 0
+  m_TargetEye: 3
+  m_HDR: 1
+  m_AllowMSAA: 1
+  m_AllowDynamicResolution: 0
+  m_ForceIntoRT: 0
+  m_OcclusionCulling: 1
+  m_StereoConvergence: 10
+  m_StereoSeparation: 0.022
+--- !u!4 &1375089784
+Transform:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 1375089780}
+  serializedVersion: 2
+  m_LocalRotation: {x: -0.012743032, y: 0.39815503, z: 0.005531652, w: 0.91721296}
+  m_LocalPosition: {x: 70, y: 11.5, z: 54}
+  m_LocalScale: {x: 1, y: 1, z: 1}
+  m_ConstrainProportionsScale: 0
+  m_Children: []
+  m_Father: {fileID: 0}
+  m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
+--- !u!1 &1796694870
+GameObject:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  serializedVersion: 6
+  m_Component:
+  - component: {fileID: 1796694874}
+  - component: {fileID: 1796694873}
+  - component: {fileID: 1796694872}
+  - component: {fileID: 1796694871}
   m_Layer: 0
   m_Name: CampoMultibiomaTerrain
   m_TagString: Untagged
@@ -235,13 +372,13 @@ GameObject:
   m_NavMeshLayer: 0
   m_StaticEditorFlags: 2147483647
   m_IsActive: 1
---- !u!114 &1527989057
+--- !u!114 &1796694871
 MonoBehaviour:
   m_ObjectHideFlags: 0
   m_CorrespondingSourceObject: {fileID: 0}
   m_PrefabInstance: {fileID: 0}
   m_PrefabAsset: {fileID: 0}
-  m_GameObject: {fileID: 1527989056}
+  m_GameObject: {fileID: 1796694870}
   m_Enabled: 1
   m_EditorHideFlags: 0
   m_Script: {fileID: 11500000, guid: 20646e38dc9cf3b449874af399bafc72, type: 3}
@@ -273,12 +410,12 @@ MonoBehaviour:
     _tipBrightness: 1
     _densityMultiplier: 5
     _appearance:
-      _profileId: e44a73d9049e4484b6fc98d19d54a88a
+      _profileId: 34175f206eec415b8ac32a177531d4d5
       _heightGradient:
         serializedVersion: 2
-        key0: {r: 0.14, g: 0.28, b: 0.09, a: 1}
-        key1: {r: 0.26, g: 0.5, b: 0.16, a: 1}
-        key2: {r: 0.46, g: 0.68, b: 0.24, a: 0}
+        key0: {r: 0.14, g: 0.23, b: 0.1, a: 1}
+        key1: {r: 0.26, g: 0.41, b: 0.16, a: 1}
+        key2: {r: 0.45, g: 0.56, b: 0.24, a: 0}
         key3: {r: 0, g: 0, b: 0, a: 0}
         key4: {r: 0, g: 0, b: 0, a: 0}
         key5: {r: 0, g: 0, b: 0, a: 0}
@@ -304,10 +441,10 @@ MonoBehaviour:
         m_ColorSpace: -1
         m_NumColorKeys: 3
         m_NumAlphaKeys: 2
-      _terrainColorInfluence: 0.25
-      _regionalVariationStrength: 0.18
-      _clumpVariationStrength: 0.14
-      _bladeVariationStrength: 0.1
+      _terrainColorInfluence: 0.28
+      _regionalVariationStrength: 0.22
+      _clumpVariationStrength: 0.16
+      _bladeVariationStrength: 0.12
       _maxHueShift: 0.04
       _maxSaturationShift: 0.12
       _maxBrightnessShift: 0.16
@@ -315,12 +452,16 @@ MonoBehaviour:
       _clumpSettings:
         _bladesPerClump: 6
         _clumpRadius: 0.22
-        _openingAngleDegrees: 20
+        _openingAngleDegrees: 22
         _dominantDirectionDegrees: 35
         _angularDispersion: 0.45
-        _tiltDegrees: 10
-        _individualTiltVariationDegrees: 8
+        _tiltDegrees: 12
+        _individualTiltVariationDegrees: 10
         _maxSlopeForFullRadius: 35
+        _useCustomBladeShape: 1
+        _bladeCurvature: 0.3
+        _maxTwistDegrees: 15
+        _stiffness: 0.45
         _rootFill:
           _enabled: 1
           _maxFillBlades: 5
@@ -410,12 +551,12 @@ MonoBehaviour:
     _tipBrightness: 1
     _densityMultiplier: 5
     _appearance:
-      _profileId: 2fb52b3dc9574a1f86100dcb94c284f2
+      _profileId: ec78829665804f7f907a4db40d14ec84
       _heightGradient:
         serializedVersion: 2
-        key0: {r: 0.1, g: 0.26, b: 0.11, a: 1}
-        key1: {r: 0.22, g: 0.52, b: 0.18, a: 1}
-        key2: {r: 0.54, g: 0.74, b: 0.24, a: 0}
+        key0: {r: 0.13, g: 0.22, b: 0.1, a: 1}
+        key1: {r: 0.28, g: 0.43, b: 0.18, a: 1}
+        key2: {r: 0.56, g: 0.63, b: 0.28, a: 0}
         key3: {r: 0, g: 0, b: 0, a: 0}
         key4: {r: 0, g: 0, b: 0, a: 0}
         key5: {r: 0, g: 0, b: 0, a: 0}
@@ -441,9 +582,9 @@ MonoBehaviour:
         m_ColorSpace: -1
         m_NumColorKeys: 3
         m_NumAlphaKeys: 2
-      _terrainColorInfluence: 0.2
-      _regionalVariationStrength: 0.2
-      _clumpVariationStrength: 0.15
+      _terrainColorInfluence: 0.22
+      _regionalVariationStrength: 0.22
+      _clumpVariationStrength: 0.16
       _bladeVariationStrength: 0.12
       _maxHueShift: 0.04
       _maxSaturationShift: 0.12
@@ -458,6 +599,10 @@ MonoBehaviour:
         _tiltDegrees: 14
         _individualTiltVariationDegrees: 12
         _maxSlopeForFullRadius: 35
+        _useCustomBladeShape: 1
+        _bladeCurvature: 0.52
+        _maxTwistDegrees: 35
+        _stiffness: 0.2
         _rootFill:
           _enabled: 1
           _maxFillBlades: 7
@@ -556,7 +701,7 @@ MonoBehaviour:
     _tipBrightness: 1
     _densityMultiplier: 5
     _appearance:
-      _profileId: 179097b826d04a1095a29a176a86be1d
+      _profileId: ef39686dcfe14bd49cb298208a38b8a0
       _heightGradient:
         serializedVersion: 2
         key0: {r: 0.26, g: 0.22, b: 0.1, a: 1}
@@ -604,6 +749,10 @@ MonoBehaviour:
         _tiltDegrees: 16
         _individualTiltVariationDegrees: 15
         _maxSlopeForFullRadius: 35
+        _useCustomBladeShape: 1
+        _bladeCurvature: 0.28
+        _maxTwistDegrees: 20
+        _stiffness: 0.5
         _rootFill:
           _enabled: 1
           _maxFillBlades: 7
@@ -698,7 +847,7 @@ MonoBehaviour:
     _tipBrightness: 1
     _densityMultiplier: 5
     _appearance:
-      _profileId: e8fc6897fcb643c19a614fb8410eacda
+      _profileId: 9c62c9e12b4148678d9b7af0663d98c2
       _heightGradient:
         serializedVersion: 2
         key0: {r: 0.24, g: 0.15, b: 0.08, a: 1}
@@ -746,6 +895,10 @@ MonoBehaviour:
         _tiltDegrees: 20
         _individualTiltVariationDegrees: 18
         _maxSlopeForFullRadius: 35
+        _useCustomBladeShape: 1
+        _bladeCurvature: 0.12
+        _maxTwistDegrees: 5
+        _stiffness: 0.8
         _rootFill:
           _enabled: 1
           _maxFillBlades: 7
@@ -823,7 +976,7 @@ MonoBehaviour:
           m_RotationOrder: 4
   _distributionMode: 1
   _distributionVersion: 1
-  _targetBladesPerSquareMeter: 48
+  _targetBladesPerSquareMeter: 52
   _chunkSize: 32
   _grassDensity: 1
   _leafDispersion: 0.35
@@ -922,6 +1075,8 @@ MonoBehaviour:
   _maxWidthMultiplier: 2.5
   _bladeCurvatureStrength: 0.28
   _bladeCurvatureVariation: 0.35
+  _bladeTwistDegrees: 20
+  _bladeTwistVariation: 0.35
   _isDistanceFadeEnabled: 1
   _distanceFadeStart: 168
   _distanceFadeEnd: 200
@@ -929,8 +1084,8 @@ MonoBehaviour:
   _colorSourceMode: 2
   _regionalVariationScale: 12
   _globalGrassTint: {r: 1, g: 1, b: 1, a: 1}
-  _globalGrassIntensity: 1
-  _globalGrassSaturation: 1
+  _globalGrassIntensity: 0.96
+  _globalGrassSaturation: 0.88
   _rootBlendStrength: 1
   _rootBlendHeight: 0.4
   _colorBlendStart: 24
@@ -974,7 +1129,7 @@ MonoBehaviour:
   _perlinWorldScaleMeters: 24
   _clumpingWorldScaleMeters: 10
   _densityMap: {fileID: 0}
-  _minimumAcceptableNoise: 0.08
+  _minimumAcceptableNoise: 0.01
   _terrainNormalBlend: 0.7
   _minScaleMultiplier: 0.8
   _maxScaleMultiplier: 1.3
@@ -1033,13 +1188,13 @@ MonoBehaviour:
     GenerationAbortedByBudget: 0
     AbortReason: 
   _lastGeneratedConfigHash: 0
---- !u!154 &1527989058
+--- !u!154 &1796694872
 TerrainCollider:
   m_ObjectHideFlags: 0
   m_CorrespondingSourceObject: {fileID: 0}
   m_PrefabInstance: {fileID: 0}
   m_PrefabAsset: {fileID: 0}
-  m_GameObject: {fileID: 1527989056}
+  m_GameObject: {fileID: 1796694870}
   m_Material: {fileID: 0}
   m_IncludeLayers:
     serializedVersion: 2
@@ -1053,13 +1208,13 @@ TerrainCollider:
   serializedVersion: 2
   m_TerrainData: {fileID: 15600000, guid: 5baa4491eca7f474c9c82c9c5bc5960d, type: 2}
   m_EnableTreeColliders: 1
---- !u!218 &1527989059
+--- !u!218 &1796694873
 Terrain:
   m_ObjectHideFlags: 0
   m_CorrespondingSourceObject: {fileID: 0}
   m_PrefabInstance: {fileID: 0}
   m_PrefabAsset: {fileID: 0}
-  m_GameObject: {fileID: 1527989056}
+  m_GameObject: {fileID: 1796694870}
   m_Enabled: 1
   serializedVersion: 6
   m_TerrainData: {fileID: 15600000, guid: 5baa4491eca7f474c9c82c9c5bc5960d, type: 2}
@@ -1093,153 +1248,16 @@ Terrain:
   m_EnableHeightmapRayTracing: 1
   m_EnableTreesAndDetailsRayTracing: 0
   m_TreeMotionVectorModeOverride: 3
---- !u!4 &1527989060
+--- !u!4 &1796694874
 Transform:
   m_ObjectHideFlags: 0
   m_CorrespondingSourceObject: {fileID: 0}
   m_PrefabInstance: {fileID: 0}
   m_PrefabAsset: {fileID: 0}
-  m_GameObject: {fileID: 1527989056}
+  m_GameObject: {fileID: 1796694870}
   serializedVersion: 2
   m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
   m_LocalPosition: {x: 0, y: 0, z: 0}
-  m_LocalScale: {x: 1, y: 1, z: 1}
-  m_ConstrainProportionsScale: 0
-  m_Children: []
-  m_Father: {fileID: 0}
-  m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
---- !u!1 &1829661128
-GameObject:
-  m_ObjectHideFlags: 0
-  m_CorrespondingSourceObject: {fileID: 0}
-  m_PrefabInstance: {fileID: 0}
-  m_PrefabAsset: {fileID: 0}
-  serializedVersion: 6
-  m_Component:
-  - component: {fileID: 1829661132}
-  - component: {fileID: 1829661131}
-  - component: {fileID: 1829661130}
-  - component: {fileID: 1829661129}
-  m_Layer: 0
-  m_Name: Main Camera
-  m_TagString: MainCamera
-  m_Icon: {fileID: 0}
-  m_NavMeshLayer: 0
-  m_StaticEditorFlags: 0
-  m_IsActive: 1
---- !u!114 &1829661129
-MonoBehaviour:
-  m_ObjectHideFlags: 0
-  m_CorrespondingSourceObject: {fileID: 0}
-  m_PrefabInstance: {fileID: 0}
-  m_PrefabAsset: {fileID: 0}
-  m_GameObject: {fileID: 1829661128}
-  m_Enabled: 1
-  m_EditorHideFlags: 0
-  m_Script: {fileID: 11500000, guid: a79441f348de89743a2939f4d699eac1, type: 3}
-  m_Name: 
-  m_EditorClassIdentifier: Unity.RenderPipelines.Universal.Runtime::UnityEngine.Rendering.Universal.UniversalAdditionalCameraData
-  m_RenderShadows: 1
-  m_RequiresDepthTextureOption: 2
-  m_RequiresOpaqueTextureOption: 2
-  m_CameraType: 0
-  m_Cameras: []
-  m_RendererIndex: -1
-  m_VolumeLayerMask:
-    serializedVersion: 2
-    m_Bits: 1
-  m_VolumeTrigger: {fileID: 0}
-  m_VolumeFrameworkUpdateModeOption: 2
-  m_RenderPostProcessing: 0
-  m_Antialiasing: 0
-  m_AntialiasingQuality: 2
-  m_StopNaN: 0
-  m_Dithering: 0
-  m_ClearDepth: 1
-  m_AllowXRRendering: 1
-  m_AllowHDROutput: 1
-  m_UseScreenCoordOverride: 0
-  m_ScreenSizeOverride: {x: 0, y: 0, z: 0, w: 0}
-  m_ScreenCoordScaleBias: {x: 0, y: 0, z: 0, w: 0}
-  m_RequiresDepthTexture: 0
-  m_RequiresColorTexture: 0
-  m_TaaSettings:
-    m_Quality: 3
-    m_FrameInfluence: 0.1
-    m_JitterScale: 1
-    m_MipBias: 0
-    m_VarianceClampScale: 0.9
-    m_ContrastAdaptiveSharpening: 0
-  m_Version: 2
---- !u!81 &1829661130
-AudioListener:
-  m_ObjectHideFlags: 0
-  m_CorrespondingSourceObject: {fileID: 0}
-  m_PrefabInstance: {fileID: 0}
-  m_PrefabAsset: {fileID: 0}
-  m_GameObject: {fileID: 1829661128}
-  m_Enabled: 1
---- !u!20 &1829661131
-Camera:
-  m_ObjectHideFlags: 0
-  m_CorrespondingSourceObject: {fileID: 0}
-  m_PrefabInstance: {fileID: 0}
-  m_PrefabAsset: {fileID: 0}
-  m_GameObject: {fileID: 1829661128}
-  m_Enabled: 1
-  serializedVersion: 2
-  m_ClearFlags: 1
-  m_BackGroundColor: {r: 0.19215687, g: 0.3019608, b: 0.4745098, a: 0}
-  m_projectionMatrixMode: 1
-  m_GateFitMode: 2
-  m_FOVAxisMode: 0
-  m_Iso: 200
-  m_ShutterSpeed: 0.005
-  m_Aperture: 16
-  m_FocusDistance: 10
-  m_FocalLength: 50
-  m_BladeCount: 5
-  m_Curvature: {x: 2, y: 11}
-  m_BarrelClipping: 0.25
-  m_Anamorphism: 0
-  m_SensorSize: {x: 36, y: 24}
-  m_LensShift: {x: 0, y: 0}
-  m_NormalizedViewPortRect:
-    serializedVersion: 2
-    x: 0
-    y: 0
-    width: 1
-    height: 1
-  near clip plane: 0.3
-  far clip plane: 600
-  field of view: 52
-  orthographic: 0
-  orthographic size: 5
-  m_Depth: -1
-  m_CullingMask:
-    serializedVersion: 2
-    m_Bits: 4294967295
-  m_RenderingPath: -1
-  m_TargetTexture: {fileID: 0}
-  m_TargetDisplay: 0
-  m_TargetEye: 3
-  m_HDR: 1
-  m_AllowMSAA: 1
-  m_AllowDynamicResolution: 0
-  m_ForceIntoRT: 0
-  m_OcclusionCulling: 1
-  m_StereoConvergence: 10
-  m_StereoSeparation: 0.022
---- !u!4 &1829661132
-Transform:
-  m_ObjectHideFlags: 0
-  m_CorrespondingSourceObject: {fileID: 0}
-  m_PrefabInstance: {fileID: 0}
-  m_PrefabAsset: {fileID: 0}
-  m_GameObject: {fileID: 1829661128}
-  serializedVersion: 2
-  m_LocalRotation: {x: -0.007258011, y: 0.38267162, z: 0.0030063665, w: 0.923851}
-  m_LocalPosition: {x: 72, y: 13.5, z: 52}
   m_LocalScale: {x: 1, y: 1, z: 1}
   m_ConstrainProportionsScale: 0
   m_Children: []
@@ -1249,6 +1267,6 @@ Transform:
 SceneRoots:
   m_ObjectHideFlags: 0
   m_Roots:
-  - {fileID: 1829661132}
-  - {fileID: 1360724506}
-  - {fileID: 1527989060}
+  - {fileID: 1375089784}
+  - {fileID: 1043132756}
+  - {fileID: 1796694874}

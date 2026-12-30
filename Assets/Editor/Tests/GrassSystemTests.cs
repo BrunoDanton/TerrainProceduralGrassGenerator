@@ -5429,6 +5429,230 @@ public class GrassSystemTests
         }
     }
 
+    [Test]
+    public void Sprint06_BezierCurvatureAndAxialTwist_PreservesRootValidNormalsNoFaceInversionAndLegacyZeroDefault()
+    {
+        // 1. Identidade exata quando bend == 0 e twist == 0 (preserva perfis antigos)
+        GrassBladeDeformationUtility.EvaluateSectionDeformation(
+            new Vector3(0f, 0.5f, 0f), new Vector3(0.04f, 0f, 0f),
+            Vector3.up, Vector3.forward, Vector3.back,
+            height01: 0.5f, totalBladeHeight: 1f, isSegmented: true,
+            bendAmount: 0f, signedTwistDegrees: 0f,
+            out Vector3 idPos, out Vector3 idNorm, out Vector3 idTan);
+        Assert.AreEqual(new Vector3(0.04f, 0.5f, 0f), idPos);
+        Assert.AreEqual(Vector3.back, idNorm);
+        Assert.AreEqual(Vector3.up, idTan);
+
+        // 2. Testa 4 perfis (1, 2, 3 e 4 segmentos) nos 3 níveis de LOD (0, 1 e 2)
+        BladeType[] profiles =
+        {
+            new BladeType("1Seg", new Vector2(0.045f, 0.30f), 5f, new List<BladeSegment> { new BladeSegment(0.022f, 0.55f) }),
+            new BladeType("2Seg", new Vector2(0.085f, 0.60f), 5f, new List<BladeSegment> { new BladeSegment(0.055f, 0.45f), new BladeSegment(0.022f, 0.35f) }),
+            new BladeType("3Seg", new Vector2(0.065f, 1.15f), 5f, new List<BladeSegment> { new BladeSegment(0.050f, 0.30f), new BladeSegment(0.032f, 0.30f), new BladeSegment(0.014f, 0.25f) }),
+            new BladeType("4Seg", new Vector2(0.090f, 1.30f), 5f, new List<BladeSegment> { new BladeSegment(0.072f, 0.22f), new BladeSegment(0.052f, 0.22f), new BladeSegment(0.032f, 0.22f), new BladeSegment(0.014f, 0.20f) })
+        };
+
+        float[] testTwists = { -120f, -55f, 0f, 35f, 90f, 120f };
+
+        for (int p = 0; p < profiles.Length; p++)
+        {
+            BladeType sp = profiles[p];
+            sp.ClumpSettings.BladesPerClump = 1;
+            sp.ClumpSettings.TiltDegrees = 0f;
+
+            for (int tier = 0; tier <= 2; tier++)
+            {
+                bool isSeg = GrassMeshBuilder.ResolveSegmentsForGeometryTier(sp, tier) > 0;
+                Mesh straight = GrassMeshBuilder.BuildSharedLodReferenceMesh(sp, tier, 1, bakedCurvatureStrength: 0f, bakedSignedTwistDegrees: 0f);
+                Mesh deformed = GrassMeshBuilder.BuildSharedLodReferenceMesh(sp, tier, 1, bakedCurvatureStrength: 0.55f, bakedSignedTwistDegrees: 75f);
+
+                try
+                {
+                    Vector3[] sv = straight.vertices;
+                    Vector3[] dv = deformed.vertices;
+                    Vector2[] su = straight.uv;
+                    Vector2[] du = deformed.uv;
+                    Color[] sc = straight.colors;
+                    Color[] dc = deformed.colors;
+                    int[] tris = deformed.triangles;
+
+                    Assert.AreEqual(sv.Length, dv.Length);
+
+                    // Raiz fixa em t=0, UV0 e gradiente (color.a) 100% preservados em TODOS os LODs
+                    for (int v = 0; v < dv.Length; v++)
+                    {
+                        if (du[v].y <= 1e-4f)
+                            Assert.AreEqual(0f, Vector3.Distance(sv[v], dv[v]), 1e-6f, $"[{sp.Name} LOD {tier}] Raiz não pode deslocar com curvatura/torção.");
+                        Assert.AreEqual(su[v].x, du[v].x, 1e-5f);
+                        Assert.AreEqual(su[v].y, du[v].y, 1e-5f);
+                        Assert.AreEqual(sc[v].a, dc[v].a, 1e-5f);
+                    }
+
+                    // LOD 2 (1 triângulo) mantém silhueta simples sem curvatura/torção
+                    if (!isSeg)
+                    {
+                        for (int v = 0; v < dv.Length; v++)
+                            Assert.AreEqual(0f, Vector3.Distance(sv[v], dv[v]), 1e-6f, "LOD 2 (1 triângulo) deve preservar silhueta simples.");
+                        continue;
+                    }
+
+                    // Nenhuma inversão de face em toda a malha curvada + torcida
+                    for (int ti = 0; ti < tris.Length; ti += 3)
+                    {
+                        Vector3 a = dv[tris[ti]];
+                        Vector3 b = dv[tris[ti + 1]];
+                        Vector3 c = dv[tris[ti + 2]];
+                        Vector3 triN = Vector3.Cross(b - a, c - a);
+                        Assert.Greater(triN.sqrMagnitude, 1e-12f, $"[{sp.Name} LOD {tier}] Triângulo degenerado detectado.");
+                        float avgT = Mathf.Clamp01((du[tris[ti]].y + du[tris[ti + 1]].y + du[tris[ti + 2]].y) / 3f);
+                        GrassBladeDeformationUtility.EvaluateSectionDeformation(
+                            new Vector3(0f, sp.BladeSize.y * avgT, 0f), Vector3.zero,
+                            Vector3.up, Vector3.forward, Vector3.back,
+                            avgT, sp.BladeSize.y, isSegmented: true, bendAmount: 0.55f, signedTwistDegrees: 75f,
+                            out _, out Vector3 analyticalN, out _);
+                        Assert.Greater(Vector3.Dot(triN.normalized, analyticalN), 0f,
+                            $"[{sp.Name} LOD {tier}] Inversão de face detectada no triângulo {ti / 3}.");
+                    }
+                }
+                finally
+                {
+                    Object.DestroyImmediate(straight);
+                    Object.DestroyImmediate(deformed);
+                }
+            }
+        }
+
+        // 3. Validação analítica de normais unitárias e ortogonais à tangente e à largura para -120°..+120°
+        for (int k = 0; k < testTwists.Length; k++)
+        {
+            float tw = testTwists[k];
+            for (int step = 0; step <= 10; step++)
+            {
+                float t = step / 10f;
+                Vector3 lat = new Vector3(0.04f * (1f - t), 0f, 0f);
+                GrassBladeDeformationUtility.EvaluateSectionDeformation(
+                    new Vector3(0f, t, 0f), lat,
+                    Vector3.up, Vector3.forward, Vector3.back,
+                    t, 1f, isSegmented: true, bendAmount: 0.5f, signedTwistDegrees: tw,
+                    out Vector3 pos, out Vector3 n, out Vector3 tan);
+
+                Assert.IsFalse(float.IsNaN(pos.x) || float.IsNaN(n.x));
+                Assert.AreEqual(1f, n.magnitude, 1e-4f, "Normal deve permanecer unitária sob curvatura e torção.");
+                Assert.AreEqual(0f, Mathf.Abs(Vector3.Dot(n, tan)), 1e-4f, "Normal deve permanecer ortogonal à tangente local.");
+                if (t == 0f)
+                {
+                    Assert.AreEqual(lat, pos, "Em t=0 (raiz), posição deve ser estritamente preservada.");
+                }
+            }
+        }
+    }
+
+    [Test]
+    public void Sprint06_ChunkMeshesCurvatureTwistAndMinClumpLimit_UpdatesBoundsNormalsAndNeverTruncates()
+    {
+        CreateTestTerrain(Vector3.zero, new Vector3(16f, 4f, 16f), out var terrainGo, out var terrain, out var td, out var l0, out var l1);
+        GameObject container = new GameObject("__Sprint06_ChunkTwistContainer");
+        try
+        {
+            TerrainDataProcessor proc = new TerrainDataProcessor();
+            Assert.IsTrue(proc.TryInitialize(terrain));
+            List<GrassLayerConfig> layers = new List<GrassLayerConfig> { new GrassLayerConfig(0, true) };
+
+            BladeType sp = new BladeType("TwistedTall", new Vector2(0.08f, 1.10f), 5f,
+                new List<BladeSegment> { new BladeSegment(0.06f, 0.35f), new BladeSegment(0.03f, 0.35f) });
+            sp.ClumpSettings.BladesPerClump = 8; // 8 × 11 = 88 vértices por tufo
+
+            GrassMeshBuilder builder = new GrassMeshBuilder(proc, container.transform, null);
+
+            // 1. Limite extremo (maxVerticesPerChunk = 10 < 88 vértices do maior tufo) é elevado com segurança sem truncar!
+            List<GrassChunk> tinyLimitChunks = builder.BuildGrassChunksList(
+                16, 1, 0f, layers, new List<BladeType> { sp }, 0.5f, 0.1f, 10f, 0f,
+                maxVerticesPerChunk: 10, terrainNormalBlend: 0f, minScaleMultiplier: 1f, maxScaleMultiplier: 1f,
+                hasTerrainColorMap: true, deformationBoundsPadding: 0.5f, out GrassGenerationMetrics tinyMetrics,
+                randomSeed: 303, distributionMode: GrassDistributionMode.Clumps, targetBladesPerSquareMeter: 8f,
+                bladeCurvatureStrength: 0.45f, bladeCurvatureVariation: 0.2f, bladeTwistDegrees: 60f, bladeTwistVariation: 0.2f);
+
+            Assert.Greater(tinyMetrics.ResidentBlades, 0);
+            Assert.AreEqual(0, tinyMetrics.TruncatedBladesByVertexLimit, "Mesmo com maxVerticesPerChunk < 1 tufo, o limite mínimo compatível deve impedir truncamento.");
+            Assert.AreEqual(tinyMetrics.PotentialBlades, tinyMetrics.ResidentBlades);
+
+            // Confirma que todos os vértices deformados cabem dentro dos bounds atualizados da mesh
+            for (int c = 0; c < tinyLimitChunks.Count; c++)
+            {
+                Mesh m = tinyLimitChunks[c].ChunkMeshFilter.sharedMesh;
+                Vector3[] verts = m.vertices;
+                Vector3[] norms = m.normals;
+                Bounds mb = m.bounds;
+                for (int v = 0; v < verts.Length; v++)
+                {
+                    Assert.IsTrue(mb.Contains(verts[v]), "Todos os vértices curvados/torcidos devem permanecer dentro dos bounds da mesh.");
+                    Assert.AreEqual(1f, norms[v].magnitude, 1e-3f, "Normais recalculadas devem ser unitárias.");
+                }
+                Object.DestroyImmediate(m);
+                Object.DestroyImmediate(tinyLimitChunks[c].ChunkGameObject);
+            }
+        }
+        finally
+        {
+            Object.DestroyImmediate(container);
+            CleanupTestTerrain(terrainGo, td, l0, l1);
+        }
+    }
+
+    [Test]
+    public void Sprint06_ControllerTwistDefaultsPerSpeciesShapeAndBoundsMargin_LiveWithoutResampling()
+    {
+        CreateTestTerrain(Vector3.zero, new Vector3(32f, 6f, 32f), out var terrainGo, out var terrain, out var td, out var l0, out var l1);
+        try
+        {
+            GrassGenerationController ctrl = AddLegacyController(terrainGo);
+            ctrl.BladeTypesList.Clear();
+            BladeType bt = new BladeType("ShapeSp", new Vector2(0.08f, 1.0f), 5f,
+                new List<BladeSegment> { new BladeSegment(0.05f, 0.45f), new BladeSegment(0.02f, 0.35f) });
+            ctrl.BladeTypesList.Add(bt);
+
+            // 1. Padrão estritamente 0 preserva perfis antigos
+            Assert.AreEqual(0f, ctrl.BladeTwistDegrees, 1e-6f, "Torção padrão deve ser 0° para preservar perfis antigos.");
+            Assert.IsFalse(bt.ClumpSettings.UseCustomBladeShape, "Sobrescrita por espécie deve iniciar desligada.");
+
+            // 2. Alterar torção ao vivo NÃO exige reamostragem (hash de geração permanece idêntico)
+            int hashBefore = ctrl.ComputeGenerationConfigHash();
+            float marginZero = ctrl.CalculateMaxDeformationMargin();
+
+            UnityEditor.SerializedObject so = new UnityEditor.SerializedObject(ctrl);
+            so.FindProperty("_bladeCurvatureStrength").floatValue = 0.45f;
+            so.FindProperty("_bladeTwistDegrees").floatValue = 65f;
+            so.ApplyModifiedPropertiesWithoutUndo();
+
+            Assert.AreEqual(hashBefore, ctrl.ComputeGenerationConfigHash(), "Curvatura e torção ao vivo no shader não devem invalidar o hash de geração.");
+            Assert.Greater(ctrl.CalculateMaxDeformationMargin(), marginZero, "Limites de deformação devem crescer quando curvatura e torção são ativadas.");
+
+            // 3. Presets salvam e restauram torção integralmente
+            ctrl.ApplyLushFieldPreset(205f);
+            Assert.IsTrue(ctrl.RestorePreviousPreset());
+            Assert.AreEqual(65f, ctrl.BladeTwistDegrees, 0.01f);
+
+            // 4. Parâmetros artísticos por espécie (Relva Alpina / Encosta Seca / Prado Largo / Capim Alto)
+            List<BladeType> fourBiomes = CampoMultibiomaSceneBuilder.CreateFourDistinctBiomeSpecies();
+            Assert.AreEqual(4, fourBiomes.Count);
+            Assert.IsTrue(fourBiomes[0].ClumpSettings.UseCustomBladeShape);
+            Assert.AreEqual(0.30f, fourBiomes[0].ClumpSettings.BladeCurvature, 1e-3f); // Prado Largo
+            Assert.AreEqual(15f, fourBiomes[0].ClumpSettings.MaxTwistDegrees, 1e-3f);
+            Assert.AreEqual(0.52f, fourBiomes[1].ClumpSettings.BladeCurvature, 1e-3f); // Capim Alto
+            Assert.AreEqual(35f, fourBiomes[1].ClumpSettings.MaxTwistDegrees, 1e-3f);
+            Assert.AreEqual(0.28f, fourBiomes[2].ClumpSettings.BladeCurvature, 1e-3f); // Encosta Seca
+            Assert.AreEqual(20f, fourBiomes[2].ClumpSettings.MaxTwistDegrees, 1e-3f);
+            Assert.AreEqual(0.12f, fourBiomes[3].ClumpSettings.BladeCurvature, 1e-3f); // Relva Alpina
+            Assert.AreEqual(5f, fourBiomes[3].ClumpSettings.MaxTwistDegrees, 1e-3f);
+            Assert.Greater(fourBiomes[3].ClumpSettings.Stiffness, fourBiomes[1].ClumpSettings.Stiffness,
+                "Relva Alpina deve ter rigidez maior que Capim Alto.");
+        }
+        finally
+        {
+            CleanupTestTerrain(terrainGo, td, l0, l1);
+        }
+    }
+
     private static int CountLitPixels(Texture2D tex, int xMin, int xMax, int yMin, int yMax, out int minX, out int maxX, out int minY, out int maxY)
     {
         int count = 0;

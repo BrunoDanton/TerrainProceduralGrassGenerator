@@ -29,6 +29,7 @@ public class TerrainGrassGeneratorEditor : Editor
         "_globalGrassSaturation", "_rootBlendStrength", "_rootBlendHeight", "_fallbackGrassColor",
         "_continuousFieldEnabled", "_groundCoverageStrength", "_groundPaletteInfluence", "_nearGroundCoverageWeight",
         "_bladeCurvatureStrength", "_bladeCurvatureVariation",
+        "_bladeTwistDegrees", "_bladeTwistVariation",
         // Movimento
         "_isWindEnabled", "_windSpeed", "_windStrength", "_windDirection", "_windTurbulence",
         "_canInteract", "_playerTransform", "_interactionRadius", "_interactionStrength",
@@ -697,6 +698,19 @@ public class TerrainGrassGeneratorEditor : Editor
                     EditorGUILayout.PropertyField(clumpProp.FindPropertyRelative("_tiltDegrees"), new GUIContent("Inclinação (°)"));
                     EditorGUILayout.PropertyField(clumpProp.FindPropertyRelative("_individualTiltVariationDegrees"), new GUIContent("Variação individual de inclinação (°)"));
                     EditorGUILayout.PropertyField(clumpProp.FindPropertyRelative("_maxSlopeForFullRadius"), new GUIContent("Encosta máx. raio cheio (°)"));
+                    SerializedProperty customShapeProp = clumpProp.FindPropertyRelative("_useCustomBladeShape");
+                    if (customShapeProp != null)
+                    {
+                        EditorGUILayout.PropertyField(customShapeProp, new GUIContent("Curvatura, torção e rigidez por espécie"));
+                        if (customShapeProp.boolValue)
+                        {
+                            EditorGUI.indentLevel++;
+                            EditorGUILayout.PropertyField(clumpProp.FindPropertyRelative("_bladeCurvature"), new GUIContent("Curvatura da espécie"));
+                            EditorGUILayout.PropertyField(clumpProp.FindPropertyRelative("_maxTwistDegrees"), new GUIContent("Torção máxima (°)"));
+                            EditorGUILayout.PropertyField(clumpProp.FindPropertyRelative("_stiffness"), new GUIContent("Rigidez (0=flexível, 1=rígida)"));
+                            EditorGUI.indentLevel--;
+                        }
+                    }
 
                     EditorGUILayout.Space(3);
                     EditorGUILayout.LabelField("Preenchimento de raízes (1 tri/folha curta, 0 B extras por instância)", EditorStyles.miniBoldLabel);
@@ -748,9 +762,11 @@ public class TerrainGrassGeneratorEditor : Editor
         }
 
         EditorGUILayout.Space(4);
-        EditorGUILayout.LabelField("Curvatura quadrática de Bézier (ao vivo no shader · sem reamostrar)", EditorStyles.miniBoldLabel);
+        EditorGUILayout.LabelField("Curvatura Bézier e torção axial (ao vivo no shader · sem reamostrar)", EditorStyles.miniBoldLabel);
         EditorGUILayout.Slider(serializedObject.FindProperty("_bladeCurvatureStrength"), 0f, 0.8f, new GUIContent("Curvatura das folhas", "Aplicada apenas em folhas segmentadas (raiz fixa; 1 triângulo mantém silhueta simples)"));
         EditorGUILayout.Slider(serializedObject.FindProperty("_bladeCurvatureVariation"), 0f, 1f, new GUIContent("Variação da curvatura"));
+        EditorGUILayout.Slider(serializedObject.FindProperty("_bladeTwistDegrees"), 0f, 120f, new GUIContent("Torção axial (°)", "Gira cada seção em torno da tangente local (0° na raiz; padrão 0° preserva perfis antigos)"));
+        EditorGUILayout.Slider(serializedObject.FindProperty("_bladeTwistVariation"), 0f, 1f, new GUIContent("Variação da torção"));
         DrawBladeSilhouettePreview(_controller.BladeCurvatureStrength, _controller.BladeCurvatureVariation);
 
         EditorGUILayout.Space(4);

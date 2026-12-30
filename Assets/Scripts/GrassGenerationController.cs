@@ -59,11 +59,13 @@ public class GrassGenerationController : MonoBehaviour
     [Header("LOD de Densidade e Geometria")]
     [SerializeField] private GrassLodSettings _lodSettings = new GrassLodSettings();
 
-    [Header("Largura Adaptativa e Curvatura (Campo Exuberante)")]
+    [Header("Largura Adaptativa, Curvatura e Torção")]
     [SerializeField] private bool _widthCompensationEnabled = false;
     [Range(1f, 2.5f)] [SerializeField] private float _maxWidthMultiplier = 2.5f;
     [Range(0f, 0.8f)] [SerializeField] private float _bladeCurvatureStrength = 0f;
     [Range(0f, 1f)] [SerializeField] private float _bladeCurvatureVariation = 0.35f;
+    [Range(0f, 120f)] [SerializeField] private float _bladeTwistDegrees = 0f;
+    [Range(0f, 1f)] [SerializeField] private float _bladeTwistVariation = 0.35f;
 
     [Header("Fade de Geometria por Distância")]
     [SerializeField] private bool _isDistanceFadeEnabled = true;
@@ -209,6 +211,9 @@ public class GrassGenerationController : MonoBehaviour
     private static readonly int _lodWidthCurvePointsId = Shader.PropertyToID("_LodWidthCurvePoints");
     private static readonly int _bladeCurvatureStrengthId = Shader.PropertyToID("_BladeCurvatureStrength");
     private static readonly int _bladeCurvatureVariationId = Shader.PropertyToID("_BladeCurvatureVariation");
+    private static readonly int _bladeTwistDegreesId = Shader.PropertyToID("_BladeTwistDegrees");
+    private static readonly int _bladeTwistVariationId = Shader.PropertyToID("_BladeTwistVariation");
+    private static readonly int _speciesShapeParamsId = Shader.PropertyToID("_GrassSpeciesShapeParams");
 
     public const string ContinuousTerrainShaderName = "Grass/TerrainContinuousLit";
 
@@ -229,6 +234,8 @@ public class GrassGenerationController : MonoBehaviour
         public float MaxWidthMultiplier;
         public float BladeCurvatureStrength;
         public float BladeCurvatureVariation;
+        public float BladeTwistDegrees;
+        public float BladeTwistVariation;
         public bool ContinuousFieldEnabled;
         public bool ApplyContinuousTerrainMaterial;
         public float MaxRenderDistance;
@@ -258,6 +265,7 @@ public class GrassGenerationController : MonoBehaviour
     private readonly List<GrassBladeSample> _indirectSampleScratch = new List<GrassBladeSample>(4096);
     private readonly Vector4[] _speciesColorParamsBuffer = new Vector4[GrassPaletteLutBuilder.MaxSupportedSpecies];
     private readonly Vector4[] _speciesVariationParamsBuffer = new Vector4[GrassPaletteLutBuilder.MaxSupportedSpecies];
+    private readonly Vector4[] _speciesShapeParamsBuffer = new Vector4[GrassPaletteLutBuilder.MaxSupportedSpecies];
     private readonly Vector4[] _widthCurvePointsBuffer = new Vector4[GrassLodSettings.MaxSupportedBands];
     private readonly Plane[] _streamingFrustumPlanes = new Plane[6];
     private Vector3 _prevRuntimeCamPos;
@@ -313,6 +321,8 @@ public class GrassGenerationController : MonoBehaviour
     public float MaxWidthMultiplier => _maxWidthMultiplier;
     public float BladeCurvatureStrength => _bladeCurvatureStrength;
     public float BladeCurvatureVariation => _bladeCurvatureVariation;
+    public float BladeTwistDegrees => _bladeTwistDegrees;
+    public float BladeTwistVariation => _bladeTwistVariation;
     public List<GrassLayerConfig> GrassLayersList => _grassLayersList;
     public List<BladeType> BladeTypesList => _bladeTypesList;
     public bool IsIndirectActive => _isIndirectActive;
@@ -475,6 +485,8 @@ public class GrassGenerationController : MonoBehaviour
         _maxWidthMultiplier = Mathf.Clamp(_maxWidthMultiplier, 1f, GrassLodBand.MaxWidthCompensation);
         _bladeCurvatureStrength = Mathf.Clamp(_bladeCurvatureStrength, 0f, 0.8f);
         _bladeCurvatureVariation = Mathf.Clamp01(_bladeCurvatureVariation);
+        _bladeTwistDegrees = Mathf.Clamp(_bladeTwistDegrees, 0f, 120f);
+        _bladeTwistVariation = Mathf.Clamp01(_bladeTwistVariation);
 
         _distanceFadeStart = Mathf.Max(0f, _distanceFadeStart);
         _distanceFadeEnd = Mathf.Max(_distanceFadeStart + 0.1f, _distanceFadeEnd);
@@ -777,6 +789,8 @@ public class GrassGenerationController : MonoBehaviour
         _maxWidthMultiplier = snap.MaxWidthMultiplier;
         _bladeCurvatureStrength = snap.BladeCurvatureStrength;
         _bladeCurvatureVariation = snap.BladeCurvatureVariation;
+        _bladeTwistDegrees = snap.BladeTwistDegrees;
+        _bladeTwistVariation = snap.BladeTwistVariation;
         _continuousFieldEnabled = snap.ContinuousFieldEnabled;
         _maxRenderDistance = snap.MaxRenderDistance;
         _distanceFadeStart = snap.DistanceFadeStart;
@@ -847,6 +861,8 @@ public class GrassGenerationController : MonoBehaviour
             MaxWidthMultiplier = _maxWidthMultiplier,
             BladeCurvatureStrength = _bladeCurvatureStrength,
             BladeCurvatureVariation = _bladeCurvatureVariation,
+            BladeTwistDegrees = _bladeTwistDegrees,
+            BladeTwistVariation = _bladeTwistVariation,
             ContinuousFieldEnabled = _continuousFieldEnabled,
             ApplyContinuousTerrainMaterial = _applyContinuousTerrainMaterial,
             MaxRenderDistance = _maxRenderDistance,
@@ -1200,20 +1216,29 @@ public class GrassGenerationController : MonoBehaviour
     {
         float maxBladeHeight = CalculateMaxBladeHeight();
         float maxBladeWidth = 0.06f;
+        float maxEffectiveCurvature = _bladeCurvatureStrength;
+        float maxEffectiveTwist = _bladeTwistDegrees;
         if (_bladeTypesList != null)
         {
             for (int i = 0; i < _bladeTypesList.Count; i++)
             {
-                if (_bladeTypesList[i] != null)
-                    maxBladeWidth = Mathf.Max(maxBladeWidth, _bladeTypesList[i].BladeSize.x * _maxScaleMultiplier);
+                BladeType bt = _bladeTypesList[i];
+                if (bt == null) continue;
+                maxBladeWidth = Mathf.Max(maxBladeWidth, bt.BladeSize.x * _maxScaleMultiplier);
+                if (bt.ClumpSettings.UseCustomBladeShape)
+                {
+                    maxEffectiveCurvature = Mathf.Max(maxEffectiveCurvature, bt.ClumpSettings.BladeCurvature);
+                    maxEffectiveTwist = Mathf.Max(maxEffectiveTwist, bt.ClumpSettings.MaxTwistDegrees);
+                }
             }
         }
 
         float windMargin = _isWindEnabled ? Mathf.Abs(_windStrength) * (1.5f + Mathf.Abs(_windTurbulence)) : 0f;
         float interactionMargin = _canInteract ? Mathf.Max(maxBladeHeight, Mathf.Abs(_interactionStrength)) : 0f;
-        float curvatureMargin = _bladeCurvatureStrength > 0.001f ? maxBladeHeight * Mathf.Clamp(_bladeCurvatureStrength * (1f + _bladeCurvatureVariation), 0f, 0.85f) : 0f;
+        float curvatureMargin = maxEffectiveCurvature > 0.001f ? maxBladeHeight * Mathf.Clamp(maxEffectiveCurvature * (1f + _bladeCurvatureVariation), 0f, 0.85f) : 0f;
         float widthMargin = _widthCompensationEnabled ? maxBladeWidth * Mathf.Max(0f, _maxWidthMultiplier - 1f) * 0.5f : 0f;
-        return Mathf.Max(0.25f, windMargin + interactionMargin + curvatureMargin + widthMargin);
+        float twistMargin = maxEffectiveTwist > 0.01f ? maxBladeWidth * (_widthCompensationEnabled ? _maxWidthMultiplier : 1f) * 0.5f : 0f;
+        return Mathf.Max(0.25f, windMargin + interactionMargin + curvatureMargin + widthMargin + twistMargin);
     }
 
     public GrassDistributionSettings BuildDistributionSettings(int effectiveSeed)
@@ -1436,7 +1461,11 @@ public class GrassGenerationController : MonoBehaviour
                 noiseSpaceMode: _noiseSpaceMode,
                 perlinWorldScaleMeters: _perlinWorldScaleMeters,
                 clumpingWorldScaleMeters: _clumpingWorldScaleMeters,
-                densityMap: _densityMap
+                densityMap: _densityMap,
+                bladeCurvatureStrength: _bladeCurvatureStrength,
+                bladeCurvatureVariation: _bladeCurvatureVariation,
+                bladeTwistDegrees: _bladeTwistDegrees,
+                bladeTwistVariation: _bladeTwistVariation
             );
 
             _lastGenerationMetrics.FallbackReason = fallbackReason;
@@ -1993,6 +2022,25 @@ public class GrassGenerationController : MonoBehaviour
         // 1. Aplica ao material indireto e aos MaterialPropertyBlocks dos blocos (isola múltiplos terrenos compartilhando o mesmo material indireto)
         int widthCurveCount = LodSettings.FillWidthCurvePoints(_widthCurvePointsBuffer, _maxWidthMultiplier);
 
+        // Preenche parâmetros de curvatura, torção máxima e rigidez por espécie (Sprint 06)
+        for (int i = 0; i < _speciesShapeParamsBuffer.Length; i++)
+        {
+            if (_bladeTypesList != null && i < _bladeTypesList.Count && _bladeTypesList[i] != null)
+            {
+                GrassClumpSettings cs = _bladeTypesList[i].ClumpSettings;
+                _speciesShapeParamsBuffer[i] = new Vector4(
+                    cs.BladeCurvature,
+                    cs.MaxTwistDegrees,
+                    cs.Stiffness,
+                    cs.UseCustomBladeShape ? 1f : 0f
+                );
+            }
+            else
+            {
+                _speciesShapeParamsBuffer[i] = Vector4.zero;
+            }
+        }
+
         Material indMat = _indirectRenderer.IndirectMaterial;
         if (indMat != null)
         {
@@ -2001,12 +2049,15 @@ public class GrassGenerationController : MonoBehaviour
                 paletteCount, primaryAppearance.TerrainColorInfluence, varStr, maxHsv, globalTintVec);
             indMat.SetVectorArray(_speciesColorParamsId, _speciesColorParamsBuffer);
             indMat.SetVectorArray(_speciesVariationParamsId, _speciesVariationParamsBuffer);
+            indMat.SetVectorArray(_speciesShapeParamsId, _speciesShapeParamsBuffer);
             indMat.SetFloat(_widthCompensationEnabledId, _widthCompensationEnabled ? 1f : 0f);
             indMat.SetFloat(_maxWidthMultiplierId, _maxWidthMultiplier);
             indMat.SetFloat(_lodWidthCurveCountId, widthCurveCount);
             indMat.SetVectorArray(_lodWidthCurvePointsId, _widthCurvePointsBuffer);
             indMat.SetFloat(_bladeCurvatureStrengthId, _bladeCurvatureStrength);
             indMat.SetFloat(_bladeCurvatureVariationId, _bladeCurvatureVariation);
+            indMat.SetFloat(_bladeTwistDegreesId, _bladeTwistDegrees);
+            indMat.SetFloat(_bladeTwistVariationId, _bladeTwistVariation);
 
             _indirectRenderer.ApplyTerrainPropertyBlock(mpb =>
             {
@@ -2015,12 +2066,15 @@ public class GrassGenerationController : MonoBehaviour
                     paletteCount, primaryAppearance.TerrainColorInfluence, varStr, maxHsv, globalTintVec);
                 mpb.SetVectorArray(_speciesColorParamsId, _speciesColorParamsBuffer);
                 mpb.SetVectorArray(_speciesVariationParamsId, _speciesVariationParamsBuffer);
+                mpb.SetVectorArray(_speciesShapeParamsId, _speciesShapeParamsBuffer);
                 mpb.SetFloat(_widthCompensationEnabledId, _widthCompensationEnabled ? 1f : 0f);
                 mpb.SetFloat(_maxWidthMultiplierId, _maxWidthMultiplier);
                 mpb.SetFloat(_lodWidthCurveCountId, widthCurveCount);
                 mpb.SetVectorArray(_lodWidthCurvePointsId, _widthCurvePointsBuffer);
                 mpb.SetFloat(_bladeCurvatureStrengthId, _bladeCurvatureStrength);
                 mpb.SetFloat(_bladeCurvatureVariationId, _bladeCurvatureVariation);
+                mpb.SetFloat(_bladeTwistDegreesId, _bladeTwistDegrees);
+                mpb.SetFloat(_bladeTwistVariationId, _bladeTwistVariation);
             });
         }
 

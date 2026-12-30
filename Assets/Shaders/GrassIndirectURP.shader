@@ -61,6 +61,8 @@ Shader "Grass/IndirectURP"
         _LodWidthCurveCount ("LOD Width Curve Count", Float) = 0
         _BladeCurvatureStrength ("Blade Curvature Strength", Range(0, 0.8)) = 0
         _BladeCurvatureVariation ("Blade Curvature Variation", Range(0, 1)) = 0.35
+        _BladeTwistDegrees ("Blade Twist Degrees", Range(0, 120)) = 0
+        _BladeTwistVariation ("Blade Twist Variation", Range(0, 1)) = 0.35
         _LayerFadeRange ("Enrichment Layer Fade Range", Vector) = (99999, 99999, 0, 0)
     }
 
@@ -114,7 +116,8 @@ Shader "Grass/IndirectURP"
         SAMPLER(sampler_GrassMeanColorMap);
 
         float4 _GrassSpeciesColorParams[16];     // x=terrainInf, y=maxHue, z=maxSat, w=maxVal
-        float4 _GrassSpeciesVariationParams[16]; // x=regStr, y=clumpStr, z=bladeStr
+        float4 _GrassSpeciesVariationParams[16]; // x=regStr, y=clumpStr, z=bladeStr, w=validFlag
+        float4 _GrassSpeciesShapeParams[16];     // x=curvature, y=maxTwistDeg, z=stiffness, w=useCustomShape
         float4 _LodWidthCurvePoints[12];         // x=bandMidDist, y=widthMult, z=bandLower, w=bandUpper
 
         CBUFFER_START(UnityPerMaterial)
@@ -171,6 +174,8 @@ Shader "Grass/IndirectURP"
             float _LodWidthCurveCount;
             float _BladeCurvatureStrength;
             float _BladeCurvatureVariation;
+            float _BladeTwistDegrees;
+            float _BladeTwistVariation;
             float4 _LayerFadeRange;
         CBUFFER_END
 
@@ -336,16 +341,24 @@ Shader "Grass/IndirectURP"
 
             // 1. Compensação de largura lateral relativa ao centro de cada seção (preserva raiz, altura e afilamento)
             float widthMult = lerp(EvaluateDistanceWidthMultiplier(metricDist), 1.0, isFill);
-            float3 shapedLocalPos = localPos + lateralAndSeg.xyz * (widthMult - 1.0);
+            float3 scaledLateral = lateralAndSeg.xyz * widthMult;
+            float3 sectionCenter = localPos - lateralAndSeg.xyz;
             float3 shapedLocalNormal = localNormal;
 
-            // 2. Curva quadrática de Bézier apenas nas folhas segmentadas (raiz fixa em t=0; 1 triângulo conserva silhueta simples)
+            // 2. Curva quadrática de Bézier + torção axial progressiva em torno da tangente local (Sprint 06)
+            //    Raiz estritamente fixa em t=0; padrão 0 preserva perfis antigos; 1 triângulo conserva silhueta simples.
+            float4 spShape = _GrassSpeciesShapeParams[min(inst.profileIndex, 15u)];
+            float useSpShape = step(0.5, spShape.w);
+            float effCurvStrength = lerp(_BladeCurvatureStrength, spShape.x, useSpShape);
+            float effTwistDeg = lerp(_BladeTwistDegrees, spShape.y, useSpShape);
+            float stiffnessFactor = 1.0 - saturate(spShape.z) * 0.75;
+
             float isSegmented = step(0.5, lateralAndSeg.w) * (1.0 - isFill);
             float bladeHeight = max(0.0, curveFrame.w);
+            float hasHeight = step(0.001, bladeHeight);
             float varFactor = lerp(1.0 - saturate(_BladeCurvatureVariation), 1.0 + saturate(_BladeCurvatureVariation), frac(bladeRand * 1.73205 + inst.clumpRandom01));
-            float bendAmt = clamp(_BladeCurvatureStrength * varFactor, 0.0, 0.85) * isSegmented * step(0.001, bladeHeight);
+            float bendAmt = clamp(effCurvStrength * varFactor, 0.0, 0.85) * isSegmented * hasHeight;
 
-            float3 sectionCenter = localPos - lateralAndSeg.xyz;
             float3 spineVec = sectionCenter - localBladeRootAndRand.xyz;
             float spineLenSq = dot(spineVec, spineVec);
             float3 bladeUp = spineLenSq > 1e-8 ? (spineVec * rsqrt(spineLenSq)) : float3(0.0, 1.0, 0.0);
@@ -356,7 +369,7 @@ Shader "Grass/IndirectURP"
             float bzT2 = bzT * bzT;
             float deltaU = -0.22 * bendAmt * bendAmt * bzT2 * bladeHeight;
             float deltaF = bendAmt * bladeHeight * (0.70 * bzT + 0.30 * bzT2);
-            shapedLocalPos += bladeUp * deltaU + bladeFwd * deltaF;
+            float3 bentCenter = sectionCenter + bladeUp * deltaU + bladeFwd * deltaF;
 
             float3 tangentVec = bladeUp * max(0.05, 1.0 - 0.44 * bendAmt * bendAmt * bzT) + bladeFwd * (bendAmt * (0.70 + 0.60 * bzT));
             float3 tangentDir = normalize(tangentVec);
@@ -365,7 +378,27 @@ Shader "Grass/IndirectURP"
             float3 safeSide = sideLenSq > 1e-8 ? (bendSide * rsqrt(sideLenSq)) : float3(1.0, 0.0, 0.0);
             float3 curvedNorm = normalize(cross(safeSide, tangentDir));
             curvedNorm = dot(curvedNorm, shapedLocalNormal) < 0.0 ? -curvedNorm : curvedNorm;
-            shapedLocalNormal = normalize(lerp(shapedLocalNormal, curvedNorm, saturate(bendAmt * 1.25) * step(1e-8, sideLenSq)));
+
+            // Torção axial progressiva (0 na raiz, ±135° máx. na ponta via fórmula de Rodrigues em torno de tangentDir)
+            float twistHash = frac(bladeRand * 2.6180339 + inst.clumpRandom01 * 1.4142135);
+            float twistSign = twistHash < 0.5 ? -1.0 : 1.0;
+            float twistVar = lerp(1.0 - saturate(_BladeTwistVariation), 1.0 + saturate(_BladeTwistVariation), frac(twistHash * 2.0));
+            float twistRad = radians(clamp(effTwistDeg * twistVar, 0.0, 135.0) * twistSign) * bzT * isSegmented * hasHeight;
+
+            float sinTw, cosTw;
+            sincos(twistRad, sinTw, cosTw);
+            float3 rotatedLateral = scaledLateral * cosTw
+                                  + cross(tangentDir, scaledLateral) * sinTw
+                                  + tangentDir * (dot(tangentDir, scaledLateral) * (1.0 - cosTw));
+            float3 shapedLocalPos = bentCenter + rotatedLateral;
+
+            float3 twistedNorm = normalize(
+                curvedNorm * cosTw
+                + cross(tangentDir, curvedNorm) * sinTw
+                + tangentDir * (dot(tangentDir, curvedNorm) * (1.0 - cosTw))
+            );
+            float deformActive = step(1e-4, bendAmt + abs(twistRad)) * step(1e-8, sideLenSq);
+            shapedLocalNormal = normalize(lerp(shapedLocalNormal, twistedNorm, deformActive));
 
             float3 yawPos = float3(
                 shapedLocalPos.x * cosY + shapedLocalPos.z * sinY,
@@ -383,7 +416,7 @@ Shader "Grass/IndirectURP"
             float3 baseWorldPos = inst.pivotWS + worldOffset;
             float3 bladeNormalWS = normalize(basisR * yawNorm.x + basisU * yawNorm.y + basisF * yawNorm.z);
 
-            float bendMask = height01 * height01 * windResponse;
+            float bendMask = height01 * height01 * windResponse * stiffnessFactor;
 
             // 3. Vento e interação aplicados uma só vez sobre a geometria já curvada/ajustada
             float t = _WindParams.w;

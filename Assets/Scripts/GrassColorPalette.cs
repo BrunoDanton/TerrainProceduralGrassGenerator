@@ -194,6 +194,10 @@ public class GrassClumpSettings
     [Range(0f, 45f)] [SerializeField] private float _tiltDegrees = 8f;
     [Range(0f, 35f)] [SerializeField] private float _individualTiltVariationDegrees = 0f;
     [Range(5f, 75f)] [SerializeField] private float _maxSlopeForFullRadius = 35f;
+    [SerializeField] private bool _useCustomBladeShape = false;
+    [Range(0f, 0.8f)] [SerializeField] private float _bladeCurvature = 0f;
+    [Range(0f, 120f)] [SerializeField] private float _maxTwistDegrees = 0f;
+    [Range(0f, 1f)] [SerializeField] private float _stiffness = 0f;
     [SerializeField] private GrassRootFillSettings _rootFill = new GrassRootFillSettings();
 
     public int BladesPerClump
@@ -248,6 +252,37 @@ public class GrassClumpSettings
         set => _maxSlopeForFullRadius = Mathf.Clamp(value, 5f, 75f);
     }
 
+    /// <summary>
+    /// Ativa curvatura, torção máxima e rigidez específicas desta espécie (Sprint 06).
+    /// Padrão false (0/0/0) preserva integralmente perfis antigos e usa o ajuste global.
+    /// </summary>
+    public bool UseCustomBladeShape
+    {
+        get => _useCustomBladeShape;
+        set => _useCustomBladeShape = value;
+    }
+
+    public float BladeCurvature
+    {
+        get => Mathf.Clamp(_bladeCurvature, 0f, 0.8f);
+        set => _bladeCurvature = Mathf.Clamp(value, 0f, 0.8f);
+    }
+
+    public float MaxTwistDegrees
+    {
+        get => Mathf.Clamp(_maxTwistDegrees, 0f, 120f);
+        set => _maxTwistDegrees = Mathf.Clamp(value, 0f, 120f);
+    }
+
+    /// <summary>
+    /// Rigidez da espécie (0 = padrão legado / flexibilidade máxima, 1 = muito rígida / menor resposta ao vento).
+    /// </summary>
+    public float Stiffness
+    {
+        get => Mathf.Clamp01(_stiffness);
+        set => _stiffness = Mathf.Clamp01(value);
+    }
+
     public GrassRootFillSettings RootFill
     {
         get
@@ -276,6 +311,10 @@ public class GrassClumpSettings
             _tiltDegrees = _tiltDegrees,
             _individualTiltVariationDegrees = _individualTiltVariationDegrees,
             _maxSlopeForFullRadius = _maxSlopeForFullRadius,
+            _useCustomBladeShape = _useCustomBladeShape,
+            _bladeCurvature = _bladeCurvature,
+            _maxTwistDegrees = _maxTwistDegrees,
+            _stiffness = _stiffness,
             _rootFill = RootFill.Clone()
         };
     }

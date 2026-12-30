@@ -58,9 +58,9 @@ A sequência de calendário permite comparar mudanças isoladas. A sprint 09 dep
 
 ### Sprint 06 · #9 · 15–28 mar
 
-- [ ] Aproveitar a curva Bézier existente. Girar cada seção em torno da tangente local conforme a altura normalizada, com torção zero na raiz e valor padrão zero para preservar os perfis antigos. Atualizar normais e limites de desenho.
-- [ ] Conferir UV, gradiente e posição da raiz em todos os níveis de detalhe. Comparar folhas retas, curvas e torcidas sob vento, interação e fade.
-- **Aceite** — raiz fixa, normais válidas, sem inversão de faces nem cortes nas bordas. Anexar teste geométrico e sequência visual.
+- [x] Aproveitar a curva Bézier existente. Girar cada seção em torno da tangente local conforme a altura normalizada, com torção zero na raiz e valor padrão zero para preservar os perfis antigos. Atualizar normais e limites de desenho.
+- [x] Conferir UV, gradiente e posição da raiz em todos os níveis de detalhe. Comparar folhas retas, curvas e torcidas sob vento, interação e fade.
+- **Aceite** — concluído em [docs/validacao/sprint-06/README.md](validacao/sprint-06/README.md) (encerra **Épico `#7`**): **75/75 Edit Mode** e **11/11 Play Mode** aprovados (`86/86`), raiz fixa (`0,0000 m`), normais unitárias e ortogonais (`|N| = 1,0000`, `|dot(N, T)| = 0,00000`), **`0` inversões de face**, UV/gradiente `100%` preservados em `LOD 0/1/2`, curvatura/torção/rigidez por espécie aplicadas em `CampoMultibioma.unity`, build Full HD `1920 × 1080` com todas as 3 cenas (`TerrainGrassFullHD.exe`), e evidências anexadas ([geometry-twist-metrics.md](validacao/sprint-06/geometry-twist-metrics.md), [straight-vs-curved-vs-twisted-profiles.png](validacao/sprint-06/straight-vs-curved-vs-twisted-profiles.png), [wind-interaction-fade-sequence.png](validacao/sprint-06/wind-interaction-fade-sequence.png), [campo-multibioma-sprint06.png](validacao/sprint-06/campo-multibioma-sprint06.png)).
 
 ## Módulo 4 · Otimização da renderização
 

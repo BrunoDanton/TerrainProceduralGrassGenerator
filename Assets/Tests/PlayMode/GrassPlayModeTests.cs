@@ -681,4 +681,79 @@ public class GrassPlayModeTests
             DestroyTerrainBundle(terrainGo, td, layers, texs);
         }
     }
+
+    [UnityTest]
+    public IEnumerator Sprint06_PlayMode_StraightCurvedTwisted_UnderWindInteractionAndFadeToggle()
+    {
+        CreateSlopedDisplacedTerrain(Vector3.zero, new Vector3(128f, 12f, 128f), out var terrainGo, out _, out var td, out var layers, out var texs);
+        GameObject camGo = new GameObject("Sprint06PlayModeCam");
+        Camera cam = camGo.AddComponent<Camera>();
+        cam.tag = "MainCamera";
+        camGo.transform.position = new Vector3(64f, 6f, 24f);
+        camGo.transform.LookAt(new Vector3(64f, 2f, 72f));
+
+        GameObject playerGo = new GameObject("Sprint06Player");
+        playerGo.transform.position = new Vector3(64f, 2f, 36f);
+
+        try
+        {
+            GrassGenerationController ctrl = terrainGo.AddComponent<GrassGenerationController>();
+            ctrl.InjectDefaultTestData();
+            ctrl.ApplyLushFieldPreset(205f, enableExtendedFill11: false, nearDensityMultiplier: 1.0f, budgetMiB: 128f);
+            ctrl.SetReferenceCamera(cam);
+
+            var flags = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
+            var curvField = typeof(GrassGenerationController).GetField("_bladeCurvatureStrength", flags);
+            var twistField = typeof(GrassGenerationController).GetField("_bladeTwistDegrees", flags);
+            var windField = typeof(GrassGenerationController).GetField("_isWindEnabled", flags);
+            var interactField = typeof(GrassGenerationController).GetField("_canInteract", flags);
+            var playerField = typeof(GrassGenerationController).GetField("_playerTransform", flags);
+            var fadeField = typeof(GrassGenerationController).GetField("_isDistanceFadeEnabled", flags);
+
+            windField.SetValue(ctrl, true);
+            interactField.SetValue(ctrl, true);
+            playerField.SetValue(ctrl, playerGo.transform);
+
+            ctrl.GenerateGrass();
+            for (int f = 0; f < 25; f++) yield return null;
+
+            Assert.IsTrue(ctrl.IsIndirectActive);
+            Material indMat = ctrl.IndirectRenderer.IndirectMaterial;
+            Assert.IsNotNull(indMat);
+
+            // Testa Reta (0, 0), Curva (0.45, 0) e Curva+Torcida (0.45, 65°) sob vento, interação e fade OFF/ON
+            (float curv, float twist, bool fade)[] cases =
+            {
+                (0f, 0f, false),
+                (0.45f, 0f, false),
+                (0.45f, 65f, false),
+                (0.45f, 65f, true)
+            };
+
+            for (int i = 0; i < cases.Length; i++)
+            {
+                curvField.SetValue(ctrl, cases[i].curv);
+                twistField.SetValue(ctrl, cases[i].twist);
+                fadeField.SetValue(ctrl, cases[i].fade);
+                ctrl.SyncShaderProperties();
+
+                // Movimenta o jogador para exercitar interação ativa sob vento e fade
+                playerGo.transform.position = new Vector3(64f + i * 2f, 2f, 36f + i * 2f);
+                yield return null;
+                yield return null;
+
+                Assert.AreEqual(cases[i].curv, indMat.GetFloat("_BladeCurvatureStrength"), 1e-3f);
+                Assert.AreEqual(cases[i].twist, indMat.GetFloat("_BladeTwistDegrees"), 1e-3f);
+                Assert.AreEqual(cases[i].fade ? 1f : 0f, indMat.GetFloat("_DistanceFadeEnabled"), 1e-3f);
+                Assert.Greater(ctrl.IndirectRenderer.LastDrawnBladesCount, 0,
+                    $"Caso {i} (curv={cases[i].curv}, twist={cases[i].twist}, fade={cases[i].fade}) deve continuar desenhando sem cortes.");
+            }
+        }
+        finally
+        {
+            Object.Destroy(playerGo);
+            Object.Destroy(camGo);
+            DestroyTerrainBundle(terrainGo, td, layers, texs);
+        }
+    }
 }
