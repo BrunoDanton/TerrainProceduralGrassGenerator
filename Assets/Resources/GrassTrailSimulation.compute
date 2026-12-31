@@ -4,15 +4,21 @@
 Texture2D<float4> _PrevTrailMap;
 RWTexture2D<float4> _CurrTrailMap;
 
+Texture2D<float> _TerrainHeightmap;
+SamplerState sampler_TerrainHeightmap;
+
 int2 _Resolution;
 int2 _ScrollTexels;
-float4 _MapWorldParams; // x=originX, y=originZ, z=worldSize, w=texelWorldSize
-float4 _SimParams;      // x=dt, y=maxTrailMagnitude, z=trampleAccumRate, w=maxExpirySeconds
+float4 _MapWorldParams;     // x=originX, y=originZ, z=worldSize, w=texelWorldSize
+float4 _SimParams;          // x=dt, y=maxTrailMagnitude, z=trampleAccumRate, w=maxExpirySeconds
+float4 _TerrainHeightParams;// x=terrainOriginX, y=terrainOriginZ, z=invTerrainSizeX, w=invTerrainSizeZ
+float4 _TerrainYParams;     // x=terrainOriginY, y=terrainSizeY, z=maxGrassHeight, w=hasHeightmap
 
 int _InteractorCount;
 float4 _InteractorPosRadius[16];
 float4 _InteractorVelStrength[16];
 float4 _InteractorShapeParams[16];
+float4 _InteractorPrevPos[16]; // xyz=prevWorldCenter, w=hasValidPrev
 
 [numthreads(8, 8, 1)]
 void ClearTrailMap(uint3 id : SV_DispatchThreadID)
@@ -36,6 +42,13 @@ void StepTrailMap(uint3 id : SV_DispatchThreadID)
     }
 
     float dt = max(0.0, _SimParams.x);
+    if (dt <= 1e-6)
+    {
+        // Simulação pausada: preserva estado exatamente sem acumular impactos nem avançar tempo
+        _CurrTrailMap[id.xy] = prev;
+        return;
+    }
+
     float maxMag = max(0.1, _SimParams.y);
     float trampleRate = max(0.0, _SimParams.z);
     float maxExpiry = max(1.0, _SimParams.w);
@@ -63,6 +76,16 @@ void StepTrailMap(uint3 id : SV_DispatchThreadID)
 
     float2 worldXZ = _MapWorldParams.xy + (float2(id.xy) + 0.5) * _MapWorldParams.w;
 
+    bool hasHeightmap = _TerrainYParams.w > 0.5;
+    float maxGrassH = max(0.1, _TerrainYParams.z);
+    float groundY = 0.0;
+    if (hasHeightmap)
+    {
+        float2 hUV = saturate((worldXZ - _TerrainHeightParams.xy) * _TerrainHeightParams.zw);
+        float hNorm = _TerrainHeightmap.SampleLevel(sampler_TerrainHeightmap, hUV, 0);
+        groundY = _TerrainYParams.x + hNorm * _TerrainYParams.y;
+    }
+
     float2 sumImpactXZ = float2(0.0, 0.0);
     int count = min(16, max(0, _InteractorCount));
 
@@ -76,28 +99,61 @@ void StepTrailMap(uint3 id : SV_DispatchThreadID)
         if (radius <= 0.0001 || strength <= 0.0001)
             continue;
 
-        float2 diffXZ = worldXZ - pr.xz;
+        float3 currCenter = pr.xyz;
+        float3 evalCenter = currCenter;
+
+        // Varredura contínua prevPos -> currPos (evita rastros descontínuos em alta velocidade; ignora teletransportes > 15 m)
+        float4 prevP = _InteractorPrevPos[k];
+        if (prevP.w > 0.5)
+        {
+            float3 seg = currCenter - prevP.xyz;
+            float segLenSq = dot(seg, seg);
+            if (segLenSq > 0.0025 && segLenSq <= 225.0)
+            {
+                float refY = hasHeightmap ? (groundY + maxGrassH * 0.5) : currCenter.y;
+                float3 queryPt = float3(worldXZ.x, refY, worldXZ.y);
+                float tSeg = saturate(dot(queryPt - prevP.xyz, seg) / segLenSq);
+                evalCenter = prevP.xyz + seg * tSeg;
+            }
+        }
+
+        // Altura do ponto mais próximo da folha [groundY, groundY + maxGrassH] para contato vertical 3D exato
+        float grassY = hasHeightmap ? clamp(evalCenter.y, groundY, groundY + maxGrassH) : evalCenter.y;
+        float3 grassPos = float3(worldXZ.x, grassY, worldXZ.y);
+        float3 diff3D = grassPos - evalCenter;
+
         float4 sp = _InteractorShapeParams[k];
         float shapeType = sp.x;
 
-        float distXZ;
-        if (shapeType >= 1.5)
+        float dist3D;
+        if (shapeType > 0.5 && shapeType < 1.5)
         {
-            float2 extXZ = max(float2(0.1, 0.1), float2(sp.y, sp.w));
-            float2 q = max(float2(0.0, 0.0), abs(diffXZ) - extXZ);
-            distXZ = length(q);
+            // Capsule vertical
+            float halfH = max(0.0, sp.y);
+            float clampedY = clamp(diff3D.y, -halfH, halfH);
+            float3 closest = float3(evalCenter.x, evalCenter.y + clampedY, evalCenter.z);
+            dist3D = length(grassPos - closest);
+        }
+        else if (shapeType >= 1.5)
+        {
+            // Box 3D
+            float3 ext = max(float3(0.1, 0.1, 0.1), sp.yzw);
+            float3 q = max(float3(0.0, 0.0, 0.0), abs(diff3D) - ext);
+            dist3D = length(q);
         }
         else
         {
-            distXZ = length(diffXZ);
+            // Sphere 3D
+            dist3D = length(diff3D);
         }
 
-        if (distXZ >= radius)
+        if (dist3D >= radius)
             continue;
 
-        float normDist = saturate((radius - distXZ) / radius);
+        float normDist = saturate((radius - dist3D) / radius);
         float weight = normDist * normDist * strength;
 
+        float2 diffXZ = worldXZ - evalCenter.xz;
         float lenXZ = length(diffXZ);
         float2 radialDir = lenXZ > 0.0001 ? (diffXZ / lenXZ) : float2(1.0, 0.0);
         float2 velDirXZ = vs.xz;
@@ -111,23 +167,26 @@ void StepTrailMap(uint3 id : SV_DispatchThreadID)
     float impactMag = length(sumImpactXZ);
     if (impactMag > 1e-4)
     {
-        // Preserva parcela ainda ativa do rastro anterior antes de acumular o novo impacto
+        // Preserva parcela ainda ativa do rastro anterior antes de integrar o novo impacto
         float refDecay = hasPrev ? exp(-age / max(1.0, maxExpiry * 0.25)) : 0.0;
         float2 baseBend = bend * refDecay;
 
-        // Taxa independente de FPS para acúmulo suave em impactos consecutivos
-        float hitBlend = dt > 1e-5 ? saturate(1.0 - exp(-dt * 14.0)) : 1.0;
-        float2 accumVec = baseBend + sumImpactXZ * hitBlend;
-        float accumLen = length(accumVec);
+        // Integração analítica de 1ª ordem (exatamente invariante a subdivisão de dt entre 30 e 240 FPS!)
+        float targetMag = maxMag * (1.0 - exp(-impactMag / maxMag));
+        float2 targetBend = (sumImpactXZ / impactMag) * targetMag;
+        float bendAlpha = 1.0 - exp(-dt * 10.0);
+        bend = baseBend + (targetBend - baseBend) * bendAlpha;
 
-        // Saturação suave C∞ com limite máximo de deformação
-        float clampedLen = maxMag * (1.0 - exp(-accumLen / maxMag));
-        bend = accumLen > 1e-5 ? (accumVec / accumLen) * clampedLen : float2(0.0, 0.0);
+        // Pulso discreto independente de dt para novo impacto sobre região já em recuperação
+        if (hasPrev && age > 0.15)
+        {
+            float pulse = saturate(impactMag) * 0.15 * saturate(trampleRate);
+            trample = trample + (1.0 - trample) * pulse;
+        }
 
-        // Acúmulo de amassamento (impulso extra quando um novo impacto atinge área já em recuperação)
-        float repeatPulse = (hasPrev && age > 0.12) ? (saturate(impactMag) * 0.18 * trampleRate) : 0.0;
-        float continuousTrample = saturate(impactMag) * trampleRate * max(dt, 0.016);
-        trample = saturate(trample + repeatPulse + continuousTrample);
+        // Acúmulo contínuo de amassamento via ODE exata: 1 - (1 - trample) * exp(-dt * rate * mag)
+        float trampleAlpha = 1.0 - exp(-dt * trampleRate * saturate(impactMag));
+        trample = saturate(trample + (1.0 - trample) * trampleAlpha);
 
         // Reinicia o relógio de recuperação a partir do novo estado acumulado
         age = 0.0;

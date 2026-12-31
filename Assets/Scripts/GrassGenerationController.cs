@@ -315,6 +315,7 @@ public class GrassGenerationController : MonoBehaviour
     private bool _isFirstMapActive = true;
     private readonly GrassTrailMapSystem _trailMapSystem = new GrassTrailMapSystem();
     private readonly Vector4[] _speciesTrailParamsBuffer = new Vector4[GrassPaletteLutBuilder.MaxSupportedSpecies];
+    private readonly Vector4[] _interactorPrevPosBuffer = new Vector4[GrassInteractionManager.MaxGpuInteractors];
     private bool _hasLegacyMeshesWithoutUV1;
     private int _generationCounter;
     private bool _isIndirectActive;
@@ -2719,11 +2720,12 @@ public class GrassGenerationController : MonoBehaviour
             legacyFallbackTransform: _playerTransform,
             legacyEnabled: _canInteract,
             legacyRadius: _interactionRadius,
-            legacyStrength: _interactionStrength);
+            legacyStrength: _interactionStrength,
+            prevPosDest: _interactorPrevPosBuffer);
         ActiveInteractorCount = count;
         _indirectRenderer?.SetActiveInteractors(count, _interactorPosRadiusBuffer, _interactorShapeParamsBuffer);
 
-        // Sprint 12: atualiza mapa GPU de rastros persistentes e recuperação elástica por espécie (0 GC/frame)
+        // Sprint 12.1: atualiza mapa GPU de rastros persistentes com contato vertical 3D e sweep de alta velocidade (0 GC/frame)
         if (_enableInteractionTrails)
         {
             float maxRecSec = GetMaxSpeciesRecoveryTimeSeconds();
@@ -2738,7 +2740,8 @@ public class GrassGenerationController : MonoBehaviour
 
             if (_trailMapSystem.IsInitialized)
             {
-                _trailMapSystem.StepSimulation(refPos, dt, count, _interactorPosRadiusBuffer, _interactorVelStrengthBuffer, _interactorShapeParamsBuffer);
+                _trailMapSystem.SetTerrainHeightmap(TerrainInstance, CalculateMaxBladeHeight());
+                _trailMapSystem.StepSimulation(refPos, dt, count, _interactorPosRadiusBuffer, _interactorVelStrengthBuffer, _interactorShapeParamsBuffer, _interactorPrevPosBuffer);
                 _indirectRenderer?.SetTrailMapState(_trailMapSystem.HasActiveTrails, _trailMapSystem.ActiveTrailWorldBounds);
             }
             else

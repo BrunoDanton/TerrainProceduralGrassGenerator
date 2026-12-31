@@ -48,7 +48,8 @@ public static class GrassInteractionManager
         Transform legacyFallbackTransform = null,
         bool legacyEnabled = false,
         float legacyRadius = 0f,
-        float legacyStrength = 0f)
+        float legacyStrength = 0f,
+        Vector4[] prevPosDest = null)
     {
         int count = 0;
 
@@ -114,6 +115,11 @@ public static class GrassInteractionManager
 
                 posRadiusDest[i] = new Vector4(c.x, c.y, c.z, effRadius);
                 velStrengthDest[i] = new Vector4(velPush.x, velPush.y, velPush.z, effStrength);
+                if (prevPosDest != null && i < prevPosDest.Length)
+                {
+                    Vector3 prev = inter.PreviousWorldCenter;
+                    prevPosDest[i] = new Vector4(prev.x, prev.y, prev.z, inter.HasPreviousWorldCenter ? 1f : 0f);
+                }
 
                 if (inter.Shape == GrassInteractorShape.Capsule)
                 {
@@ -138,6 +144,8 @@ public static class GrassInteractionManager
             posRadiusDest[0] = new Vector4(p.x, p.y, p.z, legacyRadius);
             velStrengthDest[0] = new Vector4(0f, 0f, 0f, legacyStrength);
             shapeParamsDest[0] = new Vector4((float)GrassInteractorShape.Sphere, 0f, 0f, 0f);
+            if (prevPosDest != null && prevPosDest.Length > 0)
+                prevPosDest[0] = new Vector4(p.x, p.y, p.z, 0f);
             count = 1;
         }
 
@@ -146,6 +154,8 @@ public static class GrassInteractionManager
             posRadiusDest[i] = new Vector4(0f, -1e6f, 0f, 0f);
             velStrengthDest[i] = Vector4.zero;
             shapeParamsDest[i] = Vector4.zero;
+            if (prevPosDest != null && i < prevPosDest.Length)
+                prevPosDest[i] = Vector4.zero;
         }
 
         return count;

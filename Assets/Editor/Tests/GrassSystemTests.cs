@@ -7715,4 +7715,177 @@ public class GrassSystemTests
             CleanupTestTerrain(terrainGo, td, l0, l1);
         }
     }
+
+    [Test]
+    public void Sprint12_1_FpsIndependence_30To240FpsWithin5PercentAndPauseZeroChange()
+    {
+        if (!GrassTrailMapSystem.IsPlatformSupported())
+            Assert.Ignore("ComputeShader / R16G16B16A16_SFloat indisponível nesta plataforma.");
+
+        int[] fpsList = { 30, 60, 120, 144, 240 };
+        float[] bends = new float[fpsList.Length];
+        float[] tramples = new float[fpsList.Length];
+
+        Vector3 center = new Vector3(32f, 0f, 32f);
+        Vector3 samplePt = new Vector3(33.0f, 0f, 32f);
+        Vector4[] pr = new Vector4[16];
+        Vector4[] vs = new Vector4[16];
+        Vector4[] sp = new Vector4[16];
+        pr[0] = new Vector4(32f, 0f, 32f, 2.5f);
+        vs[0] = new Vector4(0.5f, 0f, 0f, 1.4f);
+        sp[0] = new Vector4((float)GrassInteractorShape.Sphere, 0f, 0f, 0f);
+
+        // Simula exatamente 2.0 segundos de contato contínuo em 30, 60, 120, 144 e 240 FPS
+        for (int idx = 0; idx < fpsList.Length; idx++)
+        {
+            int fps = fpsList[idx];
+            float dt = 1f / fps;
+            int steps = fps * 2;
+            using var trail = new GrassTrailMapSystem();
+            Assert.IsTrue(trail.Initialize(256, 64f, 1.25f, 0.55f, 8f));
+            for (int s = 0; s < steps; s++)
+                trail.StepSimulation(center, dt, 1, pr, vs, sp);
+
+            Color px = trail.ReadTrailPixelForTesting(samplePt);
+            bends[idx] = new Vector2(px.r, px.g).magnitude;
+            tramples[idx] = px.b;
+            Assert.Greater(bends[idx], 0.2f);
+            Assert.Greater(tramples[idx], 0.2f);
+
+            // Pausa (dt == 0): 0 alterações e 0 dispatches GPU
+            int stepsBeforePause = trail.StepCount;
+            for (int p = 0; p < 10; p++)
+                trail.StepSimulation(center, 0f, 1, pr, vs, sp);
+            Assert.AreEqual(stepsBeforePause, trail.StepCount, "Simulação pausada (dt=0) não deve despachar compute shader.");
+            Color pxAfterPause = trail.ReadTrailPixelForTesting(samplePt);
+            Assert.AreEqual(px.r, pxAfterPause.r, 1e-5f, "Pausa não deve alterar deformação X.");
+            Assert.AreEqual(px.b, pxAfterPause.b, 1e-5f, "Pausa não deve alterar amassamento.");
+            Assert.AreEqual(px.a, pxAfterPause.a, 1e-5f, "Pausa não deve avançar tempo decorrido.");
+        }
+
+        // Variação máxima entre 30 FPS e 240 FPS deve ser <= 5% (referência: 60 FPS)
+        float refBend = bends[1];
+        float refTrample = tramples[1];
+        for (int idx = 0; idx < fpsList.Length; idx++)
+        {
+            float bendErr = Mathf.Abs(bends[idx] - refBend) / Mathf.Max(1e-4f, refBend);
+            float trampleErr = Mathf.Abs(tramples[idx] - refTrample) / Mathf.Max(1e-4f, refTrample);
+            Assert.LessOrEqual(bendErr, 0.05f, $"Deformação a {fpsList[idx]} FPS divergiu {bendErr * 100f:F2}% de 60 FPS (limite 5%).");
+            Assert.LessOrEqual(trampleErr, 0.05f, $"Amassamento a {fpsList[idx]} FPS divergiu {trampleErr * 100f:F2}% de 60 FPS (limite 5%).");
+        }
+    }
+
+    [Test]
+    public void Sprint12_1_VerticalTerrainContact_ElevatedSphereProducesZeroTrail()
+    {
+        if (!GrassTrailMapSystem.IsPlatformSupported())
+            Assert.Ignore("ComputeShader / R16G16B16A16_SFloat indisponível nesta plataforma.");
+
+        CreateTestTerrain(Vector3.zero, new Vector3(128f, 15f, 128f), out var terrainGo, out var terrain, out var td, out var l0, out var l1);
+        using var trail = new GrassTrailMapSystem();
+
+        try
+        {
+            Assert.IsTrue(trail.Initialize(256, 64f, 1.25f, 0.65f, 8f));
+            trail.SetTerrainHeightmap(terrain, maxGrassHeight: 1.0f, forceRebuild: true);
+
+            Vector3 groundPt = new Vector3(32f, 0f, 32f);
+            float groundY = terrain.GetPosition().y + terrain.SampleHeight(groundPt);
+            Vector3 samplePt = new Vector3(32.8f, groundY, 32f);
+
+            Vector4[] pr = new Vector4[16];
+            Vector4[] vs = new Vector4[16];
+            Vector4[] sp = new Vector4[16];
+            vs[0] = new Vector4(0.5f, 0f, 0f, 2.0f);
+            sp[0] = new Vector4((float)GrassInteractorShape.Sphere, 0f, 0f, 0f);
+
+            // 1. Esfera suspensa 5 m acima do terreno (raio 1.8 m, grama 1.0 m -> gap vertical 2.2 m) => ZERO rastro!
+            pr[0] = new Vector4(32f, groundY + 5.0f, 32f, 1.8f);
+            for (int s = 0; s < 10; s++)
+                trail.StepSimulation(groundPt, 0.05f, 1, pr, vs, sp);
+
+            Color pxAir = trail.ReadTrailPixelForTesting(samplePt);
+            Assert.AreEqual(0f, new Vector2(pxAir.r, pxAir.g).magnitude, 1e-4f, "Esfera suspensa 5m acima do terreno não deve gerar rastro.");
+            Assert.AreEqual(0f, pxAir.b, 1e-4f, "Esfera suspensa não deve gerar amassamento.");
+
+            // 2. Esfera desce até tocar a vegetação (groundY + 0.6 m) => rastro real!
+            pr[0] = new Vector4(32f, groundY + 0.6f, 32f, 1.8f);
+            for (int s = 0; s < 10; s++)
+                trail.StepSimulation(groundPt, 0.05f, 1, pr, vs, sp);
+
+            Color pxGround = trail.ReadTrailPixelForTesting(samplePt);
+            Assert.Greater(new Vector2(pxGround.r, pxGround.g).magnitude, 0.1f, "Esfera em contato com a vegetação deve registrar rastro.");
+        }
+        finally
+        {
+            CleanupTestTerrain(terrainGo, td, l0, l1);
+        }
+    }
+
+    [Test]
+    public void Sprint12_1_HighSpeedSweep_ContinuousTrailWithoutGapsAndTeleportSafe()
+    {
+        if (!GrassTrailMapSystem.IsPlatformSupported())
+            Assert.Ignore("ComputeShader / R16G16B16A16_SFloat indisponível nesta plataforma.");
+
+        using var trail = new GrassTrailMapSystem();
+        Assert.IsTrue(trail.Initialize(256, 64f, 1.25f, 0.65f, 8f));
+
+        Vector3 center = new Vector3(32f, 0f, 32f);
+        Vector4[] pr = new Vector4[16];
+        Vector4[] vs = new Vector4[16];
+        Vector4[] sp = new Vector4[16];
+        Vector4[] prev = new Vector4[16];
+
+        // 1. Esfera pequena (r=0.9m) se movendo 4.0m em 1 frame (alta velocidade: 120 m/s @ 30 FPS)
+        //    Sem sweep, o ponto médio (32, 32) estaria a 2.0m > 0.9m e ficaria VAZIO; com sweep fica contínuo!
+        prev[0] = new Vector4(30f, 0f, 32f, 1f);
+        pr[0] = new Vector4(34f, 0f, 32f, 0.9f);
+        vs[0] = new Vector4(1.0f, 0f, 0f, 2.2f);
+        sp[0] = new Vector4((float)GrassInteractorShape.Sphere, 0f, 0f, 0f);
+        trail.StepSimulation(center, 0.033f, 1, pr, vs, sp, prev);
+
+        Color midPx = trail.ReadTrailPixelForTesting(new Vector3(32f, 0f, 32.3f));
+        Assert.Greater(new Vector2(midPx.r, midPx.g).magnitude, 0.08f, "Varredura contínua deve preencher o ponto médio em trajetórias de alta velocidade.");
+
+        // 2. Teletransporte (salto de 40 m > 15 m): NÃO deve riscar o ponto intermediário (32, 42)
+        trail.ClearTrails();
+        prev[0] = new Vector4(12f, 0f, 42f, 1f);
+        pr[0] = new Vector4(52f, 0f, 42f, 1.0f);
+        trail.StepSimulation(center, 0.033f, 1, pr, vs, sp, prev);
+
+        Color teleMidPx = trail.ReadTrailPixelForTesting(new Vector3(32f, 0f, 42f));
+        Assert.AreEqual(0f, new Vector2(teleMidPx.r, teleMidPx.g).magnitude, 1e-4f, "Teletransporte > 15m não deve riscar o ponto intermediário.");
+    }
+
+    [Test]
+    public void Sprint12_1_MultiResolutionTrailMap_256_512_1024_AndExpiryBoundsReset()
+    {
+        if (!GrassTrailMapSystem.IsPlatformSupported())
+            Assert.Ignore("ComputeShader / R16G16B16A16_SFloat indisponível nesta plataforma.");
+
+        int[] resolutions = { 256, 512, 1024 };
+        long[] expectedBytes = { 1024L * 1024L, 4L * 1024L * 1024L, 16L * 1024L * 1024L };
+        Vector4[] pr = new Vector4[16];
+        Vector4[] vs = new Vector4[16];
+        Vector4[] sp = new Vector4[16];
+        pr[0] = new Vector4(32f, 0f, 32f, 2f);
+        vs[0] = new Vector4(0.5f, 0f, 0f, 1.5f);
+
+        for (int i = 0; i < resolutions.Length; i++)
+        {
+            using var trail = new GrassTrailMapSystem();
+            Assert.IsTrue(trail.Initialize(resolutions[i], 128f, 1.25f, 0.65f, 3f));
+            Assert.AreEqual(expectedBytes[i], trail.EstimatedGpuMemoryBytes);
+            trail.StepSimulation(new Vector3(32f, 0f, 32f), 0.05f, 1, pr, vs, sp);
+            Assert.IsTrue(trail.HasActiveTrails);
+            Assert.Greater(trail.ActiveTrailAreaM2, 0f);
+
+            // Após expiração completa, limpa flags e zera ActiveTrailAreaM2
+            for (int s = 0; s < 30; s++)
+                trail.StepSimulation(new Vector3(32f, 0f, 32f), 0.5f, 0, pr, vs, sp);
+            Assert.IsFalse(trail.HasActiveTrails);
+            Assert.AreEqual(0f, trail.ActiveTrailAreaM2, 1e-4f, "Área ativa dos rastros deve zerar após expiração.");
+        }
+    }
 }

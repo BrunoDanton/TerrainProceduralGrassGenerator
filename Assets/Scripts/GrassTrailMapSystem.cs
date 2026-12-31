@@ -14,17 +14,22 @@ public sealed class GrassTrailMapSystem : IDisposable
     public const float DefaultWorldSizeMeters = 128f;
     public const float DefaultMaxTrailMagnitude = 1.25f;
     public const float DefaultTrampleAccumRate = 0.65f;
+    public const float FixedSimulationStepSeconds = 1f / 60f;
 
     private static readonly int _prevTrailMapId = Shader.PropertyToID("_PrevTrailMap");
     private static readonly int _currTrailMapId = Shader.PropertyToID("_CurrTrailMap");
+    private static readonly int _terrainHeightmapId = Shader.PropertyToID("_TerrainHeightmap");
     private static readonly int _resolutionId = Shader.PropertyToID("_Resolution");
     private static readonly int _scrollTexelsId = Shader.PropertyToID("_ScrollTexels");
     private static readonly int _mapWorldParamsId = Shader.PropertyToID("_MapWorldParams");
     private static readonly int _simParamsId = Shader.PropertyToID("_SimParams");
+    private static readonly int _terrainHeightParamsId = Shader.PropertyToID("_TerrainHeightParams");
+    private static readonly int _terrainYParamsId = Shader.PropertyToID("_TerrainYParams");
     private static readonly int _interactorCountId = Shader.PropertyToID("_InteractorCount");
     private static readonly int _interactorPosRadiusId = Shader.PropertyToID("_InteractorPosRadius");
     private static readonly int _interactorVelStrengthId = Shader.PropertyToID("_InteractorVelStrength");
     private static readonly int _interactorShapeParamsId = Shader.PropertyToID("_InteractorShapeParams");
+    private static readonly int _interactorPrevPosId = Shader.PropertyToID("_InteractorPrevPos");
 
     private ComputeShader _computeShader;
     private int _clearKernel = -1;
@@ -52,6 +57,15 @@ public sealed class GrassTrailMapSystem : IDisposable
     private Bounds _activeTrailWorldBounds;
     private bool _hasActiveTrailBounds;
     private int _stepCount;
+    private bool _lastStepDispatched;
+    private bool _lastStepHadInteractors;
+    private float _fixedStepAccumulator;
+
+    private Texture2D _terrainHeightTex;
+    private Terrain _cachedTerrain;
+    private Vector4 _terrainHeightParams;
+    private Vector4 _terrainYParams;
+    private readonly Vector4[] _zeroPrevPosBuffer = new Vector4[GrassInteractionManager.MaxGpuInteractors];
 
     public bool IsInitialized => _isInitialized;
     public int Resolution => _resolution;
@@ -60,10 +74,71 @@ public sealed class GrassTrailMapSystem : IDisposable
     public Vector2 WorldOriginXZ => _worldOriginXZ;
     public RenderTexture CurrentTrailTexture => _isInitialized ? (_readFromA ? _rtA : _rtB) : null;
     public bool HasActiveTrails => _isInitialized && _hasActiveTrails;
+    public bool LastStepDispatched => _lastStepDispatched;
+    public bool IsRecoveryOnlyActive => _isInitialized && _hasActiveTrails && !_lastStepHadInteractors;
     public Bounds ActiveTrailWorldBounds => _activeTrailWorldBounds;
+    public float ActiveTrailAreaM2 => _hasActiveTrailBounds ? (_activeTrailWorldBounds.size.x * _activeTrailWorldBounds.size.z) : 0f;
     public float SecondsSinceLastStamp => _secondsSinceLastStamp;
     public int StepCount => _stepCount;
     public long EstimatedGpuMemoryBytes => _isInitialized ? (long)_resolution * _resolution * 8L * 2L : 0L;
+
+    /// <summary>
+    /// Vincula o heightmap do terreno para cálculo de contato vertical 3D exato (impede rastros de objetos suspensos).
+    /// </summary>
+    public void SetTerrainHeightmap(Terrain terrain, float maxGrassHeight = 1.2f, bool forceRebuild = false)
+    {
+        float safeMaxH = Mathf.Clamp(maxGrassHeight, 0.1f, 6f);
+        if (terrain == null || terrain.terrainData == null)
+        {
+            _terrainYParams = new Vector4(0f, 1f, safeMaxH, 0f);
+            return;
+        }
+
+        TerrainData td = terrain.terrainData;
+        Vector3 tPos = terrain.GetPosition();
+        Vector3 tSize = td.size;
+        _terrainHeightParams = new Vector4(tPos.x, tPos.z, 1f / Mathf.Max(0.01f, tSize.x), 1f / Mathf.Max(0.01f, tSize.z));
+        _terrainYParams = new Vector4(tPos.y, tSize.y, safeMaxH, 1f);
+
+        if (!forceRebuild && _terrainHeightTex != null && _cachedTerrain == terrain)
+            return;
+
+        _cachedTerrain = terrain;
+        ReleaseHeightmapTexture();
+
+        int srcRes = td.heightmapResolution;
+        int res = Mathf.Min(256, srcRes);
+        _terrainHeightTex = new Texture2D(res, res, TextureFormat.RFloat, mipChain: false, linear: true)
+        {
+            name = "GrassTrailTerrainHeightmap",
+            wrapMode = TextureWrapMode.Clamp,
+            filterMode = FilterMode.Bilinear,
+            hideFlags = HideFlags.HideAndDontSave
+        };
+
+        float[,] heights = td.GetHeights(0, 0, srcRes, srcRes);
+        Color[] pixels = new Color[res * res];
+        for (int z = 0; z < res; z++)
+        {
+            int sz = Mathf.Clamp(Mathf.RoundToInt(z * (srcRes - 1f) / Mathf.Max(1, res - 1)), 0, srcRes - 1);
+            for (int x = 0; x < res; x++)
+            {
+                int sx = Mathf.Clamp(Mathf.RoundToInt(x * (srcRes - 1f) / Mathf.Max(1, res - 1)), 0, srcRes - 1);
+                pixels[z * res + x] = new Color(heights[sz, sx], 0f, 0f, 1f);
+            }
+        }
+        _terrainHeightTex.SetPixels(pixels);
+        _terrainHeightTex.Apply(updateMipmaps: false, makeNoLongerReadable: true);
+    }
+
+    private void ReleaseHeightmapTexture()
+    {
+        if (_terrainHeightTex != null)
+        {
+            UnityEngine.Object.DestroyImmediate(_terrainHeightTex);
+            _terrainHeightTex = null;
+        }
+    }
 
     /// <summary>
     /// Retorna o vetor _GrassTrailMapParams = (originX, originZ, invWorldSize, trailStrengthOrZero).
@@ -172,12 +247,13 @@ public sealed class GrassTrailMapSystem : IDisposable
         _hasActiveTrails = false;
         _hasActiveTrailBounds = false;
         _secondsSinceLastStamp = 0f;
+        _fixedStepAccumulator = 0f;
         _activeTrailWorldBounds = default;
     }
 
     /// <summary>
     /// Avança a simulação de rastros em 1 passo (0 B de alocação GC).
-    /// Se não há interatores ativos nem rastros em recuperação, não despacha trabalho na GPU.
+    /// Se dt <= 0 (pausa) ou não há interatores ativos nem rastros em recuperação, não despacha trabalho na GPU.
     /// </summary>
     public void StepSimulation(
         Vector3 centerWorldPos,
@@ -185,9 +261,16 @@ public sealed class GrassTrailMapSystem : IDisposable
         int interactorCount,
         Vector4[] posRadius,
         Vector4[] velStrength,
-        Vector4[] shapeParams)
+        Vector4[] shapeParams,
+        Vector4[] prevPos = null)
     {
+        _lastStepDispatched = false;
+        _lastStepHadInteractors = false;
         if (!_isInitialized || _computeShader == null || _rtA == null || _rtB == null)
+            return;
+
+        // Simulação pausada (dt <= 0): 0 alterações e 0 trabalho GPU!
+        if (dt <= 1e-6f)
             return;
 
         float safeDt = Mathf.Clamp(dt, 0f, 0.5f);
@@ -222,69 +305,99 @@ public sealed class GrassTrailMapSystem : IDisposable
             }
         }
 
-        if (anyActiveInteractor)
-        {
-            _hasActiveTrails = true;
-            _secondsSinceLastStamp = 0f;
-        }
-        else if (_hasActiveTrails)
-        {
-            _secondsSinceLastStamp += safeDt;
-            if (_secondsSinceLastStamp >= _maxExpirySeconds)
-            {
-                ClearTrails();
-                return;
-            }
-        }
-        else
-        {
-            // Nenhum interator ativo e nenhum rastro em recuperação: 0 custo GPU!
+        _lastStepHadInteractors = anyActiveInteractor;
+        // Nenhum interator ativo e nenhum rastro em recuperação: 0 custo GPU!
+        if (!anyActiveInteractor && !_hasActiveTrails)
             return;
-        }
 
-        // Calcula origem da janela com snap exato a texel para evitar reamostragem/blur ao mover a câmera
-        float halfWorld = _worldSizeMeters * 0.5f;
-        int targetOriginX = Mathf.FloorToInt((centerWorldPos.x - halfWorld) / _texelWorldSize);
-        int targetOriginZ = Mathf.FloorToInt((centerWorldPos.z - halfWorld) / _texelWorldSize);
-        Vector2Int targetOriginTexel = new Vector2Int(targetOriginX, targetOriginZ);
+        // Acumulador de passo fixo (60 Hz): elimina drift de quantização FP16 entre 30 e 240 FPS
+        // e evita despachos redundantes em taxas altas (120/144/240 FPS).
+        _fixedStepAccumulator += safeDt;
+        const float eps = 1e-5f;
+        if (_fixedStepAccumulator + eps < FixedSimulationStepSeconds)
+            return;
 
-        Vector2Int scrollTexels;
-        if (!_hasOrigin)
+        int substeps = Mathf.FloorToInt((_fixedStepAccumulator + eps) / FixedSimulationStepSeconds);
+        float stepDt;
+        if (substeps > 4)
         {
-            _originTexel = targetOriginTexel;
-            scrollTexels = Vector2Int.zero;
-            _hasOrigin = true;
+            // Passos largos (ex.: testes acelerados com dt=0.3..0.5s): executa em 1 passo contínuo
+            stepDt = _fixedStepAccumulator;
+            substeps = 1;
+            _fixedStepAccumulator = 0f;
         }
         else
         {
-            scrollTexels = targetOriginTexel - _originTexel;
-            _originTexel = targetOriginTexel;
+            stepDt = FixedSimulationStepSeconds;
+            _fixedStepAccumulator = Mathf.Max(0f, _fixedStepAccumulator - substeps * FixedSimulationStepSeconds);
         }
 
-        _worldOriginXZ = new Vector2(_originTexel.x * _texelWorldSize, _originTexel.y * _texelWorldSize);
-
-        RenderTexture prevRt = _readFromA ? _rtA : _rtB;
-        RenderTexture currRt = _readFromA ? _rtB : _rtA;
-
-        _computeShader.SetTexture(_stepKernel, _prevTrailMapId, prevRt);
-        _computeShader.SetTexture(_stepKernel, _currTrailMapId, currRt);
-        _computeShader.SetInts(_resolutionId, _resolution, _resolution);
-        _computeShader.SetInts(_scrollTexelsId, scrollTexels.x, scrollTexels.y);
-        _computeShader.SetVector(_mapWorldParamsId, new Vector4(_worldOriginXZ.x, _worldOriginXZ.y, _worldSizeMeters, _texelWorldSize));
-        _computeShader.SetVector(_simParamsId, new Vector4(safeDt, _maxTrailMagnitude, _trampleAccumRate, _maxExpirySeconds));
-        _computeShader.SetInt(_interactorCountId, clampedInterCount);
-        if (clampedInterCount > 0)
+        for (int sub = 0; sub < substeps; sub++)
         {
-            _computeShader.SetVectorArray(_interactorPosRadiusId, posRadius);
-            _computeShader.SetVectorArray(_interactorVelStrengthId, velStrength);
-            _computeShader.SetVectorArray(_interactorShapeParamsId, shapeParams);
+            if (anyActiveInteractor)
+            {
+                _hasActiveTrails = true;
+                _secondsSinceLastStamp = 0f;
+            }
+            else if (_hasActiveTrails)
+            {
+                _secondsSinceLastStamp += stepDt;
+                if (_secondsSinceLastStamp >= _maxExpirySeconds)
+                {
+                    ClearTrails();
+                    return;
+                }
+            }
+
+            // Calcula origem da janela com snap exato a texel para evitar reamostragem/blur ao mover a câmera
+            float halfWorld = _worldSizeMeters * 0.5f;
+            int targetOriginX = Mathf.FloorToInt((centerWorldPos.x - halfWorld) / _texelWorldSize);
+            int targetOriginZ = Mathf.FloorToInt((centerWorldPos.z - halfWorld) / _texelWorldSize);
+            Vector2Int targetOriginTexel = new Vector2Int(targetOriginX, targetOriginZ);
+
+            Vector2Int scrollTexels;
+            if (!_hasOrigin)
+            {
+                _originTexel = targetOriginTexel;
+                scrollTexels = Vector2Int.zero;
+                _hasOrigin = true;
+            }
+            else
+            {
+                scrollTexels = targetOriginTexel - _originTexel;
+                _originTexel = targetOriginTexel;
+            }
+
+            _worldOriginXZ = new Vector2(_originTexel.x * _texelWorldSize, _originTexel.y * _texelWorldSize);
+
+            RenderTexture prevRt = _readFromA ? _rtA : _rtB;
+            RenderTexture currRt = _readFromA ? _rtB : _rtA;
+
+            _computeShader.SetTexture(_stepKernel, _prevTrailMapId, prevRt);
+            _computeShader.SetTexture(_stepKernel, _currTrailMapId, currRt);
+            _computeShader.SetTexture(_stepKernel, _terrainHeightmapId, _terrainHeightTex != null ? (Texture)_terrainHeightTex : Texture2D.blackTexture);
+            _computeShader.SetInts(_resolutionId, _resolution, _resolution);
+            _computeShader.SetInts(_scrollTexelsId, scrollTexels.x, scrollTexels.y);
+            _computeShader.SetVector(_mapWorldParamsId, new Vector4(_worldOriginXZ.x, _worldOriginXZ.y, _worldSizeMeters, _texelWorldSize));
+            _computeShader.SetVector(_simParamsId, new Vector4(stepDt, _maxTrailMagnitude, _trampleAccumRate, _maxExpirySeconds));
+            _computeShader.SetVector(_terrainHeightParamsId, _terrainHeightParams);
+            _computeShader.SetVector(_terrainYParamsId, _terrainHeightTex != null ? _terrainYParams : new Vector4(0f, 1f, 1.2f, 0f));
+            _computeShader.SetInt(_interactorCountId, clampedInterCount);
+            if (clampedInterCount > 0)
+            {
+                _computeShader.SetVectorArray(_interactorPosRadiusId, posRadius);
+                _computeShader.SetVectorArray(_interactorVelStrengthId, velStrength);
+                _computeShader.SetVectorArray(_interactorShapeParamsId, shapeParams);
+                _computeShader.SetVectorArray(_interactorPrevPosId, sub == 0 && prevPos != null ? prevPos : _zeroPrevPosBuffer);
+            }
+
+            int groups = Mathf.CeilToInt(_resolution / 8f);
+            _computeShader.Dispatch(_stepKernel, groups, groups, 1);
+
+            _readFromA = !_readFromA;
+            _stepCount++;
+            _lastStepDispatched = true;
         }
-
-        int groups = Mathf.CeilToInt(_resolution / 8f);
-        _computeShader.Dispatch(_stepKernel, groups, groups, 1);
-
-        _readFromA = !_readFromA;
-        _stepCount++;
     }
 
     /// <summary>
@@ -382,9 +495,13 @@ public sealed class GrassTrailMapSystem : IDisposable
             UnityEngine.Object.DestroyImmediate(_rtB);
             _rtB = null;
         }
+        ReleaseHeightmapTexture();
+        _cachedTerrain = null;
         _isInitialized = false;
         _hasActiveTrails = false;
         _hasActiveTrailBounds = false;
         _hasOrigin = false;
+        _lastStepDispatched = false;
+        _lastStepHadInteractors = false;
     }
 }

@@ -53,6 +53,8 @@ public class GrassInteractor : MonoBehaviour
     public bool InteractionActive { get => _interactionActive && isActiveAndEnabled; set => _interactionActive = value; }
 
     public Vector3 WorldCenter => transform.TransformPoint(_centerOffset);
+    public Vector3 PreviousWorldCenter => _hasPreviousPos ? _previousWorldPos : WorldCenter;
+    public bool HasPreviousWorldCenter => _hasPreviousPos;
     public Vector3 CurrentVelocity => _hasExternalVelocity ? _externalVelocity : _computedVelocity;
     public float CurrentSpeed => CurrentVelocity.magnitude;
     public Vector3 MovementDirection => CurrentSpeed > 1e-4f ? CurrentVelocity / CurrentSpeed : Vector3.zero;
