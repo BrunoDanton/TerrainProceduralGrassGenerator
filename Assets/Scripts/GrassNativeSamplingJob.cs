@@ -712,28 +712,50 @@ public sealed class GrassParallelSampler : IDisposable
     private readonly Stack<GrassAsyncSampleRequest.Slot> _requestPool = new Stack<GrassAsyncSampleRequest.Slot>(16);
     private readonly Stack<NativeList<NativeGrassBladeSample>> _outputBufferPool = new Stack<NativeList<NativeGrassBladeSample>>(8);
     private const int MaxPooledOutputBuffers = 8;
+    private long _pooledNativeCapacityBytes;
+    private long _activeNativeCapacityBytes;
+    private long _peakTotalNativeBytes;
+
+    private static long SampleStrideBytes => Unity.Collections.LowLevel.Unsafe.UnsafeUtility.SizeOf<NativeGrassBladeSample>();
 
     private NativeList<NativeGrassBladeSample> AcquireOutputBuffer(int minCapacity)
     {
+        long stride = SampleStrideBytes;
+        NativeList<NativeGrassBladeSample> buf;
         if (_outputBufferPool.Count > 0)
         {
-            NativeList<NativeGrassBladeSample> reused = _outputBufferPool.Pop();
-            reused.Clear();
-            if (reused.Capacity < minCapacity)
-                reused.SetCapacity(minCapacity);
-            return reused;
+            buf = _outputBufferPool.Pop();
+            _pooledNativeCapacityBytes = Math.Max(0L, _pooledNativeCapacityBytes - (long)buf.Capacity * stride);
+            buf.Clear();
+            if (buf.Capacity < minCapacity)
+                buf.SetCapacity(minCapacity);
         }
-        return new NativeList<NativeGrassBladeSample>(minCapacity, Allocator.Persistent);
+        else
+        {
+            buf = new NativeList<NativeGrassBladeSample>(minCapacity, Allocator.Persistent);
+        }
+
+        _activeNativeCapacityBytes += (long)buf.Capacity * stride;
+        long total = _pooledNativeCapacityBytes + _activeNativeCapacityBytes;
+        if (total > _peakTotalNativeBytes)
+            _peakTotalNativeBytes = total;
+        return buf;
     }
 
     private void ReleaseOutputBuffer(NativeList<NativeGrassBladeSample> buf)
     {
         if (!buf.IsCreated) return;
+        long capBytes = (long)buf.Capacity * SampleStrideBytes;
+        _activeNativeCapacityBytes = Math.Max(0L, _activeNativeCapacityBytes - capBytes);
         // Reutiliza buffers de até ~32k amostras no pool persistente (evita TempJob 4-frame limit e malloc/free)
         if (!IsDisposed && _outputBufferPool.Count < MaxPooledOutputBuffers && buf.Capacity <= 32768)
         {
             buf.Clear();
             _outputBufferPool.Push(buf);
+            _pooledNativeCapacityBytes += capBytes;
+            long total = _pooledNativeCapacityBytes + _activeNativeCapacityBytes;
+            if (total > _peakTotalNativeBytes)
+                _peakTotalNativeBytes = total;
         }
         else
         {
@@ -744,6 +766,10 @@ public sealed class GrassParallelSampler : IDisposable
     public bool UseBurstParallel { get; set; } = true;
     public bool IsDisposed { get; private set; }
     public int InFlightJobCount => _inFlight.Count;
+    public int PooledNativeBufferCount => _outputBufferPool.Count;
+    public long PooledNativeCapacityBytes => _pooledNativeCapacityBytes;
+    public long ActiveNativeCapacityBytes => _activeNativeCapacityBytes;
+    public long PeakTotalNativeBytes => _peakTotalNativeBytes;
 
     public GrassParallelSampler(
         GrassDistributionSampler syncFallback,
@@ -1123,6 +1149,8 @@ public sealed class GrassParallelSampler : IDisposable
             var buf = _outputBufferPool.Pop();
             if (buf.IsCreated) buf.Dispose();
         }
+        _pooledNativeCapacityBytes = 0L;
+        _activeNativeCapacityBytes = 0L;
         if (_speciesRules.IsCreated) _speciesRules.Dispose();
         if (_layerWeights.IsCreated) _layerWeights.Dispose();
         if (_curveLuts.IsCreated) _curveLuts.Dispose();

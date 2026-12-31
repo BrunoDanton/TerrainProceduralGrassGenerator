@@ -7451,4 +7451,90 @@ public class GrassSystemTests
             CleanupTestTerrain(terrainGo, td, l0, l1);
         }
     }
+
+    [Test]
+    public void Sprint10_1_SyncVsAsyncBurstPostDrainEquivalence_PoolMemoryAndHeightSculptMargin()
+    {
+        CreateTestTerrain(Vector3.zero, new Vector3(128f, 15f, 128f), out var terrainGo, out var terrain, out var td, out var l0, out var l1);
+        GrassIndirectRenderer syncRenderer = new GrassIndirectRenderer();
+        GrassStreamingManager syncStreaming = new GrassStreamingManager();
+        GrassIndirectRenderer asyncRenderer = new GrassIndirectRenderer();
+        GrassStreamingManager asyncStreaming = new GrassStreamingManager();
+
+        try
+        {
+            var proc = new TerrainDataProcessor();
+            Assert.IsTrue(proc.TryInitialize(terrain));
+            var layers = new List<GrassLayerConfig> { new GrassLayerConfig(0, true) };
+            var species = new List<BladeType>
+            {
+                new BladeType("SpA", new Vector2(0.05f, 0.5f), 4f, null),
+                new BladeType("SpB", new Vector2(0.07f, 0.8f), 4f, null)
+            };
+            species[0].ClumpSettings.BladesPerClump = 4;
+            species[1].ClumpSettings.BladesPerClump = 3;
+
+            var settings = new GrassDistributionSettings
+            {
+                ChunkSize = 32, GrassDensity = 4, TargetBladesPerSquareMeter = 12f,
+                DistributionMode = GrassDistributionMode.Clumps, DistributionVersion = GrassDistributionVersion.ProgressiveV2,
+                LeafDispersion = 0.25f, MinTextureWeight = 0.2f, NoiseSpaceMode = GrassNoiseSpaceMode.WorldMeters,
+                PerlinWorldScaleMeters = 24f, ClumpingWorldScaleMeters = 12f, MinimumAcceptableNoise = 0f,
+                TerrainNormalBlend = 0.7f, MinScaleMultiplier = 0.8f, MaxScaleMultiplier = 1.2f,
+                HasTerrainColorMap = true, Seed = 4242
+            };
+
+            var lod = new GrassLodSettings();
+            lod.Enabled = true;
+            lod.ApplyPreset(GrassLodPreset.LushField9Bands, 120f, nearMultiplier: 2.0f);
+
+            var sampler = new GrassDistributionSampler(proc, layers, species, settings);
+            Assert.IsTrue(syncRenderer.Initialize(species, null, 64L * 1024L * 1024L, 16384, GrassInstanceFormat.Compact16Bytes,
+                false, GrassDistributionMode.Clumps, 0.8f, 1.2f, 4242, lod));
+            Assert.IsTrue(asyncRenderer.Initialize(species, null, 64L * 1024L * 1024L, 16384, GrassInstanceFormat.Compact16Bytes,
+                false, GrassDistributionMode.Clumps, 0.8f, 1.2f, 4242, lod));
+
+            syncStreaming.Initialize(sampler, syncRenderer, 32, 0.8f, 0.5f);
+            syncStreaming.ConfigureAsyncBurst(species, enableAsyncBurst: false);
+
+            asyncStreaming.Initialize(sampler, asyncRenderer, 32, 0.8f, 0.5f);
+            asyncStreaming.ConfigureAsyncBurst(species, enableAsyncBurst: true, maxConcurrentJobs: 4);
+
+            Vector3 camPos = new Vector3(64f, 6f, 64f);
+            for (int f = 0; f < 160 && (f == 0 || syncStreaming.PendingRequestCount > 0); f++)
+                syncStreaming.UpdateStreaming(camPos, 110f, 130f, 170f, 10f, 4L * 1024L * 1024L, 0.7f, false, lod, GrassDistanceMetric.Distance3D, true, 15f, 32f);
+            for (int f = 0; f < 160 && (f == 0 || asyncStreaming.PendingRequestCount > 0); f++)
+                asyncStreaming.UpdateStreaming(camPos, 110f, 130f, 170f, 10f, 4L * 1024L * 1024L, 0.7f, false, lod, GrassDistanceMetric.Distance3D, true, 15f, 32f);
+
+            Assert.AreEqual(0, syncStreaming.PendingRequestCount, "Sync deve drenar completamente.");
+            Assert.AreEqual(0, asyncStreaming.PendingRequestCount, "Async Burst deve drenar completamente.");
+            Assert.AreEqual(syncStreaming.ResidentChunkCount, asyncStreaming.ResidentChunkCount, "Mesma quantidade de chunks base residentes.");
+            Assert.AreEqual(syncStreaming.ActiveNearSubcellCount, asyncStreaming.ActiveNearSubcellCount, "Mesma quantidade de subcélulas próximas.");
+            Assert.AreEqual(syncRenderer.ResidentInstanceCount, asyncRenderer.ResidentInstanceCount, "Mesma contagem exata de instâncias pós-drenagem (Sync vs Async Burst multi-espécie).");
+            Assert.AreEqual(syncRenderer.ResidentBladesCount, asyncRenderer.ResidentBladesCount, "Mesma contagem exata de folhas pós-drenagem.");
+            Assert.Greater(asyncRenderer.ResidentInstanceCount, 1000);
+
+            // Telemetria real do pool nativo persistente
+            Assert.Greater(asyncStreaming.PooledNativeBufferCount, 0, "Pool persistente deve reter buffers reutilizáveis.");
+            Assert.Greater(asyncStreaming.PooledNativeCapacityBytes, 0L, "Capacidade em pool deve ser > 0.");
+            Assert.AreEqual(0L, asyncStreaming.ActiveNativeCapacityBytes, "Sem jobs em voo após drenagem.");
+            Assert.GreaterOrEqual(asyncStreaming.PeakTotalNativeBytes, asyncStreaming.PooledNativeCapacityBytes, "Pico total deve incluir buffers em pool.");
+
+            // Coerência de invalidação: HeightSculpt próximo à borda (x=31.0) deve incluir o vizinho pelo halo de normais
+            Bounds edgeEdit = new Bounds(new Vector3(31.0f, 0f, 48f), new Vector3(0.5f, 10f, 2f));
+            int invAlpha = asyncStreaming.InvalidateRegion(edgeEdit, TerrainInvalidationKind.AlphamapPaint);
+            for (int f = 0; f < 30 && (f == 0 || asyncStreaming.PendingRequestCount > 0); f++)
+                asyncStreaming.UpdateStreaming(camPos, 110f, 130f, 170f, 10f, 4L * 1024L * 1024L, 0.7f, false, lod, GrassDistanceMetric.Distance3D, false);
+            int invHeight = asyncStreaming.InvalidateRegion(edgeEdit, TerrainInvalidationKind.HeightSculpt);
+            Assert.GreaterOrEqual(invHeight, invAlpha, "HeightSculpt deve invalidar ao menos os mesmos chunks (ou mais pelo halo de normais).");
+        }
+        finally
+        {
+            syncStreaming.Reset();
+            asyncStreaming.Reset();
+            syncRenderer.ReleaseAllResources();
+            asyncRenderer.ReleaseAllResources();
+            CleanupTestTerrain(terrainGo, td, l0, l1);
+        }
+    }
 }

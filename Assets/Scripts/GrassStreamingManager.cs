@@ -248,6 +248,10 @@ public class GrassStreamingManager
     public int AsyncJobsCompletedTotal { get; private set; }
     public int DiscardedStaleJobCount { get; private set; }
     public long PeakTempNativeBytes { get; private set; }
+    public int PooledNativeBufferCount => _parallelSampler != null ? _parallelSampler.PooledNativeBufferCount : 0;
+    public long PooledNativeCapacityBytes => _parallelSampler != null ? _parallelSampler.PooledNativeCapacityBytes : 0L;
+    public long ActiveNativeCapacityBytes => _parallelSampler != null ? _parallelSampler.ActiveNativeCapacityBytes : 0L;
+    public long PeakTotalNativeBytes => _parallelSampler != null ? _parallelSampler.PeakTotalNativeBytes : 0L;
     public int GenerationToken => _generationToken;
     public uint CurrentSnapshotVersion => _nativeSnapshot != null ? _nativeSnapshot.DataVersion : 0u;
     public int LastInvalidatedKeptVisibleCount { get; private set; }
@@ -338,10 +342,23 @@ public class GrassStreamingManager
         if (_asyncJobs.Count == 0) return;
         for (int i = _asyncJobs.Count - 1; i >= 0; i--)
         {
+            AsyncInFlightJob job = _asyncJobs[i];
             if (_parallelSampler != null)
-                _parallelSampler.CancelRequestSafely(_asyncJobs[i].JobHandle);
+                _parallelSampler.CancelRequestSafely(job.JobHandle);
             else
-                _asyncJobs[i].JobHandle.CompleteAndDispose();
+                job.JobHandle.CompleteAndDispose();
+
+            if (job.Request.Kind == RequestKind.BaseChunk)
+            {
+                if (_gridSlots != null && job.Request.SlotIndex >= 0 && job.Request.SlotIndex < _gridSlots.Length)
+                    _gridSlots[job.Request.SlotIndex].FirstDiscoveredTimestamp = 0L;
+            }
+            else if (_nearSubcells.TryGetValue(job.Request.SubcellKey, out NearSubcellSlot sub))
+            {
+                sub.FirstDiscoveredTimestamp = 0L;
+                _nearSubcells[job.Request.SubcellKey] = sub;
+            }
+
             if (countAsStale) DiscardedStaleJobCount++;
         }
         _asyncJobs.Clear();
@@ -633,6 +650,8 @@ public class GrassStreamingManager
                 else
                 {
                     _gridSlots[slotIdx].State = ChunkResidencyState.Unloaded;
+                    _gridSlots[slotIdx].NeedsRefresh = false;
+                    _gridSlots[slotIdx].FirstDiscoveredTimestamp = 0L;
                 }
 
                 int last = _activeSlotIndices.Count - 1;
@@ -750,6 +769,7 @@ public class GrassStreamingManager
                     {
                         _gridSlots[slotIdx].ResidentLodBand = targetLod;
                     }
+                    _gridSlots[slotIdx].FirstDiscoveredTimestamp = 0L;
                     continue;
                 }
 
@@ -1156,8 +1176,9 @@ public class GrassStreamingManager
 
     /// <summary>
     /// Atualiza o cache regional de alphamaps e invalida chunks base e subcélulas esparsas afetadas.
+    /// Para HeightSculpt, expande effectiveBounds com o halo de normais do terreno para invalidar vizinhos afetados.
     /// </summary>
-    public int InvalidateRegion(Bounds worldBounds)
+    public int InvalidateRegion(Bounds worldBounds, TerrainInvalidationKind kind = TerrainInvalidationKind.AlphamapPaint)
     {
         if (!_isInitialized || _gridSlots == null)
             return 0;
@@ -1168,8 +1189,12 @@ public class GrassStreamingManager
         {
             TerrainDataProcessor proc = _sampler.TerrainProcessor;
             float dispersionMargin = Mathf.Max(0f, _sampler.Settings.LeafDispersion);
-            snapshotBounds = proc.ComputeInvalidatedRegion(worldBounds, TerrainInvalidationKind.HeightSculpt, _chunkSize, dispersionMargin).WorldBounds;
-            if (dispersionMargin > 0.001f)
+            snapshotBounds = proc.ComputeInvalidatedRegion(worldBounds, kind, _chunkSize, dispersionMargin).WorldBounds;
+            if (kind == TerrainInvalidationKind.HeightSculpt)
+            {
+                effectiveBounds = snapshotBounds;
+            }
+            else if (dispersionMargin > 0.001f)
             {
                 effectiveBounds.Expand(new Vector3(dispersionMargin * 2f, 0f, dispersionMargin * 2f));
             }
@@ -1464,18 +1489,32 @@ public class GrassStreamingManager
 
                 if (targetMax <= minMult + 0.001f || (!slot.NeedsRefresh && slot.State == ChunkResidencyState.ConfirmedEmpty &&
                     minMult >= slot.ResidentMinMultiplier && targetMax <= slot.ResidentMaxMultiplier))
+                {
+                    if (slot.FirstDiscoveredTimestamp != 0L)
+                    {
+                        slot.FirstDiscoveredTimestamp = 0L;
+                        _nearSubcells[key] = slot;
+                    }
                     continue;
+                }
 
                 if (!slot.NeedsRefresh && slot.State == ChunkResidencyState.Resident &&
                     Mathf.Abs(slot.ResidentMinMultiplier - minMult) <= 0.005f &&
                     Mathf.Abs(slot.ResidentMaxMultiplier - targetMax) <= 0.005f)
                 {
-                    if (slot.ResidentLodBand != targetBand)
+                    if (slot.ResidentLodBand != targetBand || slot.FirstDiscoveredTimestamp != 0L)
                     {
                         slot.ResidentLodBand = targetBand;
+                        slot.FirstDiscoveredTimestamp = 0L;
                         _nearSubcells[key] = slot;
                     }
                     continue;
+                }
+
+                if (slot.FirstDiscoveredTimestamp == 0L)
+                {
+                    slot.FirstDiscoveredTimestamp = Stopwatch.GetTimestamp();
+                    _nearSubcells[key] = slot;
                 }
 
                 bool inView = IsBoundsPrioritizedInView(in slot.PermanentBounds, cameraPosition, normForward, hasForward, frustumPlanes, hasFrustum, sqrDist, rearCovSqr);
@@ -1719,6 +1758,7 @@ public class GrassStreamingManager
                 _gridSlots[slotIdx].State = ChunkResidencyState.ConfirmedEmpty;
                 _gridSlots[slotIdx].ResidentMaxMultiplier = _inProgressBuild.MaxMultiplier;
                 _gridSlots[slotIdx].NeedsRefresh = false;
+                _gridSlots[slotIdx].FirstDiscoveredTimestamp = 0L;
             }
 
             _inProgressBuild.Phase = IncrementalBuildPhase.Idle;
@@ -2045,6 +2085,8 @@ public class GrassStreamingManager
         _gridSlots[slotIndex].Handle = new GrassIndirectRenderer.ChunkAllocationHandle { BlockIndex = -1 };
         _gridSlots[slotIndex].State = ChunkResidencyState.Unloaded;
         _gridSlots[slotIndex].ResidentMaxMultiplier = 0f;
+        _gridSlots[slotIndex].NeedsRefresh = false;
+        _gridSlots[slotIndex].FirstDiscoveredTimestamp = 0L;
         ResidentChunkCount = Mathf.Max(0, ResidentChunkCount - 1);
     }
 
