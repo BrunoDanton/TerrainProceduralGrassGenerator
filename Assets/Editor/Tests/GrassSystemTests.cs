@@ -7537,4 +7537,180 @@ public class GrassSystemTests
             CleanupTestTerrain(terrainGo, td, l0, l1);
         }
     }
+
+    [Test]
+    public void Sprint12_TrailMap_StampDirectionAccumulationLimitAndScrollPreservation()
+    {
+        if (!GrassTrailMapSystem.IsPlatformSupported())
+            Assert.Ignore("ComputeShader / R16G16B16A16_SFloat indisponível nesta plataforma.");
+
+        using var trail = new GrassTrailMapSystem();
+        Assert.IsTrue(trail.Initialize(resolution: 256, worldSizeMeters: 64f, maxTrailMagnitude: 1.25f, trampleAccumRate: 0.8f, maxSpeciesRecoveryTime: 6f));
+        Assert.IsFalse(trail.HasActiveTrails, "Sem interatores, HasActiveTrails deve iniciar falso (0 custo GPU).");
+
+        Vector4[] posRad = new Vector4[GrassInteractionManager.MaxGpuInteractors];
+        Vector4[] velStr = new Vector4[GrassInteractionManager.MaxGpuInteractors];
+        Vector4[] shape = new Vector4[GrassInteractionManager.MaxGpuInteractors];
+
+        Vector3 center = new Vector3(32f, 0f, 32f);
+        Vector3 samplePt = new Vector3(33.2f, 0f, 32f); // +1.2 m em X -> empurrão deve apontar para +X
+
+        // 1. Primeiro impacto
+        posRad[0] = new Vector4(32f, 0f, 32f, 2.5f);
+        velStr[0] = new Vector4(0.6f, 0f, 0f, 1.8f);
+        shape[0] = new Vector4((float)GrassInteractorShape.Sphere, 0f, 0f, 0f);
+        trail.StepSimulation(center, 0.05f, 1, posRad, velStr, shape);
+        Assert.IsTrue(trail.HasActiveTrails);
+
+        Color px1 = trail.ReadTrailPixelForTesting(samplePt);
+        Vector2 bend1 = new Vector2(px1.r, px1.g);
+        Assert.Greater(bend1.x, 0.05f, "Direção do rastro deve apontar para +X.");
+        Assert.Greater(px1.b, 0.001f, "Primeiro impacto deve registrar amassamento inicial.");
+        Assert.Less(px1.a, 0.02f, "Tempo decorrido logo após impacto deve ser ~0.");
+
+        // 2. Impactos consecutivos com intervalo -> acumulam deformação e amassamento, respeitando limite máximo
+        for (int hit = 0; hit < 6; hit++)
+        {
+            trail.StepSimulation(center, 0.25f, 0, posRad, velStr, shape); // breve intervalo > 0.12s
+            trail.StepSimulation(center, 0.05f, 1, posRad, velStr, shape); // novo impacto no mesmo ponto
+        }
+        Color pxRepeated = trail.ReadTrailPixelForTesting(samplePt);
+        Vector2 bendRep = new Vector2(pxRepeated.r, pxRepeated.g);
+        Assert.Greater(bendRep.magnitude, bend1.magnitude, "Impactos consecutivos devem acumular deformação.");
+        Assert.LessOrEqual(bendRep.magnitude, 1.25f + 0.02f, "Deformação acumulada deve respeitar teto suave maxTrailMagnitude.");
+        Assert.Greater(pxRepeated.b, px1.b + 0.15f, "Impactos repetidos devem aumentar trampleLevel (vegetação parcialmente amassada).");
+
+        // 3. Scroll da câmera desloca a janela mundial em múltiplos de texels preservando o rastro + tempo decorrido
+        Vector3 movedCenter = new Vector3(40f, 0f, 36f);
+        trail.StepSimulation(movedCenter, 0.5f, 0, posRad, velStr, shape);
+        trail.StepSimulation(movedCenter, 0.5f, 0, posRad, velStr, shape);
+        Color pxAfterScroll = trail.ReadTrailPixelForTesting(samplePt);
+        Assert.AreEqual(pxRepeated.r, pxAfterScroll.r, 0.02f, "Scroll por texel deve preservar direção X do rastro.");
+        Assert.AreEqual(pxRepeated.b, pxAfterScroll.b, 0.02f, "Scroll por texel deve preservar amassamento.");
+        Assert.AreEqual(1.0f, pxAfterScroll.a, 0.08f, "Tempo decorrido deve avançar exatamente +1.0 s durante o scroll.");
+
+        // 4. Expiração automática após maxExpirySeconds sem interatores -> HasActiveTrails volta a false
+        for (int s = 0; s < 50; s++)
+            trail.StepSimulation(movedCenter, 0.5f, 0, posRad, velStr, shape);
+        Assert.IsFalse(trail.HasActiveTrails, "Rastros expirados devem voltar a HasActiveTrails=false para zerar custo GPU.");
+    }
+
+    [Test]
+    public void Sprint12_ElasticRecovery_PerSpeciesCurvesDampingAndTrampleRetention()
+    {
+        Vector4 sampleSingle = new Vector4(1.0f, 0.0f, 0.0f, 0.0f);
+        Vector2 atZero = GrassTrailMapSystem.EvaluateElasticRecoveryCpu(sampleSingle, 6f, 0.5f, 0.65f, 0.4f, out _);
+        Assert.AreEqual(1.0f, atZero.x, 1e-4f, "Continuidade exata em t=0.");
+
+        // 1. Espécie rápida (2s) recupera muito antes de espécie lenta (12s) no mesmo instante t=3s
+        Vector4 sampleAt3s = new Vector4(1.0f, 0.0f, 0.2f, 3.0f);
+        Vector2 fastSp = GrassTrailMapSystem.EvaluateElasticRecoveryCpu(sampleAt3s, 2.0f, 0.3f, 0.9f, 0.2f, out _);
+        Vector2 slowSp = GrassTrailMapSystem.EvaluateElasticRecoveryCpu(sampleAt3s, 12.0f, 0.3f, 0.9f, 0.2f, out _);
+        Assert.Less(fastSp.magnitude, slowSp.magnitude * 0.4f, "Espécie de recuperação rápida deve estar mais próxima do repouso que espécie lenta.");
+
+        // 2. Criticamente amortecida (damping=1.0) é estritamente monotônica sem overshoot negativo
+        float prevX = 1.0f;
+        for (int i = 1; i <= 40; i++)
+        {
+            float t = i * 0.25f;
+            Vector2 v = GrassTrailMapSystem.EvaluateElasticRecoveryCpu(new Vector4(1f, 0f, 0f, t), 4f, 0.5f, 1.0f, 0f, out _);
+            Assert.GreaterOrEqual(v.x, 0f, "Damping=1.0 não deve produzir overshoot negativo.");
+            Assert.LessOrEqual(v.x, prevX + 1e-5f, "Damping=1.0 deve decair monotonicamente.");
+            prevX = v.x;
+        }
+
+        // 3. Subamortecida elástica (elasticity=0.95, damping=0.15) produz oscilação elástica suave e converge a 0
+        bool sawElasticOvershoot = false;
+        for (int i = 1; i <= 60; i++)
+        {
+            float t = i * 0.1f;
+            Vector2 v = GrassTrailMapSystem.EvaluateElasticRecoveryCpu(new Vector4(1f, 0f, 0f, t), 4f, 0.95f, 0.15f, 0f, out _);
+            if (v.x < -0.01f) sawElasticOvershoot = true;
+        }
+        Assert.IsTrue(sawElasticOvershoot, "Espécie muito elástica e pouco amortecida deve exibir retorno elástico com leve overshoot.");
+
+        // 4. Vegetação parcialmente amassada (trample=0.85, retention=0.65) permanece mais inclinada que impacto único
+        Vector2 singleAt5s = GrassTrailMapSystem.EvaluateElasticRecoveryCpu(new Vector4(1f, 0f, 0.0f, 5f), 4f, 0.4f, 0.8f, 0.65f, out float trSingle);
+        Vector2 trampledAt5s = GrassTrailMapSystem.EvaluateElasticRecoveryCpu(new Vector4(1f, 0f, 0.85f, 5f), 4f, 0.4f, 0.8f, 0.65f, out float trMulti);
+        Assert.Greater(trampledAt5s.x, singleAt5s.x + 0.15f, "Impactos repetidos devem deixar vegetação parcialmente amassada por mais tempo.");
+        Assert.Greater(trMulti, trSingle + 0.1f);
+
+        // 5. Ambas retornam completamente ao repouso (0) após tempo suficiente
+        Vector2 finalRest = GrassTrailMapSystem.EvaluateElasticRecoveryCpu(new Vector4(1f, 0f, 0.85f, 120f), 4f, 0.4f, 0.8f, 0.65f, out _);
+        Assert.AreEqual(0f, finalRest.magnitude, 1e-4f, "Mesmo vegetação fortemente amassada deve retornar ao repouso completo.");
+    }
+
+    [Test]
+    public void Sprint12_TrailPreservedAcrossChunkUnloadAndReloadWithElapsedTime()
+    {
+        if (!GrassTrailMapSystem.IsPlatformSupported())
+            Assert.Ignore("ComputeShader / R16G16B16A16_SFloat indisponível nesta plataforma.");
+
+        CreateTestTerrain(Vector3.zero, new Vector3(128f, 15f, 128f), out var terrainGo, out var terrain, out var td, out var l0, out var l1);
+        GrassIndirectRenderer renderer = new GrassIndirectRenderer();
+        GrassStreamingManager streaming = new GrassStreamingManager();
+        using var trail = new GrassTrailMapSystem();
+
+        try
+        {
+            var proc = new TerrainDataProcessor();
+            Assert.IsTrue(proc.TryInitialize(terrain));
+            var layers = new List<GrassLayerConfig> { new GrassLayerConfig(0, true) };
+            var species = new List<BladeType> { new BladeType("TrailSp", new Vector2(0.05f, 0.5f), 4f, null) };
+            var settings = new GrassDistributionSettings
+            {
+                ChunkSize = 32, GrassDensity = 3, TargetBladesPerSquareMeter = 8f,
+                DistributionMode = GrassDistributionMode.Clumps, DistributionVersion = GrassDistributionVersion.ProgressiveV2,
+                LeafDispersion = 0.2f, MinTextureWeight = 0.1f, NoiseSpaceMode = GrassNoiseSpaceMode.WorldMeters,
+                PerlinWorldScaleMeters = 24f, ClumpingWorldScaleMeters = 12f, MinimumAcceptableNoise = 0f,
+                TerrainNormalBlend = 0.7f, MinScaleMultiplier = 1f, MaxScaleMultiplier = 1f,
+                HasTerrainColorMap = true, Seed = 1212
+            };
+            var lod = new GrassLodSettings();
+            lod.Enabled = true;
+            lod.ApplyPreset(GrassLodPreset.LushField9Bands, 60f, 1f);
+            var sampler = new GrassDistributionSampler(proc, layers, species, settings);
+            Assert.IsTrue(renderer.Initialize(species, null, 32L * 1024L * 1024L, 16384, GrassInstanceFormat.Compact16Bytes,
+                false, GrassDistributionMode.Clumps, 1f, 1f, 1212, lod));
+            streaming.Initialize(sampler, renderer, 32, 0.6f, 0.5f);
+            Assert.IsTrue(trail.Initialize(256, 128f, 1.25f, 0.7f, 10f));
+
+            Vector3 nearCam = new Vector3(32f, 4f, 32f);
+            for (int f = 0; f < 40 && (f == 0 || streaming.PendingRequestCount > 0); f++)
+                streaming.UpdateStreaming(nearCam, 40f, 45f, 52f, 10f, 4L * 1024L * 1024L, 0.7f, false, lod, GrassDistanceMetric.Distance3D, false);
+            Assert.Greater(streaming.ResidentChunkCount, 0);
+
+            // Carimba rastro em (33, 32)
+            Vector4[] pr = new Vector4[16];
+            Vector4[] vs = new Vector4[16];
+            Vector4[] sp = new Vector4[16];
+            pr[0] = new Vector4(32f, 0f, 32f, 3f);
+            vs[0] = new Vector4(0.8f, 0f, 0f, 2f);
+            trail.StepSimulation(nearCam, 0.05f, 1, pr, vs, sp);
+            Color stamped = trail.ReadTrailPixelForTesting(new Vector3(33.2f, 0f, 32f));
+            Assert.Greater(new Vector2(stamped.r, stamped.g).magnitude, 0.05f);
+
+            // Afasta câmera -> descarrega o chunk de (32, 32) enquanto o tempo avança 2.5s
+            Vector3 farCam = new Vector3(110f, 4f, 110f);
+            streaming.UpdateStreaming(farCam, 40f, 45f, 52f, 10f, 4L * 1024L * 1024L, 0.7f, false, lod, GrassDistanceMetric.Distance3D, false);
+            for (int s = 0; s < 5; s++)
+                trail.StepSimulation(nearCam, 0.5f, 0, pr, vs, sp); // mantém janela cobrindo o rastro enquanto avança 2.5s
+
+            // Retorna câmera -> recarrega o chunk de (32, 32)
+            for (int f = 0; f < 40 && (f == 0 || streaming.PendingRequestCount > 0); f++)
+                streaming.UpdateStreaming(nearCam, 40f, 45f, 52f, 10f, 4L * 1024L * 1024L, 0.7f, false, lod, GrassDistanceMetric.Distance3D, false);
+            Assert.Greater(streaming.ResidentChunkCount, 0);
+
+            Color reloaded = trail.ReadTrailPixelForTesting(new Vector3(33.2f, 0f, 32f));
+            Assert.IsTrue(trail.HasActiveTrails, "Rastro deve permanecer ativo após descarregar e recarregar o chunk.");
+            Assert.AreEqual(stamped.r, reloaded.r, 0.02f, "Direção do rastro deve ser preservada após recarga do chunk.");
+            Assert.AreEqual(2.5f, reloaded.a, 0.1f, "Tempo decorrido durante o descarregamento/recarga deve ser respeitado.");
+        }
+        finally
+        {
+            streaming.Reset();
+            renderer.ReleaseAllResources();
+            CleanupTestTerrain(terrainGo, td, l0, l1);
+        }
+    }
 }

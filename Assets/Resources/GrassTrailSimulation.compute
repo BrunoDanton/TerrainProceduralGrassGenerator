@@ -1,0 +1,137 @@
+#pragma kernel ClearTrailMap
+#pragma kernel StepTrailMap
+
+Texture2D<float4> _PrevTrailMap;
+RWTexture2D<float4> _CurrTrailMap;
+
+int2 _Resolution;
+int2 _ScrollTexels;
+float4 _MapWorldParams; // x=originX, y=originZ, z=worldSize, w=texelWorldSize
+float4 _SimParams;      // x=dt, y=maxTrailMagnitude, z=trampleAccumRate, w=maxExpirySeconds
+
+int _InteractorCount;
+float4 _InteractorPosRadius[16];
+float4 _InteractorVelStrength[16];
+float4 _InteractorShapeParams[16];
+
+[numthreads(8, 8, 1)]
+void ClearTrailMap(uint3 id : SV_DispatchThreadID)
+{
+    if ((int)id.x >= _Resolution.x || (int)id.y >= _Resolution.y)
+        return;
+    _CurrTrailMap[id.xy] = float4(0.0, 0.0, 0.0, 0.0);
+}
+
+[numthreads(8, 8, 1)]
+void StepTrailMap(uint3 id : SV_DispatchThreadID)
+{
+    if ((int)id.x >= _Resolution.x || (int)id.y >= _Resolution.y)
+        return;
+
+    int2 srcCoord = int2(id.xy) + _ScrollTexels;
+    float4 prev = float4(0.0, 0.0, 0.0, 0.0);
+    if (srcCoord.x >= 0 && srcCoord.x < _Resolution.x && srcCoord.y >= 0 && srcCoord.y < _Resolution.y)
+    {
+        prev = _PrevTrailMap[srcCoord];
+    }
+
+    float dt = max(0.0, _SimParams.x);
+    float maxMag = max(0.1, _SimParams.y);
+    float trampleRate = max(0.0, _SimParams.z);
+    float maxExpiry = max(1.0, _SimParams.w);
+
+    float2 bend = prev.xy;
+    float trample = saturate(prev.z);
+    float age = max(0.0, prev.w);
+
+    bool hasPrev = (dot(bend, bend) > 1e-6) || (trample > 1e-4);
+    if (hasPrev)
+    {
+        age += dt;
+        if (age >= maxExpiry)
+        {
+            bend = float2(0.0, 0.0);
+            trample = 0.0;
+            age = 0.0;
+            hasPrev = false;
+        }
+    }
+    else
+    {
+        age = 0.0;
+    }
+
+    float2 worldXZ = _MapWorldParams.xy + (float2(id.xy) + 0.5) * _MapWorldParams.w;
+
+    float2 sumImpactXZ = float2(0.0, 0.0);
+    int count = min(16, max(0, _InteractorCount));
+
+    [loop]
+    for (int k = 0; k < count; k++)
+    {
+        float4 pr = _InteractorPosRadius[k];
+        float radius = pr.w;
+        float4 vs = _InteractorVelStrength[k];
+        float strength = vs.w;
+        if (radius <= 0.0001 || strength <= 0.0001)
+            continue;
+
+        float2 diffXZ = worldXZ - pr.xz;
+        float4 sp = _InteractorShapeParams[k];
+        float shapeType = sp.x;
+
+        float distXZ;
+        if (shapeType >= 1.5)
+        {
+            float2 extXZ = max(float2(0.1, 0.1), float2(sp.y, sp.w));
+            float2 q = max(float2(0.0, 0.0), abs(diffXZ) - extXZ);
+            distXZ = length(q);
+        }
+        else
+        {
+            distXZ = length(diffXZ);
+        }
+
+        if (distXZ >= radius)
+            continue;
+
+        float normDist = saturate((radius - distXZ) / radius);
+        float weight = normDist * normDist * strength;
+
+        float lenXZ = length(diffXZ);
+        float2 radialDir = lenXZ > 0.0001 ? (diffXZ / lenXZ) : float2(1.0, 0.0);
+        float2 velDirXZ = vs.xz;
+        float2 combDir = radialDir + velDirXZ;
+        float combLen = length(combDir);
+        float2 pushDir = combLen > 0.0001 ? (combDir / combLen) : radialDir;
+
+        sumImpactXZ += pushDir * weight;
+    }
+
+    float impactMag = length(sumImpactXZ);
+    if (impactMag > 1e-4)
+    {
+        // Preserva parcela ainda ativa do rastro anterior antes de acumular o novo impacto
+        float refDecay = hasPrev ? exp(-age / max(1.0, maxExpiry * 0.25)) : 0.0;
+        float2 baseBend = bend * refDecay;
+
+        // Taxa independente de FPS para acúmulo suave em impactos consecutivos
+        float hitBlend = dt > 1e-5 ? saturate(1.0 - exp(-dt * 14.0)) : 1.0;
+        float2 accumVec = baseBend + sumImpactXZ * hitBlend;
+        float accumLen = length(accumVec);
+
+        // Saturação suave C∞ com limite máximo de deformação
+        float clampedLen = maxMag * (1.0 - exp(-accumLen / maxMag));
+        bend = accumLen > 1e-5 ? (accumVec / accumLen) * clampedLen : float2(0.0, 0.0);
+
+        // Acúmulo de amassamento (impulso extra quando um novo impacto atinge área já em recuperação)
+        float repeatPulse = (hasPrev && age > 0.12) ? (saturate(impactMag) * 0.18 * trampleRate) : 0.0;
+        float continuousTrample = saturate(impactMag) * trampleRate * max(dt, 0.016);
+        trample = saturate(trample + repeatPulse + continuousTrample);
+
+        // Reinicia o relógio de recuperação a partir do novo estado acumulado
+        age = 0.0;
+    }
+
+    _CurrTrailMap[id.xy] = float4(bend.x, bend.y, trample, age);
+}

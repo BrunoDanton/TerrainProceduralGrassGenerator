@@ -317,7 +317,9 @@ public sealed class GrassDemoController : MonoBehaviour
             sceneName => SceneSwitcher.TryLoadScene(sceneName),
             ToggleControlMode,
             SetWindRuntime,
-            SetInteractionRuntime
+            SetInteractionRuntime,
+            enabled => RuntimeControls.SetTrailsEnabled(enabled),
+            () => RuntimeControls.ClearTrails()
         );
     }
 }

@@ -112,6 +112,7 @@ public class GrassIndirectRenderer : IDisposable
         public readonly int[] BucketStartCmd;
         public readonly int[] BucketCmdCounts;
         public readonly uint[] BucketInteractorMasks;
+        public readonly bool[] BucketHasTrail;
         public readonly MaterialPropertyBlock[] LodPropertyBlocks;
         public readonly MaterialPropertyBlock[] EnrichmentLodPropertyBlocks;
         public readonly MaterialPropertyBlock[] BucketPropertyBlocks;
@@ -136,6 +137,7 @@ public class GrassIndirectRenderer : IDisposable
             BucketStartCmd = new int[bucketCount];
             BucketCmdCounts = new int[bucketCount];
             BucketInteractorMasks = new uint[bucketCount];
+            BucketHasTrail = new bool[bucketCount];
             LodPropertyBlocks = new MaterialPropertyBlock[BandCount];
             EnrichmentLodPropertyBlocks = new MaterialPropertyBlock[BandCount];
             BucketPropertyBlocks = new MaterialPropertyBlock[bucketCount];
@@ -199,6 +201,9 @@ public class GrassIndirectRenderer : IDisposable
     private int _activeInteractorCount;
     private Vector4[] _activeInteractorPosRadius;
     private Vector4[] _activeInteractorShapeParams;
+    private bool _hasActiveTrails;
+    private Bounds _activeTrailWorldBounds;
+    private const uint TrailOnlyChunkMaskFlag = 1u << 20;
     public int LastInteractionAffectedChunkCount { get; private set; }
     public bool LastInteractionAffectedChunkCountValid { get; private set; }
     public int LastInteractionAffectedSliceCount { get; private set; }
@@ -221,6 +226,12 @@ public class GrassIndirectRenderer : IDisposable
         _activeInteractorCount = Mathf.Clamp(count, 0, GrassInteractionManager.MaxGpuInteractors);
         _activeInteractorPosRadius = posRadius;
         _activeInteractorShapeParams = shapeParams;
+    }
+
+    public void SetTrailMapState(bool hasActiveTrails, Bounds activeTrailWorldBounds)
+    {
+        _hasActiveTrails = hasActiveTrails;
+        _activeTrailWorldBounds = activeTrailWorldBounds;
     }
 
     private GrassInstanceData[] _staging32;
@@ -1087,6 +1098,7 @@ public class GrassIndirectRenderer : IDisposable
                 blk.BucketStartCmd[k] = 0;
                 blk.BucketCmdCounts[k] = 0;
                 blk.BucketInteractorMasks[k] = 0u;
+                blk.BucketHasTrail[k] = false;
             }
         }
 
@@ -1158,7 +1170,8 @@ public class GrassIndirectRenderer : IDisposable
             uint chunkInterMask = _activeInteractorCount > 0
                 ? GrassInteractionManager.ComputeChunkInteractorMask(h.WorldBounds, _activeInteractorCount, _activeInteractorPosRadius, _activeInteractorShapeParams)
                 : 0u;
-            if (chunkInterMask != 0u)
+            bool chunkHasTrail = _hasActiveTrails && h.WorldBounds.Intersects(_activeTrailWorldBounds);
+            if (chunkInterMask != 0u || chunkHasTrail)
                 LastInteractionAffectedChunkCount++;
 
             if (h.SpeciesSlices != null && h.SpeciesSlices.Length > 0)
@@ -1173,7 +1186,8 @@ public class GrassIndirectRenderer : IDisposable
                         SliceIndex = s
                     });
                     blk.BucketInteractorMasks[bIdx] |= chunkInterMask;
-                    if (chunkInterMask != 0u)
+                    if (chunkHasTrail) blk.BucketHasTrail[bIdx] = true;
+                    if (chunkInterMask != 0u || chunkHasTrail)
                         LastInteractionAffectedSliceCount++;
                 }
             }
@@ -1186,7 +1200,8 @@ public class GrassIndirectRenderer : IDisposable
                     SliceIndex = -1
                 });
                 blk.BucketInteractorMasks[bIdx] |= chunkInterMask;
-                if (chunkInterMask != 0u)
+                if (chunkHasTrail) blk.BucketHasTrail[bIdx] = true;
+                if (chunkInterMask != 0u || chunkHasTrail)
                     LastInteractionAffectedSliceCount++;
             }
 
@@ -1328,7 +1343,8 @@ public class GrassIndirectRenderer : IDisposable
                         {
                             totalActiveBuckets++;
                             uint bMask = block.BucketInteractorMasks[bucketIdx];
-                            if (bMask != 0u)
+                            bool bTrail = block.BucketHasTrail[bucketIdx];
+                            if (bMask != 0u || bTrail)
                             {
                                 interactionBuckets++;
                                 interactionDrawnInstances += bucketInstances;
@@ -1371,11 +1387,13 @@ public class GrassIndirectRenderer : IDisposable
                         // Em Graphics.RenderMeshIndirect, GetCommandID(0) já inclui startCmd!
                         bucketMpb.SetFloat(_commandStartOffsetId, 0f);
                         uint bucketInterMask = block.BucketInteractorMasks[bucketIdx];
-                        Material matToUse = (bucketInterMask != 0u && _indirectMaterialInteraction != null)
+                        bool bucketTrail = _hasActiveTrails && block.BucketHasTrail[bucketIdx];
+                        bool useInteractionVariant = (bucketInterMask != 0u || bucketTrail) && _indirectMaterialInteraction != null;
+                        Material matToUse = useInteractionVariant
                             ? _indirectMaterialInteraction
                             : _indirectMaterial;
-                        if (bucketInterMask != 0u)
-                            bucketMpb.SetFloat(_chunkInteractorMaskId, (float)bucketInterMask);
+                        if (useInteractionVariant)
+                            bucketMpb.SetFloat(_chunkInteractorMaskId, (float)(bucketInterMask != 0u ? bucketInterMask : TrailOnlyChunkMaskFlag));
 
                         RenderParams rp = new RenderParams(matToUse)
                         {
@@ -1506,11 +1524,12 @@ public class GrassIndirectRenderer : IDisposable
                         MaterialPropertyBlock bucketMpb = block.BucketPropertyBlocks[bucketIdx];
                         // Em Graphics.RenderMeshIndirect, GetCommandID(0) já inclui startCmd!
                         bucketMpb.SetFloat(_commandStartOffsetId, 0f);
-                        Material gpuMatToUse = (_activeInteractorCount > 0 && _indirectMaterialInteraction != null)
+                        bool gpuUseInteraction = (_activeInteractorCount > 0 || _hasActiveTrails) && _indirectMaterialInteraction != null;
+                        Material gpuMatToUse = gpuUseInteraction
                             ? _indirectMaterialInteraction
                             : _indirectMaterial;
-                        if (_activeInteractorCount > 0)
-                            bucketMpb.SetFloat(_chunkInteractorMaskId, (float)((1u << _activeInteractorCount) - 1u));
+                        if (gpuUseInteraction)
+                            bucketMpb.SetFloat(_chunkInteractorMaskId, (float)(_activeInteractorCount > 0 ? ((1u << _activeInteractorCount) - 1u) : TrailOnlyChunkMaskFlag));
                         RenderParams rp = new RenderParams(gpuMatToUse)
                         {
                             worldBounds = worldRenderBounds,

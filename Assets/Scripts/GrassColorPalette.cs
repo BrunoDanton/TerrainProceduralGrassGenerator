@@ -198,6 +198,10 @@ public class GrassClumpSettings
     [Range(0f, 0.8f)] [SerializeField] private float _bladeCurvature = 0f;
     [Range(0f, 120f)] [SerializeField] private float _maxTwistDegrees = 0f;
     [Range(0f, 1f)] [SerializeField] private float _stiffness = 0f;
+    [Range(0.5f, 30f)] [SerializeField] private float _trailRecoveryTimeSeconds = 6.0f;
+    [Range(0f, 1f)] [SerializeField] private float _trailElasticity = 0.45f;
+    [Range(0.1f, 1f)] [SerializeField] private float _trailDamping = 0.65f;
+    [Range(0f, 0.85f)] [SerializeField] private float _trailTrampleRetention = 0.40f;
     [SerializeField] private GrassRootFillSettings _rootFill = new GrassRootFillSettings();
 
     public int BladesPerClump
@@ -283,6 +287,47 @@ public class GrassClumpSettings
         set => _stiffness = Mathf.Clamp01(value);
     }
 
+    /// <summary>
+    /// Tempo característico (segundos) para a espécie retornar à posição de repouso após passagem/impacto (Sprint 12).
+    /// </summary>
+    public float TrailRecoveryTimeSeconds
+    {
+        get => Mathf.Clamp(_trailRecoveryTimeSeconds > 0.01f ? _trailRecoveryTimeSeconds : 6.0f, 0.5f, 30f);
+        set => _trailRecoveryTimeSeconds = Mathf.Clamp(value, 0.5f, 30f);
+    }
+
+    /// <summary>
+    /// Elasticidade de retorno da espécie (0 = retorno inelástico lento, 1 = retorno elástico vivo com leve oscilação).
+    /// </summary>
+    public float TrailElasticity
+    {
+        get => Mathf.Clamp01(_trailElasticity);
+        set => _trailElasticity = Mathf.Clamp01(value);
+    }
+
+    /// <summary>
+    /// Amortecimento da recuperação elástica (0.1 = subamortecido com overshoot suave, 1.0 = criticamente amortecido).
+    /// </summary>
+    public float TrailDamping
+    {
+        get => Mathf.Clamp(_trailDamping > 0.01f ? _trailDamping : 0.65f, 0.1f, 1.0f);
+        set => _trailDamping = Mathf.Clamp(value, 0.1f, 1.0f);
+    }
+
+    /// <summary>
+    /// Fração de amassamento residual retida após impactos repetidos (permite vegetação parcialmente amassada).
+    /// </summary>
+    public float TrailTrampleRetention
+    {
+        get => Mathf.Clamp(_trailTrampleRetention, 0f, 0.85f);
+        set => _trailTrampleRetention = Mathf.Clamp(value, 0f, 0.85f);
+    }
+
+    public Vector4 GetTrailRecoveryParamsVector()
+    {
+        return new Vector4(TrailRecoveryTimeSeconds, TrailElasticity, TrailDamping, TrailTrampleRetention);
+    }
+
     public GrassRootFillSettings RootFill
     {
         get
@@ -315,6 +360,10 @@ public class GrassClumpSettings
             _bladeCurvature = _bladeCurvature,
             _maxTwistDegrees = _maxTwistDegrees,
             _stiffness = _stiffness,
+            _trailRecoveryTimeSeconds = _trailRecoveryTimeSeconds,
+            _trailElasticity = _trailElasticity,
+            _trailDamping = _trailDamping,
+            _trailTrampleRetention = _trailTrampleRetention,
             _rootFill = RootFill.Clone()
         };
     }

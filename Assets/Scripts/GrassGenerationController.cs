@@ -140,6 +140,13 @@ public class GrassGenerationController : MonoBehaviour
     [Range(0f, 1f)] [SerializeField] private float _interactionRootStiffness = 0.8f;
     [Range(0f, 0.5f)] [SerializeField] private float _interactionCompression = 0.15f;
 
+    [Header("Rastros Temporários e Recuperação Elástica (Sprint 12)")]
+    [SerializeField] private bool _enableInteractionTrails = true;
+    [Range(64, 1024)] [SerializeField] private int _trailMapResolution = GrassTrailMapSystem.DefaultResolution;
+    [Range(32f, 256f)] [SerializeField] private float _trailMapWorldSize = GrassTrailMapSystem.DefaultWorldSizeMeters;
+    [Range(0.3f, 2.5f)] [SerializeField] private float _trailMaxDeformation = GrassTrailMapSystem.DefaultMaxTrailMagnitude;
+    [Range(0f, 2.5f)] [SerializeField] private float _trailTrampleRate = GrassTrailMapSystem.DefaultTrampleAccumRate;
+
     [Header("Distribuição e Ruído")]
     [SerializeField] private GrassNoiseSpaceMode _noiseSpaceMode = GrassNoiseSpaceMode.NormalizedLegacy;
     [SerializeField] private float _perlinNoiseScale = 0.1f;
@@ -167,6 +174,9 @@ public class GrassGenerationController : MonoBehaviour
     private static readonly int _grassInteractorVelStrengthId = Shader.PropertyToID("_GrassInteractorVelStrength");
     private static readonly int _grassInteractorShapeParamsId = Shader.PropertyToID("_GrassInteractorShapeParams");
     private static readonly int _interactionBendParamsId = Shader.PropertyToID("_InteractionBendParams");
+    private static readonly int _grassTrailMapId = Shader.PropertyToID("_GrassTrailMap");
+    private static readonly int _grassTrailMapParamsId = Shader.PropertyToID("_GrassTrailMapParams");
+    private static readonly int _speciesTrailParamsId = Shader.PropertyToID("_GrassSpeciesTrailParams");
 
     private static readonly int _terrainColorMapId = Shader.PropertyToID("_TerrainColorMap");
     private static readonly int _hasTerrainColorMapId = Shader.PropertyToID("_HasTerrainColorMap");
@@ -302,6 +312,8 @@ public class GrassGenerationController : MonoBehaviour
     private RenderTexture _interactionMap1;
     private RenderTexture _interactionMap2;
     private bool _isFirstMapActive = true;
+    private readonly GrassTrailMapSystem _trailMapSystem = new GrassTrailMapSystem();
+    private readonly Vector4[] _speciesTrailParamsBuffer = new Vector4[GrassPaletteLutBuilder.MaxSupportedSpecies];
     private bool _hasLegacyMeshesWithoutUV1;
     private int _generationCounter;
     private bool _isIndirectActive;
@@ -367,6 +379,35 @@ public class GrassGenerationController : MonoBehaviour
     public GrassGenerationMetrics LastGenerationMetrics => _lastGenerationMetrics;
     public GrassStreamingManager StreamingManager => _streamingManager;
     public GrassIndirectRenderer IndirectRenderer => _indirectRenderer;
+    public GrassTrailMapSystem TrailMapSystem => _trailMapSystem;
+    public bool EnableInteractionTrails => _enableInteractionTrails;
+    public int TrailMapResolution => _trailMapResolution;
+    public float TrailMapWorldSize => _trailMapWorldSize;
+    public float TrailMaxDeformation => _trailMaxDeformation;
+    public float TrailTrampleRate => _trailTrampleRate;
+
+    public void SetInteractionTrailsEnabled(bool enabled)
+    {
+        _enableInteractionTrails = enabled;
+        if (!enabled)
+        {
+            _trailMapSystem.ClearTrails();
+            _indirectRenderer?.SetTrailMapState(false, default);
+            ApplyTrailMapToActiveMaterials();
+        }
+    }
+
+    public void ClearInteractionTrails()
+    {
+        _trailMapSystem.ClearTrails();
+        _indirectRenderer?.SetTrailMapState(false, default);
+        ApplyTrailMapToActiveMaterials();
+    }
+
+    public void StepInteractionTrailsForTesting(float dt)
+    {
+        UpdateInteractionSystem(dt);
+    }
     public bool HasLocalPreview => _localPreviewContainer != null;
     public int LocalPreviewBladeCount => _localPreviewBladeCount;
     public bool HasGeneratedField => _isIndirectActive || _activeChunksList.Count > 0 || _lastGenerationMetrics.ResidentBlades > 0;
@@ -2112,7 +2153,7 @@ public class GrassGenerationController : MonoBehaviour
         Vector4 smoothLodFlags = LodSettings.Enabled ? LodSettings.SmoothLod.ToFlagsVector() : Vector4.zero;
         Vector4 smoothLodParams = LodSettings.SmoothLod.ToParamsVector();
 
-        // Preenche parâmetros de curvatura, torção máxima e rigidez por espécie (Sprint 06)
+        // Preenche parâmetros de curvatura, torção máxima, rigidez (Sprint 06) e recuperação elástica (Sprint 12) por espécie
         for (int i = 0; i < _speciesShapeParamsBuffer.Length; i++)
         {
             if (_bladeTypesList != null && i < _bladeTypesList.Count && _bladeTypesList[i] != null)
@@ -2124,10 +2165,12 @@ public class GrassGenerationController : MonoBehaviour
                     cs.Stiffness,
                     cs.UseCustomBladeShape ? 1f : 0f
                 );
+                _speciesTrailParamsBuffer[i] = cs.GetTrailRecoveryParamsVector();
             }
             else
             {
                 _speciesShapeParamsBuffer[i] = Vector4.zero;
+                _speciesTrailParamsBuffer[i] = new Vector4(6.0f, 0.45f, 0.65f, 0.40f);
             }
         }
 
@@ -2155,6 +2198,7 @@ public class GrassGenerationController : MonoBehaviour
                 mpb.SetVectorArray(_speciesColorParamsId, _speciesColorParamsBuffer);
                 mpb.SetVectorArray(_speciesVariationParamsId, _speciesVariationParamsBuffer);
                 mpb.SetVectorArray(_speciesShapeParamsId, _speciesShapeParamsBuffer);
+                mpb.SetVectorArray(_speciesTrailParamsId, _speciesTrailParamsBuffer);
                 mpb.SetFloat(_widthCompensationEnabledId, _widthCompensationEnabled ? 1f : 0f);
                 mpb.SetFloat(_maxWidthMultiplierId, _maxWidthMultiplier);
                 mpb.SetFloat(_lodWidthCurveCountId, widthCurveCount);
@@ -2547,6 +2591,7 @@ public class GrassGenerationController : MonoBehaviour
         mat.SetVectorArray(_speciesColorParamsId, _speciesColorParamsBuffer);
         mat.SetVectorArray(_speciesVariationParamsId, _speciesVariationParamsBuffer);
         mat.SetVectorArray(_speciesShapeParamsId, _speciesShapeParamsBuffer);
+        mat.SetVectorArray(_speciesTrailParamsId, _speciesTrailParamsBuffer);
         mat.SetFloat(_widthCompensationEnabledId, _widthCompensationEnabled ? 1f : 0f);
         mat.SetFloat(_maxWidthMultiplierId, _maxWidthMultiplier);
         mat.SetFloat(_lodWidthCurveCountId, widthCurveCount);
@@ -2575,12 +2620,51 @@ public class GrassGenerationController : MonoBehaviour
     {
         ActiveInteractorCount = 0;
         _indirectRenderer?.SetActiveInteractors(0, null, null);
+        _indirectRenderer?.SetTrailMapState(false, default);
         SetVectorOnActiveMaterials(_interactionPosId, DisabledInteractionPos);
         SetFloatOnActiveMaterials(_interactionRadiusId, 0f);
         SetFloatOnActiveMaterials(_grassInteractorCountId, 0f);
+        SetVectorOnActiveMaterials(_grassTrailMapParamsId, Vector4.zero);
+    }
+
+    private float GetMaxSpeciesRecoveryTimeSeconds()
+    {
+        float maxSec = 6f;
+        if (_bladeTypesList != null)
+        {
+            for (int i = 0; i < _bladeTypesList.Count; i++)
+            {
+                if (_bladeTypesList[i] != null)
+                    maxSec = Mathf.Max(maxSec, _bladeTypesList[i].ClumpSettings.TrailRecoveryTimeSeconds);
+            }
+        }
+        return maxSec;
+    }
+
+    private void ApplyTrailMapToActiveMaterials()
+    {
+        Texture trailTex = _trailMapSystem.CurrentTrailTexture != null ? (Texture)_trailMapSystem.CurrentTrailTexture : Texture2D.blackTexture;
+        Vector4 trailParams = _trailMapSystem.GetShaderTrailMapParams(_enableInteractionTrails && GrassInteractionManager.GlobalInteractionEnabled);
+        Material indMat = _indirectRenderer != null ? _indirectRenderer.IndirectMaterial : null;
+        if (indMat != null)
+        {
+            indMat.SetTexture(_grassTrailMapId, trailTex);
+            indMat.SetVector(_grassTrailMapParamsId, trailParams);
+        }
+        Material indInterMat = _indirectRenderer != null ? _indirectRenderer.IndirectInteractionMaterial : null;
+        if (indInterMat != null)
+        {
+            indInterMat.SetTexture(_grassTrailMapId, trailTex);
+            indInterMat.SetVector(_grassTrailMapParamsId, trailParams);
+        }
     }
 
     private void UpdateInteractionSystem()
+    {
+        UpdateInteractionSystem(Time.deltaTime);
+    }
+
+    private void UpdateInteractionSystem(float dt)
     {
         if (!GrassInteractionManager.GlobalInteractionEnabled)
         {
@@ -2627,6 +2711,34 @@ public class GrassGenerationController : MonoBehaviour
         ActiveInteractorCount = count;
         _indirectRenderer?.SetActiveInteractors(count, _interactorPosRadiusBuffer, _interactorShapeParamsBuffer);
 
+        // Sprint 12: atualiza mapa GPU de rastros persistentes e recuperação elástica por espécie (0 GC/frame)
+        if (_enableInteractionTrails)
+        {
+            float maxRecSec = GetMaxSpeciesRecoveryTimeSeconds();
+            if (!_trailMapSystem.IsInitialized || _trailMapSystem.Resolution != _trailMapResolution || Mathf.Abs(_trailMapSystem.WorldSizeMeters - _trailMapWorldSize) > 0.5f)
+            {
+                _trailMapSystem.Initialize(_trailMapResolution, _trailMapWorldSize, _trailMaxDeformation, _trailTrampleRate, maxRecSec);
+            }
+            else
+            {
+                _trailMapSystem.UpdateTuningParameters(_trailMaxDeformation, _trailTrampleRate, maxRecSec);
+            }
+
+            if (_trailMapSystem.IsInitialized)
+            {
+                _trailMapSystem.StepSimulation(refPos, dt, count, _interactorPosRadiusBuffer, _interactorVelStrengthBuffer, _interactorShapeParamsBuffer);
+                _indirectRenderer?.SetTrailMapState(_trailMapSystem.HasActiveTrails, _trailMapSystem.ActiveTrailWorldBounds);
+            }
+            else
+            {
+                _indirectRenderer?.SetTrailMapState(false, default);
+            }
+        }
+        else
+        {
+            _indirectRenderer?.SetTrailMapState(false, default);
+        }
+
         Vector4 bendParams = GetInteractionBendParamsVector();
         Material indMat = _indirectRenderer != null ? _indirectRenderer.IndirectMaterial : null;
         if (indMat != null)
@@ -2646,6 +2758,7 @@ public class GrassGenerationController : MonoBehaviour
             indInterMat.SetVectorArray(_grassInteractorVelStrengthId, _interactorVelStrengthBuffer);
             indInterMat.SetVectorArray(_grassInteractorShapeParamsId, _interactorShapeParamsBuffer);
         }
+        ApplyTrailMapToActiveMaterials();
     }
 
     private void SetFloatOnActiveMaterials(int propertyId, float value)
@@ -2702,6 +2815,7 @@ public class GrassGenerationController : MonoBehaviour
     {
         _streamingManager.Reset();
         _indirectRenderer.ReleaseAllResources();
+        _trailMapSystem.Dispose();
         _isIndirectActive = false;
     }
 

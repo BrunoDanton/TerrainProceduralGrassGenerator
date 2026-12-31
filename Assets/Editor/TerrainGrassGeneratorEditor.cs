@@ -34,6 +34,7 @@ public class TerrainGrassGeneratorEditor : Editor
         "_isWindEnabled", "_windSpeed", "_windStrength", "_windDirection", "_windTurbulence",
         "_canInteract", "_playerTransform", "_interactionRadius", "_interactionStrength",
         "_interactionMaxBendAngle", "_interactionFalloff", "_interactionRootStiffness", "_interactionCompression",
+        "_enableInteractionTrails", "_trailMapResolution", "_trailMapWorldSize", "_trailMaxDeformation", "_trailTrampleRate",
         // Distância e qualidade
         "_shouldUseDistanceCulling", "_maxRenderDistance", "_shouldUseFrustumCulling", "_frustumPadding", "_distanceMetric",
         "_useGpuComputeCulling", "_useGpuTerrainOcclusion",
@@ -901,6 +902,22 @@ public class TerrainGrassGeneratorEditor : Editor
             EditorGUILayout.Slider(serializedObject.FindProperty("_interactionFalloff"), 0.5f, 5f, new GUIContent("Decaimento radial (falloff)"));
             EditorGUILayout.Slider(serializedObject.FindProperty("_interactionRootStiffness"), 0f, 1f, new GUIContent("Rigidez da raiz"));
             EditorGUILayout.Slider(serializedObject.FindProperty("_interactionCompression"), 0f, 0.5f, new GUIContent("Compressão sob pisada"));
+            EditorGUILayout.Space(4);
+            SerializedProperty trailsProp = serializedObject.FindProperty("_enableInteractionTrails");
+            EditorGUILayout.PropertyField(trailsProp, new GUIContent("Rastros temporários e recuperação elástica"));
+            if (trailsProp.boolValue)
+            {
+                EditorGUI.indentLevel++;
+                EditorGUILayout.IntSlider(serializedObject.FindProperty("_trailMapResolution"), 64, 1024, new GUIContent("Resolução do mapa GPU (px)"));
+                EditorGUILayout.Slider(serializedObject.FindProperty("_trailMapWorldSize"), 32f, 256f, new GUIContent("Janela mundial do mapa (m)"));
+                EditorGUILayout.Slider(serializedObject.FindProperty("_trailMaxDeformation"), 0.3f, 2.5f, new GUIContent("Limite de deformação acumulada"));
+                EditorGUILayout.Slider(serializedObject.FindProperty("_trailTrampleRate"), 0f, 2.5f, new GUIContent("Taxa de amassamento repetido"));
+                if (GUILayout.Button("Limpar rastros agora"))
+                {
+                    _controller.ClearInteractionTrails();
+                }
+                EditorGUI.indentLevel--;
+            }
             EditorGUI.indentLevel--;
         }
     }

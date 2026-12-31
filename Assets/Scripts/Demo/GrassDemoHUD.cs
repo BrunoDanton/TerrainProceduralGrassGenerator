@@ -21,7 +21,9 @@ public sealed class GrassDemoHUD
         Action<string> onLoadScene,
         Action onToggleMode,
         Action<bool, float> onWindChanged,
-        Action<bool, float, float> onInteractionChanged)
+        Action<bool, float, float> onInteractionChanged,
+        Action<bool> onTrailsChanged = null,
+        Action onClearTrails = null)
     {
         if (!Visible)
             return;
@@ -32,7 +34,7 @@ public sealed class GrassDemoHUD
             ? "Ativa (esfera conectada)"
             : (status == GrassRuntimeControls.InteractionStatus.ArmedWaitingTarget ? "Habilitada (aguardando esfera)" : "Desabilitada");
 
-        GUI.Box(new Rect(14, 14, 380, 290), $"Terrain Procedural Grass · {Screen.width}×{Screen.height} · {smoothedFps:F0} FPS");
+        GUI.Box(new Rect(14, 14, 380, 318), $"Terrain Procedural Grass · {Screen.width}×{Screen.height} · {smoothedFps:F0} FPS");
         GUI.Label(new Rect(26, 38, 356, 20), $"Cena: {activeSceneName}  |  Modo: {modeLabel}");
 
         for (int i = 0; i < sceneNames.Length; i++)
@@ -69,13 +71,19 @@ public sealed class GrassDemoHUD
 
         GUI.Label(new Rect(26, 198, 356, 20), $"Colisão: {statusText}");
 
+        bool newTrails = GUI.Toggle(new Rect(26, 220, 175, 20), runtimeControls.TrailsEnabled, " Rastros elásticos");
+        if (newTrails != runtimeControls.TrailsEnabled)
+            onTrailsChanged?.Invoke(newTrails);
+        if (GUI.Button(new Rect(220, 218, 158, 22), "Limpar rastros"))
+            onClearTrails?.Invoke();
+
         string controlsLine = mode == GrassDemoController.ControlMode.PlayerBall
             ? "WASD/Setas: rolar bola | Shift: correr | Espaço: pular"
             : "WASD/QE + Botão Direito: voar | Shift: rápido";
-        GUI.Label(new Rect(26, 222, 356, 20), controlsLine);
-        GUI.Label(new Rect(26, 242, 356, 20), mode == GrassDemoController.ControlMode.PlayerBall
+        GUI.Label(new Rect(26, 246, 356, 20), controlsLine);
+        GUI.Label(new Rect(26, 266, 356, 20), mode == GrassDemoController.ControlMode.PlayerBall
             ? "Botão Direito: girar câmera | Scroll: zoom"
             : "Pressione P para controlar a bola sobre o terreno");
-        GUI.Label(new Rect(26, 264, 356, 20), "Tab: ocultar HUD | Esc: sair");
+        GUI.Label(new Rect(26, 288, 356, 20), "Tab: ocultar HUD | Esc: sair");
     }
 }

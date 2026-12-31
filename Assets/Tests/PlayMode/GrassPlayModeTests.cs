@@ -1841,7 +1841,7 @@ public class GrassPlayModeTests
                 for (int f = 0; f < 80 && ctrl.StreamingManager.PendingRequestCount > 0; f++)
                     yield return null;
 
-                Assert.AreEqual(0, ctrl.StreamingManager.PendingRequestCount, $"Fila deve esvaziar ao fim da volta {lap}.");
+            Assert.AreEqual(0, ctrl.StreamingManager.PendingRequestCount, $"Fila deve esvaziar ao fim da volta {lap}.");
                 float ownMiB = ctrl.LastGenerationMetrics.TotalOwnGeometryAndBuffersMiB;
                 Assert.LessOrEqual(ownMiB, 64f, "Memória própria deve permanecer dentro do orçamento configurado.");
                 if (lap == 0) warmupMem = ownMiB;
@@ -1852,6 +1852,182 @@ public class GrassPlayModeTests
         {
             Object.Destroy(camGo);
             DestroyTerrainBundle(terrainGo, td, layers, texs);
+        }
+    }
+
+    [UnityTest]
+    public IEnumerator Sprint12_PlayMode_BallPassRepeatedImpactsAndElasticRecoveryToRest()
+    {
+        if (!GrassTrailMapSystem.IsPlatformSupported())
+            Assert.Ignore("ComputeShader / R16G16B16A16_SFloat indisponível nesta plataforma.");
+
+        GrassInteractionManager.ClearAllForTesting();
+        GrassInteractionManager.GlobalInteractionEnabled = true;
+
+        CreateSlopedDisplacedTerrain(
+            Vector3.zero,
+            new Vector3(128f, 15f, 128f),
+            out var terrainGo, out var terrain, out var td, out var layers, out var texs);
+
+        GameObject camGo = new GameObject("Sprint12_TrailCam");
+        GameObject moverGo = null;
+        RenderTexture rt = new RenderTexture(320, 180, 24, RenderTextureFormat.ARGB32);
+        Texture2D texRest = new Texture2D(320, 180, TextureFormat.RGBA32, false);
+        Texture2D texAfterPass = new Texture2D(320, 180, TextureFormat.RGBA32, false);
+        Texture2D texTrampled = new Texture2D(320, 180, TextureFormat.RGBA32, false);
+        Texture2D texMidRec = new Texture2D(320, 180, TextureFormat.RGBA32, false);
+        Texture2D texRecovered = new Texture2D(320, 180, TextureFormat.RGBA32, false);
+
+        try
+        {
+            Camera cam = camGo.AddComponent<Camera>();
+            cam.clearFlags = CameraClearFlags.SolidColor;
+            cam.backgroundColor = Color.black;
+            cam.targetTexture = rt;
+            float groundY = terrain.SampleHeight(new Vector3(32f, 0f, 54f));
+            cam.transform.position = new Vector3(32f, groundY + 4.5f, 46f);
+            cam.transform.LookAt(new Vector3(32f, groundY + 0.3f, 54f));
+
+            GrassGenerationController ctrl = terrainGo.AddComponent<GrassGenerationController>();
+            ctrl.InjectDefaultTestData();
+            ctrl.SetReferenceCamera(cam);
+            ctrl.SetWindRuntime(false, 0f);
+            ctrl.SetInteractionTrailsEnabled(true);
+
+            // Configura recuperação rápida (2.5s) para validação determinística em PlayMode
+            if (ctrl.BladeTypesList != null && ctrl.BladeTypesList.Count > 0)
+            {
+                ctrl.BladeTypesList[0].ClumpSettings.TrailRecoveryTimeSeconds = 2.5f;
+                ctrl.BladeTypesList[0].ClumpSettings.TrailElasticity = 0.55f;
+                ctrl.BladeTypesList[0].ClumpSettings.TrailDamping = 0.70f;
+                ctrl.BladeTypesList[0].ClumpSettings.TrailTrampleRetention = 0.50f;
+            }
+
+            typeof(GrassGenerationController).GetField("_renderingMode", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)
+                .SetValue(ctrl, GrassRenderingMode.IndirectInstanced);
+            typeof(GrassGenerationController).GetField("_enableProximityStreaming", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)
+                .SetValue(ctrl, false);
+            typeof(GrassGenerationController).GetField("_grassDensity", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)
+                .SetValue(ctrl, 8);
+            typeof(GrassGenerationController).GetField("_debugVisualizationMode", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)
+                .SetValue(ctrl, GrassDebugVisualizationMode.UnlitFinalColor);
+            typeof(GrassGenerationController).GetField("_minimumAcceptableNoise", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)
+                .SetValue(ctrl, 0f);
+
+            ctrl.GenerateGrass();
+            ctrl.SetPlayerInteraction(null, true, 2.2f, 2.0f);
+            ctrl.ClearInteractionTrails();
+            terrain.drawHeightmap = false;
+            yield return null;
+
+            void CaptureFrame(Texture2D dst)
+            {
+                cam.Render();
+                RenderTexture prev = RenderTexture.active;
+                RenderTexture.active = rt;
+                dst.ReadPixels(new Rect(0, 0, rt.width, rt.height), 0, 0);
+                dst.Apply();
+                RenderTexture.active = prev;
+            }
+
+            int CountVegPixels(Texture2D t)
+            {
+                Color32[] p = t.GetPixels32();
+                int count = 0;
+                for (int i = 0; i < p.Length; i++)
+                    if (p[i].r + p[i].g + p[i].b > 8) count++;
+                return count;
+            }
+
+            int CountChangedPixels(Texture2D a, Texture2D b)
+            {
+                Color32[] pa = a.GetPixels32();
+                Color32[] pb = b.GetPixels32();
+                int changed = 0;
+                for (int i = 0; i < pa.Length; i++)
+                {
+                    if (Mathf.Abs(pa[i].r - pb[i].r) + Mathf.Abs(pa[i].g - pb[i].g) + Mathf.Abs(pa[i].b - pb[i].b) > 12)
+                        changed++;
+                }
+                return changed;
+            }
+
+            // 1. Repouso inicial
+            CaptureFrame(texRest);
+            int baseVegPixels = CountVegPixels(texRest);
+            Assert.Greater(baseVegPixels, 200, $"Baseline deve conter vegetação visível (baseVegPixels={baseVegPixels}).");
+
+            // 2. Passagem de interator invisível (esfera) cruzando a visão da câmera (metade x < 64) e depois RETIRADA do objeto
+            moverGo = new GameObject("Sprint12_InvisibleBall");
+            GrassInteractor inter = moverGo.AddComponent<GrassInteractor>();
+            inter.Shape = GrassInteractorShape.Sphere;
+            inter.Radius = 2.8f;
+            inter.Strength = 2.8f;
+            inter.SetExternalVelocity(new Vector3(6f, 0f, 0f));
+
+            for (int step = 0; step <= 10; step++)
+            {
+                float x = Mathf.Lerp(26f, 38f, step / 10f);
+                moverGo.transform.position = new Vector3(x, groundY + 0.5f, 54f);
+                ctrl.StepInteractionTrailsForTesting(0.05f);
+            }
+            // Retira o objeto completamente -> somente o rastro GPU deve manter a grama dobrada!
+            inter.InteractionActive = false;
+            ctrl.StepInteractionTrailsForTesting(0.02f);
+            yield return null;
+            CaptureFrame(texAfterPass);
+            float diffPass = CountChangedPixels(texRest, texAfterPass) / (float)baseVegPixels;
+            Assert.Greater(diffPass, 0.05f, $"Rastro deve permanecer visível na GPU após retirada da esfera (diffVeg={diffPass * 100f:F2}%, baseVeg={baseVegPixels}).");
+
+            // 3. Impactos repetidos no mesmo corredor -> vegetação mais amassada
+            inter.InteractionActive = true;
+            for (int pass = 0; pass < 4; pass++)
+            {
+                ctrl.StepInteractionTrailsForTesting(0.2f);
+                for (int step = 0; step <= 8; step++)
+                {
+                    float x = Mathf.Lerp(26f, 38f, step / 8f);
+                    moverGo.transform.position = new Vector3(x, groundY + 0.5f, 54f);
+                    ctrl.StepInteractionTrailsForTesting(0.04f);
+                }
+            }
+            inter.InteractionActive = false;
+            ctrl.StepInteractionTrailsForTesting(0.02f);
+            yield return null;
+            CaptureFrame(texTrampled);
+            float diffTrampled = CountChangedPixels(texRest, texTrampled) / (float)baseVegPixels;
+            Assert.Greater(diffTrampled, 0.05f, $"Impactos repetidos devem manter rastro forte (diffVeg={diffTrampled * 100f:F2}%).");
+
+            // 4. Recuperação intermediária (+4.5 s simulados sem objeto)
+            for (int s = 0; s < 15; s++)
+                ctrl.StepInteractionTrailsForTesting(0.3f);
+            yield return null;
+            CaptureFrame(texMidRec);
+            float diffMid = CountChangedPixels(texRest, texMidRec) / (float)baseVegPixels;
+            Assert.Less(diffMid, diffTrampled, $"Após 4.5s, a vegetação deve estar se recuperando (mid={diffMid * 100f:F2}% < trampled={diffTrampled * 100f:F2}%).");
+
+            // 5. Retorno completo ao repouso (+25 s simulados sem objeto)
+            for (int s = 0; s < 50; s++)
+                ctrl.StepInteractionTrailsForTesting(0.5f);
+            yield return null;
+            CaptureFrame(texRecovered);
+            float diffFinal = CountChangedPixels(texRest, texRecovered) / (float)baseVegPixels;
+            Assert.Less(diffFinal, 0.01f, $"Após recuperação completa, a grama deve retornar à posição de repouso (diffVeg={diffFinal * 100f:F3}%).");
+            Assert.IsFalse(ctrl.TrailMapSystem.HasActiveTrails, "Após expiração total, HasActiveTrails deve voltar a false.");
+        }
+        finally
+        {
+            if (moverGo != null) Object.Destroy(moverGo);
+            if (terrain != null) terrain.drawHeightmap = true;
+            Object.Destroy(rt);
+            Object.Destroy(texRest);
+            Object.Destroy(texAfterPass);
+            Object.Destroy(texTrampled);
+            Object.Destroy(texMidRec);
+            Object.Destroy(texRecovered);
+            Object.Destroy(camGo);
+            DestroyTerrainBundle(terrainGo, td, layers, texs);
+            GrassInteractionManager.ClearAllForTesting();
         }
     }
 }

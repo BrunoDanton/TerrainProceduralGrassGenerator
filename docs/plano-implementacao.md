@@ -131,11 +131,12 @@ O épico [#17](https://github.com/BrunoDanton/TerrainProceduralGrassGenerator/is
 
 ### Sprint 12 · Implementar rastros e recuperação elástica da vegetação · [#19](https://github.com/BrunoDanton/TerrainProceduralGrassGenerator/issues/19)
 
-- [ ] Manter um mapa de interação dinâmica na GPU para registrar direção e intensidade dos rastros temporários.
-- [ ] Implementar recuperação gradual com elasticidade, amortecimento e tempo de recuperação configuráveis por espécie.
-- [ ] Acumular impactos consecutivos com limite de deformação e permitir vegetação parcialmente amassada.
-- [ ] Preservar rastros temporariamente ao descarregar e recarregar chunks, respeitando o tempo decorrido.
-- [ ] Anexar testes e capturas com passagem da esfera, impactos repetidos, retirada do objeto e retorno à posição de repouso.
+- [x] Manter um mapa de interação dinâmica na GPU para registrar direção e intensidade dos rastros temporários.
+- [x] Implementar recuperação gradual com elasticidade, amortecimento e tempo de recuperação configuráveis por espécie.
+- [x] Acumular impactos consecutivos com limite de deformação e permitir vegetação parcialmente amassada.
+- [x] Preservar rastros temporariamente ao descarregar e recarregar chunks, respeitando o tempo decorrido.
+- [x] Anexar testes e capturas com passagem da esfera, impactos repetidos, retirada do objeto e retorno à posição de repouso.
+- **Aceite** — concluído em [docs/validacao/sprint-12/README.md](validacao/sprint-12/README.md): **98/98 Edit Mode** e **22/22 Play Mode** aprovados (**`120/120`**), mapa ping-pong GPU `R16G16B16A16_SFloat` (`GrassTrailSimulation.compute` + `GrassTrailMapSystem`, `4,00 MiB`, scroll exato por texel, 0 custo GPU quando inativo), recuperação elástica amortecida configurável por espécie (`_GrassSpeciesTrailParams[16]`), sequência visual no `CampoMultibioma` (`3,251%` após retirada da esfera → `3,688%` em 4 impactos → `1,798%` em `+6 s` → `0,0000%` no repouso) e benchmark Full HD estável (`GPU 4,77/5,71 ms`, `CPU 5,00/7,55 ms`, `Wall p95 9,29 ms`, `0` quadros vazios).
 
 ### Sprint 13 · Otimizar e validar interações na GPU · [#20](https://github.com/BrunoDanton/TerrainProceduralGrassGenerator/issues/20)
 

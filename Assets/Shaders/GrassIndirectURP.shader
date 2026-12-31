@@ -9,6 +9,8 @@ Shader "Grass/IndirectURP"
         _InteractionRadius ("Interaction Radius", Float) = 3.0
         _GrassInteractorCount ("Grass Interactor Count", Float) = 0
         _InteractionBendParams ("Interaction Bend Params (MaxRad, Falloff, RootStiff, Compression)", Vector) = (1.309, 2.0, 0.8, 0.15)
+        _GrassTrailMap ("Grass Trail Map (RGBAHalf)", 2D) = "black" {}
+        _GrassTrailMapParams ("Grass Trail Map Params (OriginX, OriginZ, InvWorldSize, Enabled)", Vector) = (0, 0, 0, 0)
         _EnableInteraction ("Enable Interaction", Float) = 1.0
         _CameraPosWS ("Camera Position WS", Vector) = (0, 0, 0, 1)
 
@@ -125,10 +127,13 @@ Shader "Grass/IndirectURP"
         SAMPLER(sampler_GrassCoverageMap);
         TEXTURE2D(_GrassMeanColorMap);
         SAMPLER(sampler_GrassMeanColorMap);
+        TEXTURE2D(_GrassTrailMap);
+        SAMPLER(sampler_GrassTrailMap);
 
         float4 _GrassSpeciesColorParams[16];     // x=terrainInf, y=maxHue, z=maxSat, w=maxVal
         float4 _GrassSpeciesVariationParams[16]; // x=regStr, y=clumpStr, z=bladeStr, w=validFlag
         float4 _GrassSpeciesShapeParams[16];     // x=curvature, y=maxTwistDeg, z=stiffness, w=useCustomShape
+        float4 _GrassSpeciesTrailParams[16];     // x=recoveryTimeSec, y=elasticity, z=damping, w=trampleRetention
         float4 _LodWidthCurvePoints[12];         // x=bandMidDist, y=widthMult, z=bandLower, w=bandUpper
         float4 _LodSmoothBandParams[12];         // x=maxDist, y=densityFrac, z=geomTier, w=widthMult
         float4 _LodSmoothTransitionWindows[12];  // x=transStart, y=transEnd, z=nextDensityFrac, w=nextGeomTier
@@ -145,6 +150,7 @@ Shader "Grass/IndirectURP"
             float _GrassInteractorCount;
             float _ChunkInteractorMask;
             float4 _InteractionBendParams;
+            float4 _GrassTrailMapParams;
 
             float _HasTerrainColorMap;
             float _HasTerrainNormalMap;
@@ -584,8 +590,9 @@ Shader "Grass/IndirectURP"
                 float safeFalloff = clamp(_InteractionBendParams.y, 0.5, 5.0);
                 int interCount = min(16, (int)round(_GrassInteractorCount));
                 uint chunkMask = (uint)round(max(0.0, _ChunkInteractorMask));
+                bool skipLiveLoop = (chunkMask == 1048576u); // bit 20: bucket apenas com rastro persistente
 
-                if (interCount > 0)
+                if (interCount > 0 && !skipLiveLoop)
                 {
                     [loop]
                     for (int k = 0; k < interCount; k++)
@@ -646,7 +653,7 @@ Shader "Grass/IndirectURP"
                         sumBendXZ += pushDir * weight;
                     }
                 }
-                else if (_InteractionRadius > 0.0001 && _InteractionPos.w > 0.0001)
+                else if (!skipLiveLoop && _InteractionRadius > 0.0001 && _InteractionPos.w > 0.0001)
                 {
                     float3 diff = bladeRootWS - _InteractionPos.xyz;
                     float distToPlayer = length(diff);
@@ -657,6 +664,56 @@ Shader "Grass/IndirectURP"
                         float lenXZ = length(diff.xz);
                         float2 pushDir = lenXZ > 0.0001 ? (diff.xz / lenXZ) : float2(cosY, -sinY);
                         sumBendXZ = pushDir * weight;
+                    }
+                }
+
+                // Sprint 12: amostra mapa de rastros persistentes na GPU e aplica recuperação elástica por espécie
+                if (_GrassTrailMapParams.w > 0.5 && _GrassTrailMapParams.z > 1e-6)
+                {
+                    float2 trailUV = (bladeRootWS.xz - _GrassTrailMapParams.xy) * _GrassTrailMapParams.z;
+                    float edgeDist = min(min(trailUV.x, 1.0 - trailUV.x), min(trailUV.y, 1.0 - trailUV.y));
+                    if (edgeDist > 0.0)
+                    {
+                        float edgeFade = saturate(edgeDist * 16.0);
+                        float4 trailSample = SAMPLE_TEXTURE2D_LOD(_GrassTrailMap, sampler_GrassTrailMap, trailUV, 0);
+                        float2 peakBend = trailSample.xy;
+                        float peakMag = length(peakBend);
+                        float trample = saturate(trailSample.z);
+                        if (peakMag > 1e-4 || trample > 1e-4)
+                        {
+                            float4 recParams = _GrassSpeciesTrailParams[min(inst.profileIndex, 15u)];
+                            float recTime = recParams.x > 0.05 ? recParams.x : 6.0;
+                            float elast = saturate(recParams.y);
+                            float damp = recParams.z > 0.05 ? clamp(recParams.z, 0.1, 1.0) : 0.65;
+                            float trampleRet = clamp(recParams.w, 0.0, 0.85);
+                            float elapsed = max(0.0, trailSample.w);
+
+                            float effRecTime = recTime * (1.0 + trample * trampleRet * 2.0);
+                            float uRec = elapsed / effRecTime;
+                            float decayRate = lerp(2.2, 4.2, damp);
+                            float env = exp(-uRec * decayRate);
+
+                            float underdamped = (1.0 - damp) * elast;
+                            float omega = lerp(2.5, 8.5, elast);
+                            float osc = cos(omega * uRec * underdamped * 2.0) + underdamped * 0.45 * sin(omega * uRec);
+                            float elasticFactor = env * lerp(1.0, osc, saturate(underdamped * 1.4));
+
+                            float trampleEnv = exp(-elapsed / max(0.5, effRecTime * 2.5));
+                            float trampleResidual = trample * trampleRet * trampleEnv;
+                            float totalFactor = elasticFactor + trampleResidual * (1.0 - saturate(env));
+
+                            if (abs(totalFactor) >= 0.002)
+                            {
+                                float2 trailBendXZ = peakBend * (totalFactor * edgeFade);
+                                // Combina contato ao vivo + rastro elástico sem cancelar a direção ativa
+                                float liveLen = length(sumBendXZ);
+                                float trailLen = length(trailBendXZ);
+                                if (liveLen < 1e-4)
+                                    sumBendXZ = trailBendXZ;
+                                else if (trailLen > 1e-4)
+                                    sumBendXZ = sumBendXZ + trailBendXZ * saturate(1.0 - liveLen * 0.35);
+                            }
+                        }
                     }
                 }
 
