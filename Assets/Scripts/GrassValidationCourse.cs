@@ -125,6 +125,7 @@ public class GrassValidationCourse : MonoBehaviour
     private int _smoothLodOverride = -1; // -1 = default da cena, 0 = desligado, 1 = ligado
     private int _gpuCullingOverride = -1; // -1 = default da cena, 0 = CPU, 1 = GPU Compute
     private int _gpuOcclusionOverride = -1; // -1 = default da cena, 0 = OFF, 1 = ON
+    private int _asyncStreamingOverride = -1; // -1 = default da cena, 0 = Síncrono, 1 = Jobs+Burst Assíncrono
     private int _benchmarkInteractorCount = 0;
     private bool _freezeCamera = false;
     private readonly List<GameObject> _benchmarkInteractors = new List<GameObject>(16);
@@ -217,6 +218,7 @@ public class GrassValidationCourse : MonoBehaviour
         int smoothOverride = -1;
         int gpuCullingOverride = -1;
         int gpuOcclusionOverride = -1;
+        int asyncStreamingOverride = -1;
         int benchmarkInteractors = 0;
         bool freezeCamera = false;
 
@@ -244,6 +246,8 @@ public class GrassValidationCourse : MonoBehaviour
                 int.TryParse(args[++i], out gpuCullingOverride);
             else if (string.Equals(args[i], "-gpuOcclusion", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
                 int.TryParse(args[++i], out gpuOcclusionOverride);
+            else if (string.Equals(args[i], "-asyncStreaming", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+                int.TryParse(args[++i], out asyncStreamingOverride);
             else if (string.Equals(args[i], "-benchmarkInteractors", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
                 int.TryParse(args[++i], out benchmarkInteractors);
             else if (string.Equals(args[i], "-courseFreezeCamera", StringComparison.OrdinalIgnoreCase))
@@ -262,6 +266,7 @@ public class GrassValidationCourse : MonoBehaviour
         course._smoothLodOverride = smoothOverride;
         course._gpuCullingOverride = gpuCullingOverride;
         course._gpuOcclusionOverride = gpuOcclusionOverride;
+        course._asyncStreamingOverride = asyncStreamingOverride;
         course._benchmarkInteractorCount = Mathf.Clamp(benchmarkInteractors, 0, GrassInteractionManager.MaxGpuInteractors);
         course._freezeCamera = freezeCamera;
         course.Configure(null, null, warmupFrames: warmup, framesPerSegment: framesPerSeg, outputSubfolder: "devbuild-course", maxInitialSettleFrames: settleCap);
@@ -345,6 +350,8 @@ public class GrassValidationCourse : MonoBehaviour
             _controller.UseGpuComputeCulling = _gpuCullingOverride > 0;
         if (_controller != null && _gpuOcclusionOverride >= 0)
             _controller.UseGpuTerrainOcclusion = _gpuOcclusionOverride > 0;
+        if (_controller != null && _asyncStreamingOverride >= 0)
+            _controller.SetUseAsyncBurstStreaming(_asyncStreamingOverride > 0);
 
         if (_controller != null && _activeLodRegime != GrassLodBenchmarkRegime.SceneDefault)
         {

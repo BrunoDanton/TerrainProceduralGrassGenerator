@@ -69,7 +69,7 @@ public static class Sprint10ValidationExporter
         CultureInfo inv = CultureInfo.InvariantCulture;
 
         StringBuilder csv = new StringBuilder(2048);
-        csv.AppendLine("lap,is_warmup,steps,drain_steps,queue_peak,resident_chunks,active_subcells,own_mib,gpu_blocks,async_completed,stale_discarded,e2e_p50_ms,e2e_p95_ms,build_p95_ms,peak_temp_native_kib");
+        csv.AppendLine("lap,is_warmup,steps,drain_steps,queue_peak,resident_chunks,active_subcells,own_mib,gpu_blocks,async_completed,stale_discarded,e2e_p50_ms,e2e_p95_ms,build_p95_ms,peak_temp_native_kib,queue_p95_ms,sampling_p95_ms,upload_p95_ms");
 
         StringBuilder md = new StringBuilder(4096);
         md.AppendLine("# Protocolo de 1 Volta de Aquecimento + 5 Voltas Medidas — Sprint 10");
@@ -141,7 +141,11 @@ public static class Sprint10ValidationExporter
                 ? buildSamples[Mathf.Clamp((int)Math.Ceiling(0.95 * buildSamples.Count) - 1, 0, buildSamples.Count - 1)]
                 : 0f;
 
-            sm.GetEndToEndLatencyPercentiles(out float e2eP50, out float e2eP95);
+            sm.GetDetailedLatencyPercentiles(
+                out float qP50, out float qP95,
+                out float sP50, out float sP95,
+                out float uP50, out float uP95,
+                out float e2eP50, out float e2eP95);
             float ownMiB = ir.TotalTrackedBudgetBytes / (1024f * 1024f);
             int lapCompleted = sm.AsyncJobsCompletedTotal - completedBefore;
             int lapStale = sm.DiscardedStaleJobCount - staleBefore;
@@ -154,10 +158,10 @@ public static class Sprint10ValidationExporter
 
             csv.AppendFormat(
                 inv,
-                "{0},{1},{2},{3},{4},{5},{6},{7:F2},{8},{9},{10},{11:F2},{12:F2},{13:F2},{14:F1}\n",
+                "{0},{1},{2},{3},{4},{5},{6},{7:F2},{8},{9},{10},{11:F2},{12:F2},{13:F2},{14:F1},{15:F2},{16:F2},{17:F2}\n",
                 lap, lap == 0 ? 1 : 0, steps, drainSteps, queuePeak,
                 sm.ResidentChunkCount, sm.ActiveNearSubcellCount, ownMiB, ir.BlockCount,
-                lapCompleted, lapStale, e2eP50, e2eP95, buildP95, tempKiB);
+                lapCompleted, lapStale, e2eP50, e2eP95, buildP95, tempKiB, qP95, sP95, uP95);
 
             string tipo = lap == 0 ? "Aquecimento" : $"Medida #{lap}";
             md.AppendLine($"| `{lap}` | {tipo} | `{queuePeak}` | `{drainSteps}` | `{sm.ResidentChunkCount}` | `{sm.ActiveNearSubcellCount}` | **`{ownMiB.ToString("F2", pt)}`** | `{ir.BlockCount}` | `{lapCompleted}` | `{lapStale}` | **`{e2eP50.ToString("F2", pt)} / {e2eP95.ToString("F2", pt)}`** | `{buildP95.ToString("F2", pt)}` |");

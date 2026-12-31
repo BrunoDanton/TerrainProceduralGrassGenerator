@@ -7347,4 +7347,108 @@ public class GrassSystemTests
             CleanupTestTerrain(terrainGo, td, l0, l1);
         }
     }
+
+    [Test]
+    public void Sprint10_1_EmptySubcellNoInfiniteLoop_DistantJobsPreserved_LimitedUploadAndConsecutiveTeleports()
+    {
+        CreateTestTerrain(Vector3.zero, new Vector3(128f, 15f, 128f), out var terrainGo, out var terrain, out var td, out var l0, out var l1);
+        Texture2D densityTex = new Texture2D(32, 32, TextureFormat.RGBA32, false, true);
+        GrassIndirectRenderer renderer = new GrassIndirectRenderer();
+        GrassStreamingManager streaming = new GrassStreamingManager();
+
+        try
+        {
+            Color32[] dPx = new Color32[32 * 32];
+            for (int i = 0; i < dPx.Length; i++) dPx[i] = new Color32(220, 0, 0, 255);
+            densityTex.SetPixels32(dPx);
+            densityTex.Apply();
+
+            var proc = new TerrainDataProcessor();
+            Assert.IsTrue(proc.TryInitialize(terrain));
+            var layers = new List<GrassLayerConfig> { new GrassLayerConfig(0, true) };
+            var species = new List<BladeType> { new BladeType("SubcellGrass", new Vector2(0.05f, 0.5f), 4f, null) };
+            species[0].ClumpSettings.BladesPerClump = 4;
+
+            var settings = new GrassDistributionSettings
+            {
+                ChunkSize = 32, GrassDensity = 4, TargetBladesPerSquareMeter = 12f,
+                DistributionMode = GrassDistributionMode.Clumps, DistributionVersion = GrassDistributionVersion.ProgressiveV2,
+                LeafDispersion = 0.25f, MinTextureWeight = 0.2f, NoiseSpaceMode = GrassNoiseSpaceMode.WorldMeters,
+                PerlinWorldScaleMeters = 24f, ClumpingWorldScaleMeters = 12f, DensityMap = densityTex,
+                MinimumAcceptableNoise = 0f, TerrainNormalBlend = 0.7f, MinScaleMultiplier = 0.8f, MaxScaleMultiplier = 1.2f,
+                HasTerrainColorMap = true, Seed = 2026
+            };
+
+            var lod = new GrassLodSettings();
+            lod.Enabled = true;
+            lod.ApplyPreset(GrassLodPreset.LushField9Bands, 120f, nearMultiplier: 2.5f);
+
+            var sampler = new GrassDistributionSampler(proc, layers, species, settings);
+            Assert.IsTrue(renderer.Initialize(species, null, 64L * 1024L * 1024L, 16384, GrassInstanceFormat.Compact16Bytes,
+                false, GrassDistributionMode.Clumps, 0.8f, 1.2f, 2026, lod));
+
+            streaming.Initialize(sampler, renderer, 32, 0.6f, 0.5f);
+            streaming.ConfigureAsyncBurst(species, enableAsyncBurst: true, maxConcurrentJobs: 4);
+
+            // 1. Gera vegetação com subcélulas próximas (4 m / 8 m) ativas
+            Vector3 camPos = new Vector3(32f, 4f, 32f);
+            for (int f = 0; f < 120; f++)
+            {
+                streaming.UpdateStreaming(camPos, 100f, 120f, 160f, 8f, 4L * 1024L * 1024L, 0.7f, false, lod, GrassDistanceMetric.Distance3D, true, 15f, 32f);
+                if (streaming.PendingRequestCount == 0 && streaming.ActiveNearSubcellCount > 0)
+                    break;
+            }
+            Assert.Greater(streaming.ActiveNearSubcellCount, 0, "Subcélulas próximas devem estar ativas antes da pintura.");
+
+            // Pinta máscara de densidade = 0 na região da câmera -> subcélulas ficam ConfirmedEmpty
+            for (int i = 0; i < dPx.Length; i++) dPx[i] = new Color32(0, 0, 0, 255);
+            densityTex.SetPixels32(dPx);
+            densityTex.Apply();
+            streaming.InvalidateRegion(new Bounds(new Vector3(32f, 0f, 32f), new Vector3(40f, 10f, 40f)));
+
+            for (int f = 0; f < 120 && (f == 0 || streaming.PendingRequestCount > 0); f++)
+                streaming.UpdateStreaming(camPos, 100f, 120f, 160f, 8f, 4L * 1024L * 1024L, 0.7f, false, lod, GrassDistanceMetric.Distance3D, true, 15f, 32f);
+            Assert.AreEqual(0, streaming.PendingRequestCount, "Fila deve drenar após esvaziar subcélulas.");
+
+            // Câmera parada por 120 quadros -> ZERO novas requisições (regressão de sub.NeedsRefresh=false)
+            int scheduledAfterEmpty = streaming.AsyncJobsScheduledTotal;
+            for (int idle = 0; idle < 120; idle++)
+                streaming.UpdateStreaming(camPos, 100f, 120f, 160f, 2f, 4L * 1024L * 1024L, 0.7f, false, lod, GrassDistanceMetric.Distance3D, true, 15f, 32f);
+            Assert.AreEqual(scheduledAfterEmpty, streaming.AsyncJobsScheduledTotal,
+                "Subcélula vazia após invalidação NÃO deve entrar em loop infinito de regeneração.");
+
+            // 2. Edição regional preserva jobs distantes em voo (não descarta globalmente por DataVersion)
+            for (int i = 0; i < dPx.Length; i++) dPx[i] = new Color32(220, 0, 0, 255);
+            densityTex.SetPixels32(dPx);
+            densityTex.Apply();
+            streaming.InvalidateRegion(new Bounds(new Vector3(64f, 0f, 64f), new Vector3(128f, 10f, 128f)));
+            // Agenda jobs em voo com orçamento reduzido (64 KiB/frame) para manter jobs pendentes
+            streaming.UpdateStreaming(camPos, 100f, 120f, 160f, 0.3f, 64L * 1024L, 0.7f, false, lod, GrassDistanceMetric.Distance3D, false);
+            int inFlightBefore = streaming.InFlightAsyncJobCount;
+            Assert.Greater(inFlightBefore, 0, "Deve haver jobs em voo antes da edição distante.");
+
+            // Edita região distante (112, 112) onde não há jobs próximos em voo -> jobs próximos sobrevivem!
+            int staleBeforeFarEdit = streaming.DiscardedStaleJobCount;
+            streaming.InvalidateRegion(new Bounds(new Vector3(112f, 0f, 112f), new Vector3(4f, 10f, 4f)));
+            streaming.UpdateStreaming(camPos, 100f, 120f, 160f, 0.3f, 64L * 1024L, 0.7f, false, lod, GrassDistanceMetric.Distance3D, false);
+            Assert.AreEqual(staleBeforeFarEdit, streaming.DiscardedStaleJobCount,
+                "Edição regional em (112,112) não deve descartar jobs válidos em execução em outra região.");
+
+            // 3. Teletransportes consecutivos cancelam em massa sem vazamento e respeitam ring buffer de 4096 amostras
+            Vector3[] jumps = { new Vector3(10f, 4f, 10f), new Vector3(115f, 4f, 115f), new Vector3(12f, 4f, 115f), new Vector3(115f, 4f, 12f) };
+            for (int j = 0; j < jumps.Length; j++)
+                streaming.UpdateStreaming(jumps[j], 80f, 96f, 128f, 2f, 256L * 1024L, 0.7f, false, lod, GrassDistanceMetric.Distance3D, false);
+            Assert.LessOrEqual(streaming.EndToEndLatencySampleCount, streaming.LatencyRingBufferCapacity);
+
+            streaming.GetDetailedLatencyPercentiles(out float q50, out float q95, out float s50, out float s95, out float u50, out float u95, out float v50, out float v95);
+            Assert.GreaterOrEqual(v95, 0f);
+        }
+        finally
+        {
+            streaming.Reset();
+            renderer.ReleaseAllResources();
+            Object.DestroyImmediate(densityTex);
+            CleanupTestTerrain(terrainGo, td, l0, l1);
+        }
+    }
 }

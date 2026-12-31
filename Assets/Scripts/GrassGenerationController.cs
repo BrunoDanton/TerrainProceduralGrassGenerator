@@ -350,6 +350,8 @@ public class GrassGenerationController : MonoBehaviour
     public List<BladeType> BladeTypesList => _bladeTypesList;
     public bool IsIndirectActive => _isIndirectActive;
     public bool EnableProximityStreaming => _enableProximityStreaming;
+    public bool UseAsyncBurstStreaming => _useAsyncBurstStreaming;
+    public void SetUseAsyncBurstStreaming(bool enabled) => _useAsyncBurstStreaming = enabled;
     public float StreamingPreloadRadius => _streamingPreloadRadius;
     public float StreamingUnloadRadius => _streamingUnloadRadius;
     public float MemoryBudgetMiB => _memoryBudgetMiB;

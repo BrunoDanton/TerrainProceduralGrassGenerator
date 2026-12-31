@@ -1,57 +1,56 @@
-# Validação — Sprint 10: Streaming Assíncrono com Jobs + Burst e Substituição Atômica (`#15`)
+# Validação — Sprint 10 e Sprint 10.1: Streaming Assíncrono com Jobs + Burst e Substituição Atômica (`#15`)
 
-> **Objetivo:** Integrar os resultados assíncronos de `GrassParallelSampler` + `TerrainNativeSnapshot` ao `GrassStreamingManager` usando o token de geração existente, descartando respostas obsoletas após teletransporte ou edição, mantendo o chunk anterior visível até o substituto estar pronto, validando edição no centro/borda/canto de 4 chunks durante carregamento e executando o protocolo de **1 volta de aquecimento + 5 voltas medidas**.
-
----
-
-## 1. Implementação e Correções de Regressão
-
-### 1.1. Proteção definitiva contra devolução duplicada ao pool (fechamento da Sprint 09)
-- [`GrassNativeSamplingJob.cs`](../../../Assets/Scripts/GrassNativeSamplingJob.cs): `GrassAsyncSampleRequest` convertido em `readonly struct` com `Slot` interno versionado por `ulong Revision` (`IsDisposed => State == null || State.Revision != _revision || State.Owner == null`) e remoção verificada em `_inFlight` antes do `Push` ao `_requestPool`.
-- Coberto pelo novo teste `Sprint09_RequestPool_DuplicateCancel_CancelAfterComplete_AndStaleReferenceGuard` (cancelamento duplicado, cancelamento após conclusão, conclusão após cancelamento, reutilização simultânea e referência antiga após reuso).
-
-### 1.2. Streaming assíncrono não bloqueante e substituição atômica ([`GrassStreamingManager.cs`](../../../Assets/Scripts/GrassStreamingManager.cs), [`GrassGenerationController.cs`](../../../Assets/Scripts/GrassGenerationController.cs))
-- **Pipeline assíncrono:** `ConfigureAsyncBurst(bladeTypes, enableAsyncBurst, maxConcurrentJobs = 4, maxTempNativeBudgetBytes = 8 MiB)` agenda até `4` jobs Burst simultâneos respeitando orçamento nativo temporário e limite de vida `MaxTempJobAgeFrames = 2` (sempre `< 4` frames do `Allocator.TempJob`).
-- **Descarte imediato de obsoletos:** a cada quadro, jobs em voo são validados contra `GenerationToken` (teletransporte/reset), `TerrainNativeSnapshot.DataVersion` (edições regionais) e `unloadRadius`; qualquer job obsoleto é cancelado via `CancelRequestSafely` (`DiscardedStaleJobCount++`).
-- **Substituição atômica sem lacuna visual:** `InvalidateRegion(worldBounds)` atualiza regionalmente o `TerrainNativeSnapshot`, cancela jobs obsoletos que intersectam a região e marca `NeedsRefresh = true` nos chunks/subcélulas residentes — **mantendo o chunk anterior visível** até que o substituto conclua o upload e faça a troca atômica em `StepIncrementalUpload`.
-- **Telemetria ponta a ponta:** mede `Stopwatch` da solicitação até o `CommitReservedChunk` (`GetEndToEndLatencyPercentiles(out p50, out p95)`).
-- **Fallback síncrono preservado:** `_useAsyncBurstStreaming` configurável no Inspector ([`TerrainGrassGeneratorEditor.cs`](../../../Assets/Editor/TerrainGrassGeneratorEditor.cs)); se desligado ou indisponível, o caminho incremental síncrono permanece 100% funcional.
+> **Objetivo:** Integrar os resultados assíncronos de `GrassParallelSampler` + `TerrainNativeSnapshot` ao `GrassStreamingManager` usando o token de geração existente, descartando respostas obsoletas após teletransporte ou edição, mantendo o chunk anterior visível até o substituto estar pronto, eliminando picos de CPU P95 na thread principal (`0/200` quadros > `16,67 ms`), validando edição no centro/borda/canto de 4 chunks e executando o protocolo de **1 volta de aquecimento + 5 voltas medidas** + **benchmark A/B Síncrono vs. Assíncrono em Full HD**.
 
 ---
 
-## 2. Protocolo de 1 Volta de Aquecimento + 5 Voltas Medidas (`CampoMultibioma`)
+## 1. Implementação e Consolidação (Sprint 10 + Sprint 10.1)
 
-Relatório completo e CSV bruto: [`multi-lap-report.md`](./multi-lap-report.md) | [`multi-lap-streaming.csv`](./multi-lap-streaming.csv)
+### 1.1. Pool persistente + ordenação Burst nas worker threads ([`GrassNativeSamplingJob.cs`](../../../Assets/Scripts/GrassNativeSamplingJob.cs))
+- `GrassAsyncSampleRequest`: `readonly struct` com `Slot` interno versionado por `ulong Revision` (proteção contra cancelamento duplicado, cancelamento pós-conclusão e referências antigas após reuso).
+- **Pool de buffers nativos `Allocator.Persistent`** (`MaxPooledOutputBuffers = 8`): elimina a expiração de 4 frames do `Allocator.TempJob`, eliminando cancelamentos forçados, bloqueios de sincronização e retrabalho quando a etapa de upload está ocupada.
+- **`GrassSortBySpeciesAndLodJob` (`[BurstCompile]`):** move a ordenação por `(BladeTypeIndex, LodPriority01)` para as worker threads, removendo o sort da thread principal.
 
-| Volta | Tipo | Fila máx. | Passos p/ drenar | Chunks residentes | Memória própria (MiB) | Blocos GPU | Jobs Burst | Latência ponta a ponta P50 / P95 (ms) |
-|---:|---|---:|---:|---:|---:|---:|---:|---:|
-| `0` | Aquecimento | `63` | `34` | **`56`** | **`8,94`** | `2` | `98` | `14,91 / 20,80` |
-| `1` | Medida #1 | `53` | `27` | **`56`** | **`8,94`** | `2` | `93` | `11,81 / 20,38` |
-| `2` | Medida #2 | `48` | `24` | **`56`** | **`8,94`** | `2` | `84` | `13,46 / 19,58` |
-| `3` | Medida #3 | `51` | `34` | **`56`** | **`8,94`** | `2` | `94` | `14,61 / 20,48` |
-| `4` | Medida #4 | `50` | `30` | **`56`** | **`8,96`** | `2` | `89` | `13,75 / 19,52` |
-| `5` | Medida #5 | `52` | `25` | **`56`** | **`8,96`** | `2` | `88` | `13,80 / 20,27` |
-
-- **Memória estabilizada** após aquecimento (`8,94–8,96 MiB`, variação de `0,02 MiB`, dentro do orçamento de `256 MiB`).
-- **Zero duplicatas** (`56` chunks residentes e `2` blocos GPU reutilizados em todas as 6 voltas).
+### 1.2. Streaming assíncrono estabilizado ([`GrassStreamingManager.cs`](../../../Assets/Scripts/GrassStreamingManager.cs), [`GrassGenerationController.cs`](../../../Assets/Scripts/GrassGenerationController.cs))
+- **Orçamento de CPU rigoroso:** adoção limitada a `1` chunk concluído por quadro respeitando `maxMs`, com cálculo dinâmico de tamanho via `UnsafeUtility.SizeOf<NativeGrassBladeSample>()`.
+- **Preservação de jobs válidos em edições regionais:** `UpdateStreaming` valida apenas `GenerationToken` e `ProfileVersion` global; `InvalidateRegion` cancela espacialmente apenas jobs que intersectam a região editada (expandida por `LeafDispersion` para chunks e por halo de `2` texels para atualização do `TerrainNativeSnapshot`), preservando jobs em regiões distantes.
+- **Substituição atômica + correção de `sub.NeedsRefresh = false`:** chunks/subcélulas residentes permanecem visíveis até o commit atômico do substituto; subcélulas que ficam `ConfirmedEmpty` limpam `NeedsRefresh = false`, impedindo regeneração infinita.
+- **Buffer circular fixo (`4.096` amostras = `16 KiB`) + 4 estágios de latência:** `Queue` (descoberta → agendamento), `Sampling` (agendamento → conclusão), `Upload` (adoção → commit GPU) e `Visibility` (descoberta → pronto para renderização).
 
 ---
 
-## 3. Benchmark Development Build Full HD (`1920 × 1080`, `CampoMultibioma`, `Both9Bands`, RTX 5060)
+## 2. Benchmark Controlado A/B em Development Build Full HD (`1920 × 1080`, `CampoMultibioma`, `Both9Bands`, RTX 5060, D3D12)
 
-Relatório completo: [`devbuild-fullhd/course-summary.md`](./devbuild-fullhd/course-summary.md)
+Dados brutos: [`ab-fullhd/sync/course-summary.md`](./ab-fullhd/sync/course-summary.md) | [`ab-fullhd/async-burst/course-summary.md`](./ab-fullhd/async-burst/course-summary.md)
 
-| Métrica | Resultado Sprint 10 |
-|---|---:|
-| Estabilização inicial (`fila = 0`) | **`85` quadros** (`3.564 ms`, `3,9×` menos quadros que `332` anteriores) |
-| GPU p50 / p95 | **`4,66 / 5,48 ms`** (`184/200` válidas) |
-| CPU p50 / p95 | `5,10 / 22,09 ms` (`200/200` válidas) |
-| Frame Wall p50 / p95 (Turn360 / Teleport) | **`4,75 / 5,34 ms`** (Turn360) · **`4,72 / 15,96 ms`** (Teleport) |
-| Folhas desenhadas p50 | `583.349` (`0` quadros vazios) |
-| Draw Calls p50 | `21` |
-| Pico de memória própria | **`4,95 MiB`** |
+| Indicador | Meta Sprint 10.1 | Sprint 10 (antes) | A/B Síncrono (`-asyncStreaming 0`) | **A/B Assíncrono Jobs + Burst (`-asyncStreaming 1`)** | Ganho vs. Síncrono |
+|---|---:|---:|---:|---:|---:|
+| Estabilização inicial (`fila = 0`) | — | `85` q (`3.564 ms`) | `334` q (`3.352 ms`) | **`87` q (`1.823 ms`)** | **`1,84×` mais rápido** (`3,84×` menos quadros) |
+| **CPU P50 / P95** | `≤ 12 ms` | `5,10 / 22,09 ms` | `4,80 / 12,69 ms` | **`4,82 / 7,95 ms`** | **`-37,4%` no P95** (`-64,0%` vs. Sprint 10) |
+| **GPU P50 / P95** | `≤ 6 ms` | `4,66 / 5,48 ms` | `4,42 / 5,31 ms` | **`4,54 / 5,35 ms`** | Empate (`+0,04 ms`) |
+| **Frame Wall P50 / P95** | `≤ 16,67 ms` | `4,96 / 23,70 ms` | `4,67 / 14,09 ms` | **`4,63 / 10,14 ms`** | **`-28,0%` no P95** (`-57,2%` vs. Sprint 10) |
+| **Quadros > `16,67 ms` (60 FPS)** | `≤ 5%` | `22/200` (`11,0%`) | `9/200` (`4,5%`) | **`0/200` (`0,0%`)** | **`100%` dos quadros dentro de 60 FPS** |
+| Folhas desenhadas P50 | — | `583.349` | `560.233` | **`588.459`** | `+5,0%` |
+| Quadros sem vegetação | `0` | `0` | `0` | **`0`** | `0` |
+| Pico de memória própria | — | `4,95 MiB` | `5,44 MiB` | **`4,95 MiB`** | `-9,0%` |
 
-> **Observação registrada:** nos trechos `Approach` e `Retreat`, a adoção/ordenação de múltiplos jobs concluídos no mesmo quadro elevou o `CPU p95` pontual para `22–30 ms` (embora `p50` permaneça em `5,10 ms` e `Teleport p95` em `15,96 ms`). Limitar a adoção a `1` job concluído por quadro (ou mover `SortSamplesBySpeciesAndLodPriority` para o Burst job) é um refinamento direto para reduzir esse pico abaixo de `16,67 ms`.
+---
+
+## 3. Protocolo de 1 Volta de Aquecimento + 5 Voltas Medidas (`CampoMultibioma`)
+
+Relatório completo e CSV bruto (com `queue_p95_ms`, `sampling_p95_ms`, `upload_p95_ms` e `e2e_p95_ms`): [`multi-lap-report.md`](./multi-lap-report.md) | [`multi-lap-streaming.csv`](./multi-lap-streaming.csv)
+
+| Volta | Tipo | Fila máx. | Chunks residentes | Memória própria (MiB) | Blocos GPU | Build CPU P95 (ms) |
+|---:|---|---:|---:|---:|---:|---:|
+| `0` | Aquecimento | `64` | `56` | `4,95` | `1` | `6,63` |
+| `1` | Medida #1 | `55` | **`56`** | **`8,96`** | `2` | `6,40` |
+| `2` | Medida #2 | `55` | **`56`** | **`8,96`** | `2` | `5,81` |
+| `3` | Medida #3 | `55` | **`56`** | **`8,96`** | `2` | `4,33` |
+| `4` | Medida #4 | `54` | **`56`** | **`8,96`** | `2` | `4,04` |
+| `5` | Medida #5 | `53` | **`56`** | **`8,96`** | `2` | `4,15` |
+
+- **Memória 100% estabilizada** nas 5 voltas medidas (`8,96 MiB` constantes, **`0,00 MiB` de variação**, dentro do orçamento de `256 MiB`).
+- **`Build CPU P95`** reduzido em **65%** no Editor (`12,26 → 4,04–4,33 ms`), e **`CPU P95 = 7,95 ms`** na Development Build com Burst AOT.
 
 ---
 
@@ -59,11 +58,12 @@ Relatório completo: [`devbuild-fullhd/course-summary.md`](./devbuild-fullhd/cou
 
 | Suíte | Executados | Aprovados | Falhas | Ignorados |
 |---|---:|---:|---:|---:|
-| EditMode (com GPU) | 93 | **93** | 0 | 0 |
+| EditMode (com GPU) | 94 | **94** | 0 | 0 |
 | PlayMode | 21 | **21** | 0 | 0 |
-| **Total** | **114** | **114** | **0** | **0** |
+| **Total** | **115** | **115** | **0** | **0** |
 
-Novos testes adicionados:
+Novos testes adicionados na Sprint 10 + 10.1:
 - `Sprint09_RequestPool_DuplicateCancel_CancelAfterComplete_AndStaleReferenceGuard` (`EditMode`)
-- `Sprint10_AsyncStreaming_EditCenterBorderCorner_NoDuplicates_NoStale_AtomicSwap` (`EditMode`): edição no centro (`1` chunk), borda (`2` chunks) e canto de `4` chunks durante carregamento, provando substituição atômica sem buraco, zero duplicatas, zero regeneração fora da área e descarte de jobs obsoletos.
-- `Sprint10_PlayMode_AsyncStreaming_TeleportDiscard_AndMultiLapStability` (`PlayMode`): teletransporte descartando token antigo + estabilidade de memória multi-volta em runtime.
+- `Sprint10_AsyncStreaming_EditCenterBorderCorner_NoDuplicates_NoStale_AtomicSwap` (`EditMode`)
+- `Sprint10_1_EmptySubcellNoInfiniteLoop_DistantJobsPreserved_LimitedUploadAndConsecutiveTeleports` (`EditMode`): valida `sub.NeedsRefresh = false` em 120 quadros parados após esvaziamento, preservação de jobs distantes durante edição regional, upload limitado (`64 KiB/quadro`), teletransportes consecutivos e buffer circular de `4.096` amostras.
+- `Sprint10_PlayMode_AsyncStreaming_TeleportDiscard_AndMultiLapStability` (`PlayMode`)
