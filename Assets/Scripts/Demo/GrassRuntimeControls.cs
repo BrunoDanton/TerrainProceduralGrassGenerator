@@ -18,6 +18,7 @@ public sealed class GrassRuntimeControls
     public float WindStrength { get; private set; } = 0.8f;
     public bool InteractionEnabled { get; private set; } = true;
     public bool TrailsEnabled { get; private set; } = true;
+    public float TrailStrength { get; private set; } = 1.0f;
     public float InteractionRadius { get; private set; } = 1.8f;
     public float InteractionStrength { get; private set; } = 1.2f;
     public int CachedControllerCount => _cachedControllers != null ? _cachedControllers.Length : 0;
@@ -43,6 +44,8 @@ public sealed class GrassRuntimeControls
         {
             WindEnabled = _cachedControllers[0].IsWindEnabled;
             WindStrength = Mathf.Max(0.2f, _cachedControllers[0].WindStrength);
+            TrailsEnabled = _cachedControllers[0].EnableInteractionTrails;
+            TrailStrength = _cachedControllers[0].TrailStrength;
         }
     }
 
@@ -73,16 +76,20 @@ public sealed class GrassRuntimeControls
         ApplyInteractionToControllers(target);
     }
 
-    public void SetTrailsEnabled(bool enabled)
+    public void SetTrails(bool enabled, float strength = -1f)
     {
         TrailsEnabled = enabled;
+        if (strength >= 0f)
+            TrailStrength = Mathf.Clamp(strength, 0f, 3f);
         EnsureValidCache();
         for (int i = 0; i < _cachedControllers.Length; i++)
         {
             if (_cachedControllers[i] != null)
-                _cachedControllers[i].SetInteractionTrailsEnabled(enabled);
+                _cachedControllers[i].SetInteractionTrailsEnabled(TrailsEnabled, TrailStrength);
         }
     }
+
+    public void SetTrailsEnabled(bool enabled) => SetTrails(enabled, -1f);
 
     public void ClearTrails()
     {

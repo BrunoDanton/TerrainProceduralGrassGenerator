@@ -142,6 +142,7 @@ public class GrassGenerationController : MonoBehaviour
 
     [Header("Rastros Temporários e Recuperação Elástica (Sprint 12)")]
     [SerializeField] private bool _enableInteractionTrails = true;
+    [Range(0f, 3f)] [SerializeField] private float _trailStrength = 1.0f;
     [Range(64, 1024)] [SerializeField] private int _trailMapResolution = GrassTrailMapSystem.DefaultResolution;
     [Range(32f, 256f)] [SerializeField] private float _trailMapWorldSize = GrassTrailMapSystem.DefaultWorldSizeMeters;
     [Range(0.3f, 2.5f)] [SerializeField] private float _trailMaxDeformation = GrassTrailMapSystem.DefaultMaxTrailMagnitude;
@@ -381,20 +382,29 @@ public class GrassGenerationController : MonoBehaviour
     public GrassIndirectRenderer IndirectRenderer => _indirectRenderer;
     public GrassTrailMapSystem TrailMapSystem => _trailMapSystem;
     public bool EnableInteractionTrails => _enableInteractionTrails;
+    public float TrailStrength => Mathf.Clamp(_trailStrength, 0f, 3f);
     public int TrailMapResolution => _trailMapResolution;
     public float TrailMapWorldSize => _trailMapWorldSize;
     public float TrailMaxDeformation => _trailMaxDeformation;
     public float TrailTrampleRate => _trailTrampleRate;
 
-    public void SetInteractionTrailsEnabled(bool enabled)
+    public void SetInteractionTrailsEnabled(bool enabled, float trailStrength = -1f)
     {
         _enableInteractionTrails = enabled;
+        if (trailStrength >= 0f)
+            _trailStrength = Mathf.Clamp(trailStrength, 0f, 3f);
         if (!enabled)
         {
             _trailMapSystem.ClearTrails();
             _indirectRenderer?.SetTrailMapState(false, default);
-            ApplyTrailMapToActiveMaterials();
         }
+        ApplyTrailMapToActiveMaterials();
+    }
+
+    public void SetInteractionTrailStrength(float trailStrength)
+    {
+        _trailStrength = Mathf.Clamp(trailStrength, 0f, 3f);
+        ApplyTrailMapToActiveMaterials();
     }
 
     public void ClearInteractionTrails()
@@ -2644,7 +2654,9 @@ public class GrassGenerationController : MonoBehaviour
     private void ApplyTrailMapToActiveMaterials()
     {
         Texture trailTex = _trailMapSystem.CurrentTrailTexture != null ? (Texture)_trailMapSystem.CurrentTrailTexture : Texture2D.blackTexture;
-        Vector4 trailParams = _trailMapSystem.GetShaderTrailMapParams(_enableInteractionTrails && GrassInteractionManager.GlobalInteractionEnabled);
+        Vector4 trailParams = _trailMapSystem.GetShaderTrailMapParams(
+            _enableInteractionTrails && GrassInteractionManager.GlobalInteractionEnabled,
+            _trailStrength);
         Material indMat = _indirectRenderer != null ? _indirectRenderer.IndirectMaterial : null;
         if (indMat != null)
         {

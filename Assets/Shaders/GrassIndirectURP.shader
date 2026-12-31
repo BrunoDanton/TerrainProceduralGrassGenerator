@@ -10,7 +10,7 @@ Shader "Grass/IndirectURP"
         _GrassInteractorCount ("Grass Interactor Count", Float) = 0
         _InteractionBendParams ("Interaction Bend Params (MaxRad, Falloff, RootStiff, Compression)", Vector) = (1.309, 2.0, 0.8, 0.15)
         _GrassTrailMap ("Grass Trail Map (RGBAHalf)", 2D) = "black" {}
-        _GrassTrailMapParams ("Grass Trail Map Params (OriginX, OriginZ, InvWorldSize, Enabled)", Vector) = (0, 0, 0, 0)
+        _GrassTrailMapParams ("Grass Trail Map Params (OriginX, OriginZ, InvWorldSize, Strength)", Vector) = (0, 0, 0, 0)
         _EnableInteraction ("Enable Interaction", Float) = 1.0
         _CameraPosWS ("Camera Position WS", Vector) = (0, 0, 0, 1)
 
@@ -668,7 +668,7 @@ Shader "Grass/IndirectURP"
                 }
 
                 // Sprint 12: amostra mapa de rastros persistentes na GPU e aplica recuperação elástica por espécie
-                if (_GrassTrailMapParams.w > 0.5 && _GrassTrailMapParams.z > 1e-6)
+                if (_GrassTrailMapParams.w > 0.001 && _GrassTrailMapParams.z > 1e-6)
                 {
                     float2 trailUV = (bladeRootWS.xz - _GrassTrailMapParams.xy) * _GrassTrailMapParams.z;
                     float edgeDist = min(min(trailUV.x, 1.0 - trailUV.x), min(trailUV.y, 1.0 - trailUV.y));
@@ -704,7 +704,7 @@ Shader "Grass/IndirectURP"
 
                             if (abs(totalFactor) >= 0.002)
                             {
-                                float2 trailBendXZ = peakBend * (totalFactor * edgeFade);
+                                float2 trailBendXZ = peakBend * (totalFactor * edgeFade * _GrassTrailMapParams.w);
                                 // Combina contato ao vivo + rastro elástico sem cancelar a direção ativa
                                 float liveLen = length(sumBendXZ);
                                 float trailLen = length(trailBendXZ);

@@ -7590,6 +7590,8 @@ public class GrassSystemTests
         Assert.AreEqual(1.0f, pxAfterScroll.a, 0.08f, "Tempo decorrido deve avançar exatamente +1.0 s durante o scroll.");
 
         // 4. Expiração automática após maxExpirySeconds sem interatores -> HasActiveTrails volta a false
+        Assert.AreEqual(2.25f, trail.GetShaderTrailMapParams(true, 2.25f).w, 1e-4f, "Força do rastro deve ser propagada em _GrassTrailMapParams.w.");
+        Assert.AreEqual(0f, trail.GetShaderTrailMapParams(true, 0f).w, 1e-4f, "Força 0 deve desativar amostragem do rastro no shader.");
         for (int s = 0; s < 50; s++)
             trail.StepSimulation(movedCenter, 0.5f, 0, posRad, velStr, shape);
         Assert.IsFalse(trail.HasActiveTrails, "Rastros expirados devem voltar a HasActiveTrails=false para zerar custo GPU.");

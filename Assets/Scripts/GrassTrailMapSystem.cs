@@ -66,13 +66,14 @@ public sealed class GrassTrailMapSystem : IDisposable
     public long EstimatedGpuMemoryBytes => _isInitialized ? (long)_resolution * _resolution * 8L * 2L : 0L;
 
     /// <summary>
-    /// Retorna o vetor _GrassTrailMapParams = (originX, originZ, invWorldSize, enabledFlag).
+    /// Retorna o vetor _GrassTrailMapParams = (originX, originZ, invWorldSize, trailStrengthOrZero).
     /// </summary>
-    public Vector4 GetShaderTrailMapParams(bool enabled)
+    public Vector4 GetShaderTrailMapParams(bool enabled, float trailStrength = 1f)
     {
-        if (!_isInitialized || !enabled || !_hasActiveTrails)
+        float effStrength = Mathf.Clamp(trailStrength, 0f, 3f);
+        if (!_isInitialized || !enabled || !_hasActiveTrails || effStrength <= 0.001f)
             return new Vector4(0f, 0f, 0f, 0f);
-        return new Vector4(_worldOriginXZ.x, _worldOriginXZ.y, 1f / Mathf.Max(1f, _worldSizeMeters), 1f);
+        return new Vector4(_worldOriginXZ.x, _worldOriginXZ.y, 1f / Mathf.Max(1f, _worldSizeMeters), effStrength);
     }
 
     public static bool IsPlatformSupported()

@@ -318,7 +318,7 @@ public sealed class GrassDemoController : MonoBehaviour
             ToggleControlMode,
             SetWindRuntime,
             SetInteractionRuntime,
-            enabled => RuntimeControls.SetTrailsEnabled(enabled),
+            (enabled, strength) => RuntimeControls.SetTrails(enabled, strength),
             () => RuntimeControls.ClearTrails()
         );
     }

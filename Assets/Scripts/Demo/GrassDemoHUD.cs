@@ -22,7 +22,7 @@ public sealed class GrassDemoHUD
         Action onToggleMode,
         Action<bool, float> onWindChanged,
         Action<bool, float, float> onInteractionChanged,
-        Action<bool> onTrailsChanged = null,
+        Action<bool, float> onTrailsChanged = null,
         Action onClearTrails = null)
     {
         if (!Visible)
@@ -34,7 +34,7 @@ public sealed class GrassDemoHUD
             ? "Ativa (esfera conectada)"
             : (status == GrassRuntimeControls.InteractionStatus.ArmedWaitingTarget ? "Habilitada (aguardando esfera)" : "Desabilitada");
 
-        GUI.Box(new Rect(14, 14, 380, 318), $"Terrain Procedural Grass · {Screen.width}×{Screen.height} · {smoothedFps:F0} FPS");
+        GUI.Box(new Rect(14, 14, 380, 344), $"Terrain Procedural Grass · {Screen.width}×{Screen.height} · {smoothedFps:F0} FPS");
         GUI.Label(new Rect(26, 38, 356, 20), $"Cena: {activeSceneName}  |  Modo: {modeLabel}");
 
         for (int i = 0; i < sceneNames.Length; i++)
@@ -72,18 +72,23 @@ public sealed class GrassDemoHUD
         GUI.Label(new Rect(26, 198, 356, 20), $"Colisão: {statusText}");
 
         bool newTrails = GUI.Toggle(new Rect(26, 220, 175, 20), runtimeControls.TrailsEnabled, " Rastros elásticos");
-        if (newTrails != runtimeControls.TrailsEnabled)
-            onTrailsChanged?.Invoke(newTrails);
         if (GUI.Button(new Rect(220, 218, 158, 22), "Limpar rastros"))
             onClearTrails?.Invoke();
+
+        GUI.Label(new Rect(32, 244, 109, 20), "Força do rastro");
+        float newTrailStr = GUI.HorizontalSlider(new Rect(145, 248, 165, 16), runtimeControls.TrailStrength, 0f, 3.0f);
+        GUI.Label(new Rect(316, 244, 62, 20), $"{newTrailStr:F2}");
+
+        if (newTrails != runtimeControls.TrailsEnabled || Mathf.Abs(newTrailStr - runtimeControls.TrailStrength) > 0.01f)
+            onTrailsChanged?.Invoke(newTrails, newTrailStr);
 
         string controlsLine = mode == GrassDemoController.ControlMode.PlayerBall
             ? "WASD/Setas: rolar bola | Shift: correr | Espaço: pular"
             : "WASD/QE + Botão Direito: voar | Shift: rápido";
-        GUI.Label(new Rect(26, 246, 356, 20), controlsLine);
-        GUI.Label(new Rect(26, 266, 356, 20), mode == GrassDemoController.ControlMode.PlayerBall
+        GUI.Label(new Rect(26, 270, 356, 20), controlsLine);
+        GUI.Label(new Rect(26, 290, 356, 20), mode == GrassDemoController.ControlMode.PlayerBall
             ? "Botão Direito: girar câmera | Scroll: zoom"
             : "Pressione P para controlar a bola sobre o terreno");
-        GUI.Label(new Rect(26, 288, 356, 20), "Tab: ocultar HUD | Esc: sair");
+        GUI.Label(new Rect(26, 312, 356, 20), "Tab: ocultar HUD | Esc: sair");
     }
 }

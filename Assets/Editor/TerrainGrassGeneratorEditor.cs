@@ -34,7 +34,7 @@ public class TerrainGrassGeneratorEditor : Editor
         "_isWindEnabled", "_windSpeed", "_windStrength", "_windDirection", "_windTurbulence",
         "_canInteract", "_playerTransform", "_interactionRadius", "_interactionStrength",
         "_interactionMaxBendAngle", "_interactionFalloff", "_interactionRootStiffness", "_interactionCompression",
-        "_enableInteractionTrails", "_trailMapResolution", "_trailMapWorldSize", "_trailMaxDeformation", "_trailTrampleRate",
+        "_enableInteractionTrails", "_trailStrength", "_trailMapResolution", "_trailMapWorldSize", "_trailMaxDeformation", "_trailTrampleRate",
         // Distância e qualidade
         "_shouldUseDistanceCulling", "_maxRenderDistance", "_shouldUseFrustumCulling", "_frustumPadding", "_distanceMetric",
         "_useGpuComputeCulling", "_useGpuTerrainOcclusion",
@@ -908,6 +908,7 @@ public class TerrainGrassGeneratorEditor : Editor
             if (trailsProp.boolValue)
             {
                 EditorGUI.indentLevel++;
+                EditorGUILayout.Slider(serializedObject.FindProperty("_trailStrength"), 0f, 3f, new GUIContent("Força do rastro"));
                 EditorGUILayout.IntSlider(serializedObject.FindProperty("_trailMapResolution"), 64, 1024, new GUIContent("Resolução do mapa GPU (px)"));
                 EditorGUILayout.Slider(serializedObject.FindProperty("_trailMapWorldSize"), 32f, 256f, new GUIContent("Janela mundial do mapa (m)"));
                 EditorGUILayout.Slider(serializedObject.FindProperty("_trailMaxDeformation"), 0.3f, 2.5f, new GUIContent("Limite de deformação acumulada"));
