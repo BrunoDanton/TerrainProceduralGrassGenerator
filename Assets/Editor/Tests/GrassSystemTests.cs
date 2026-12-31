@@ -7888,4 +7888,135 @@ public class GrassSystemTests
             Assert.AreEqual(0f, trail.ActiveTrailAreaM2, 1e-4f, "Área ativa dos rastros deve zerar após expiração.");
         }
     }
+
+    [Test]
+    public void Sprint12_1_MovingTrajectoryFpsIndependence_30To240FpsWithExternalVelocity()
+    {
+        if (!GrassTrailMapSystem.IsPlatformSupported())
+            Assert.Ignore("ComputeShader / R16G16B16A16_SFloat indisponível nesta plataforma.");
+
+        GrassInteractionManager.ClearAllForTesting();
+        GrassInteractionManager.GlobalInteractionEnabled = true;
+
+        int[] fpsList = { 30, 60, 120, 144, 240 };
+        float[] avgBend = new float[fpsList.Length];
+        float[] avgTrample = new float[fpsList.Length];
+
+        GameObject go = new GameObject("MovingBall_FpsTest");
+        try
+        {
+            var inter = go.AddComponent<GrassInteractor>();
+            inter.Shape = GrassInteractorShape.Sphere;
+            inter.Radius = 1.6f;
+            inter.Strength = 2.0f;
+            inter.SetExternalVelocity(new Vector3(10f, 0f, 0f)); // velocidade externa (igual GrassBallController!)
+
+            Vector4[] pr = new Vector4[16];
+            Vector4[] vs = new Vector4[16];
+            Vector4[] sp = new Vector4[16];
+            Vector4[] prev = new Vector4[16];
+            GrassInteractor[] sel = new GrassInteractor[16];
+            Vector3 mapCenter = new Vector3(32f, 0f, 32f);
+
+            for (int idx = 0; idx < fpsList.Length; idx++)
+            {
+                int fps = fpsList[idx];
+                float dt = 1f / fps;
+                int steps = fps * 2; // 20 m em 2.0 s (10 m/s)
+                using var trail = new GrassTrailMapSystem();
+                Assert.IsTrue(trail.Initialize(256, 64f, 1.25f, 0.65f, 10f));
+                go.transform.position = new Vector3(22f, 0f, 32f);
+                inter.ResetTrailPositionHistory();
+
+                for (int s = 1; s <= steps; s++)
+                {
+                    float t = s / (float)steps;
+                    go.transform.position = new Vector3(Mathf.Lerp(22f, 42f, t), 0f, 32f);
+                    int cnt = GrassInteractionManager.FillGpuInteractorBuffers(mapCenter, pr, vs, sp, null, false, 0f, 0f, prev, sel);
+                    trail.StepSimulation(mapCenter, dt, cnt, pr, vs, sp, prev, sel);
+                }
+
+                // Amostra 5 pontos ao longo da trajetória de 20 m (verifica continuidade e equivalência entre FPS)
+                float sumB = 0f, sumT = 0f;
+                for (int p = 0; p < 5; p++)
+                {
+                    float x = 25f + p * 3.5f;
+                    Color px = trail.ReadTrailPixelForTesting(new Vector3(x, 0f, 32.4f));
+                    float bMag = new Vector2(px.r, px.g).magnitude;
+                    Assert.Greater(bMag, 0.1f, $"Trajetória a {fps} FPS deve ser contínua em x={x:F1}.");
+                    sumB += bMag;
+                    sumT += px.b;
+                }
+                avgBend[idx] = sumB / 5f;
+                avgTrample[idx] = sumT / 5f;
+            }
+
+            float refB = avgBend[1]; // 60 FPS
+            float refT = avgTrample[1];
+            for (int idx = 0; idx < fpsList.Length; idx++)
+            {
+                float bErr = Mathf.Abs(avgBend[idx] - refB) / Mathf.Max(1e-4f, refB);
+                float tErr = Mathf.Abs(avgTrample[idx] - refT) / Mathf.Max(1e-4f, refT);
+                Assert.LessOrEqual(bErr, 0.05f, $"Trajetória em movimento a {fpsList[idx]} FPS divergiu {bErr * 100f:F2}% em deformação (limite 5%).");
+                Assert.LessOrEqual(tErr, 0.05f, $"Trajetória em movimento a {fpsList[idx]} FPS divergiu {tErr * 100f:F2}% em amassamento (limite 5%).");
+            }
+        }
+        finally
+        {
+            Object.DestroyImmediate(go);
+            GrassInteractionManager.ClearAllForTesting();
+        }
+    }
+
+    [Test]
+    public void Sprint12_1_HeightmapInvalidation_UpdatesVerticalContactAfterTerrainEdit()
+    {
+        if (!GrassTrailMapSystem.IsPlatformSupported())
+            Assert.Ignore("ComputeShader / R16G16B16A16_SFloat indisponível nesta plataforma.");
+
+        CreateTestTerrain(Vector3.zero, new Vector3(128f, 20f, 128f), out var terrainGo, out var terrain, out var td, out var l0, out var l1);
+        using var trail = new GrassTrailMapSystem();
+
+        try
+        {
+            Assert.IsTrue(trail.Initialize(256, 64f, 1.25f, 0.65f, 8f));
+            trail.SetTerrainHeightmap(terrain, maxGrassHeight: 1.0f, forceRebuild: true, heightmapVersion: 1u);
+
+            Vector3 pt = new Vector3(32f, 0f, 32f);
+            float origY = terrain.GetPosition().y + terrain.SampleHeight(pt);
+            Vector3 samplePt = new Vector3(32.6f, origY, 32f);
+
+            // Esfera a origY + 6 m (no ar) -> 0 rastro inicialmente
+            Vector4[] pr = new Vector4[16];
+            Vector4[] vs = new Vector4[16];
+            Vector4[] sp = new Vector4[16];
+            pr[0] = new Vector4(32f, origY + 6.0f, 32f, 1.8f);
+            vs[0] = new Vector4(0.5f, 0f, 0f, 2.0f);
+            for (int s = 0; s < 5; s++)
+                trail.StepSimulation(pt, 0.05f, 1, pr, vs, sp);
+            Color beforeEdit = trail.ReadTrailPixelForTesting(samplePt);
+            Assert.AreEqual(0f, new Vector2(beforeEdit.r, beforeEdit.g).magnitude, 1e-4f, "Antes da elevação do relevo, esfera a +6m não toca o solo.");
+
+            // Eleva o relevo do terreno para ~origY + 6 m e invalida o heightmap
+            int hRes = td.heightmapResolution;
+            float[,] heights = td.GetHeights(0, 0, hRes, hRes);
+            float targetNorm = Mathf.Clamp01((origY + 5.8f - terrain.GetPosition().y) / td.size.y);
+            for (int z = 0; z < hRes; z++)
+                for (int x = 0; x < hRes; x++)
+                    heights[z, x] = targetNorm;
+            td.SetHeights(0, 0, heights);
+
+            trail.InvalidateTerrainHeightmap();
+            trail.SetTerrainHeightmap(terrain, maxGrassHeight: 1.0f, forceRebuild: false, heightmapVersion: 2u);
+            for (int s = 0; s < 5; s++)
+                trail.StepSimulation(pt, 0.05f, 1, pr, vs, sp);
+
+            Color afterEdit = trail.ReadTrailPixelForTesting(samplePt);
+            Assert.Greater(new Vector2(afterEdit.r, afterEdit.g).magnitude, 0.1f, "Após edição do relevo e invalidação do heightmap, a esfera passa a tocar o solo e gerar rastro.");
+        }
+        finally
+        {
+            CleanupTestTerrain(terrainGo, td, l0, l1);
+        }
+    }
 }

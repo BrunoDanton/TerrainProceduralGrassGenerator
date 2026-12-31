@@ -34,6 +34,8 @@ public class GrassInteractor : MonoBehaviour
 
     private Vector3 _previousWorldPos;
     private bool _hasPreviousPos;
+    private Vector3 _lastTrailSimulatedPos;
+    private bool _hasLastTrailSimulatedPos;
     private Vector3 _computedVelocity;
     private bool _hasExternalVelocity;
     private Vector3 _externalVelocity;
@@ -55,6 +57,8 @@ public class GrassInteractor : MonoBehaviour
     public Vector3 WorldCenter => transform.TransformPoint(_centerOffset);
     public Vector3 PreviousWorldCenter => _hasPreviousPos ? _previousWorldPos : WorldCenter;
     public bool HasPreviousWorldCenter => _hasPreviousPos;
+    public Vector3 LastTrailSimulatedWorldCenter => _hasLastTrailSimulatedPos ? _lastTrailSimulatedPos : WorldCenter;
+    public bool HasLastTrailSimulatedPos => _hasLastTrailSimulatedPos;
     public Vector3 CurrentVelocity => _hasExternalVelocity ? _externalVelocity : _computedVelocity;
     public float CurrentSpeed => CurrentVelocity.magnitude;
     public Vector3 MovementDirection => CurrentSpeed > 1e-4f ? CurrentVelocity / CurrentSpeed : Vector3.zero;
@@ -93,10 +97,24 @@ public class GrassInteractor : MonoBehaviour
         _hasPreviousPos = true;
     }
 
+    public void CommitTrailSimulatedPosition(Vector3 worldCenter)
+    {
+        _lastTrailSimulatedPos = worldCenter;
+        _hasLastTrailSimulatedPos = true;
+    }
+
+    public void ResetTrailPositionHistory()
+    {
+        _lastTrailSimulatedPos = WorldCenter;
+        _hasLastTrailSimulatedPos = false;
+    }
+
     public void ResetVelocityTracking()
     {
         _previousWorldPos = WorldCenter;
         _hasPreviousPos = true;
+        _lastTrailSimulatedPos = WorldCenter;
+        _hasLastTrailSimulatedPos = false;
         _computedVelocity = Vector3.zero;
         _externalVelocity = Vector3.zero;
     }
@@ -109,6 +127,7 @@ public class GrassInteractor : MonoBehaviour
 
     private void OnDisable()
     {
+        ResetTrailPositionHistory();
         GrassInteractionManager.Unregister(this);
     }
 
@@ -122,6 +141,12 @@ public class GrassInteractor : MonoBehaviour
         if (!_hasExternalVelocity)
         {
             StepVelocity(Time.deltaTime);
+        }
+        else
+        {
+            // Mantém o histórico de posição atualizado mesmo quando a velocidade vem de controlador externo (ex.: GrassBallController)
+            _previousWorldPos = WorldCenter;
+            _hasPreviousPos = true;
         }
     }
 

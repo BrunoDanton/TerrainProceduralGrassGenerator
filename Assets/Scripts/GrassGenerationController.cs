@@ -316,6 +316,7 @@ public class GrassGenerationController : MonoBehaviour
     private readonly GrassTrailMapSystem _trailMapSystem = new GrassTrailMapSystem();
     private readonly Vector4[] _speciesTrailParamsBuffer = new Vector4[GrassPaletteLutBuilder.MaxSupportedSpecies];
     private readonly Vector4[] _interactorPrevPosBuffer = new Vector4[GrassInteractionManager.MaxGpuInteractors];
+    private readonly GrassInteractor[] _selectedInteractorsBuffer = new GrassInteractor[GrassInteractionManager.MaxGpuInteractors];
     private bool _hasLegacyMeshesWithoutUV1;
     private int _generationCounter;
     private bool _isIndirectActive;
@@ -1801,6 +1802,7 @@ public class GrassGenerationController : MonoBehaviour
 
     public int InvalidateTerrainRegion(Bounds worldBounds)
     {
+        _trailMapSystem.InvalidateTerrainHeightmap();
         if (!_isIndirectActive || !_streamingManager.IsInitialized)
             return 0;
 
@@ -2721,7 +2723,8 @@ public class GrassGenerationController : MonoBehaviour
             legacyEnabled: _canInteract,
             legacyRadius: _interactionRadius,
             legacyStrength: _interactionStrength,
-            prevPosDest: _interactorPrevPosBuffer);
+            prevPosDest: _interactorPrevPosBuffer,
+            selectedInteractorsDest: _selectedInteractorsBuffer);
         ActiveInteractorCount = count;
         _indirectRenderer?.SetActiveInteractors(count, _interactorPosRadiusBuffer, _interactorShapeParamsBuffer);
 
@@ -2740,8 +2743,8 @@ public class GrassGenerationController : MonoBehaviour
 
             if (_trailMapSystem.IsInitialized)
             {
-                _trailMapSystem.SetTerrainHeightmap(TerrainInstance, CalculateMaxBladeHeight());
-                _trailMapSystem.StepSimulation(refPos, dt, count, _interactorPosRadiusBuffer, _interactorVelStrengthBuffer, _interactorShapeParamsBuffer, _interactorPrevPosBuffer);
+                _trailMapSystem.SetTerrainHeightmap(TerrainInstance, CalculateMaxBladeHeight(), forceRebuild: false, heightmapVersion: _streamingManager.CurrentSnapshotVersion);
+                _trailMapSystem.StepSimulation(refPos, dt, count, _interactorPosRadiusBuffer, _interactorVelStrengthBuffer, _interactorShapeParamsBuffer, _interactorPrevPosBuffer, _selectedInteractorsBuffer);
                 _indirectRenderer?.SetTrailMapState(_trailMapSystem.HasActiveTrails, _trailMapSystem.ActiveTrailWorldBounds);
             }
             else

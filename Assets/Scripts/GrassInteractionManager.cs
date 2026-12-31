@@ -49,7 +49,8 @@ public static class GrassInteractionManager
         bool legacyEnabled = false,
         float legacyRadius = 0f,
         float legacyStrength = 0f,
-        Vector4[] prevPosDest = null)
+        Vector4[] prevPosDest = null,
+        GrassInteractor[] selectedInteractorsDest = null)
     {
         int count = 0;
 
@@ -117,8 +118,12 @@ public static class GrassInteractionManager
                 velStrengthDest[i] = new Vector4(velPush.x, velPush.y, velPush.z, effStrength);
                 if (prevPosDest != null && i < prevPosDest.Length)
                 {
-                    Vector3 prev = inter.PreviousWorldCenter;
-                    prevPosDest[i] = new Vector4(prev.x, prev.y, prev.z, inter.HasPreviousWorldCenter ? 1f : 0f);
+                    Vector3 prev = inter.LastTrailSimulatedWorldCenter;
+                    prevPosDest[i] = new Vector4(prev.x, prev.y, prev.z, inter.HasLastTrailSimulatedPos ? 1f : 0f);
+                }
+                if (selectedInteractorsDest != null && i < selectedInteractorsDest.Length)
+                {
+                    selectedInteractorsDest[i] = inter;
                 }
 
                 if (inter.Shape == GrassInteractorShape.Capsule)
@@ -146,6 +151,8 @@ public static class GrassInteractionManager
             shapeParamsDest[0] = new Vector4((float)GrassInteractorShape.Sphere, 0f, 0f, 0f);
             if (prevPosDest != null && prevPosDest.Length > 0)
                 prevPosDest[0] = new Vector4(p.x, p.y, p.z, 0f);
+            if (selectedInteractorsDest != null && selectedInteractorsDest.Length > 0)
+                selectedInteractorsDest[0] = null;
             count = 1;
         }
 
@@ -156,6 +163,8 @@ public static class GrassInteractionManager
             shapeParamsDest[i] = Vector4.zero;
             if (prevPosDest != null && i < prevPosDest.Length)
                 prevPosDest[i] = Vector4.zero;
+            if (selectedInteractorsDest != null && i < selectedInteractorsDest.Length)
+                selectedInteractorsDest[i] = null;
         }
 
         return count;

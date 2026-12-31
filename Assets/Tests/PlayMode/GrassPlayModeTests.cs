@@ -2030,4 +2030,82 @@ public class GrassPlayModeTests
             GrassInteractionManager.ClearAllForTesting();
         }
     }
+
+    [UnityTest]
+    public IEnumerator Sprint12_1_PlayMode_RealGrassBallController_CurvedPathNoSpuriousDiagonal()
+    {
+        if (!GrassTrailMapSystem.IsPlatformSupported())
+            Assert.Ignore("ComputeShader / R16G16B16A16_SFloat indisponível nesta plataforma.");
+
+        GrassInteractionManager.ClearAllForTesting();
+        GrassInteractionManager.GlobalInteractionEnabled = true;
+
+        CreateSlopedDisplacedTerrain(
+            Vector3.zero,
+            new Vector3(128f, 15f, 128f),
+            out var terrainGo, out var terrain, out var td, out var layers, out var texs);
+
+        GameObject camGo = new GameObject("Sprint12_1_BallCam");
+        GrassDemoController demo = null;
+
+        try
+        {
+            Camera cam = camGo.AddComponent<Camera>();
+            float gy = terrain.SampleHeight(new Vector3(32f, 0f, 32f));
+            cam.transform.position = new Vector3(32f, gy + 5f, 22f);
+            cam.transform.LookAt(new Vector3(32f, gy + 0.5f, 32f));
+
+            GrassGenerationController ctrl = terrainGo.AddComponent<GrassGenerationController>();
+            ctrl.InjectDefaultTestData();
+            ctrl.SetReferenceCamera(cam);
+            ctrl.SetInteractionTrailsEnabled(true);
+            typeof(GrassGenerationController).GetField("_renderingMode", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)
+                .SetValue(ctrl, GrassRenderingMode.IndirectInstanced);
+            typeof(GrassGenerationController).GetField("_enableProximityStreaming", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)
+                .SetValue(ctrl, false);
+            ctrl.GenerateGrass();
+            yield return null;
+
+            demo = GrassDemoController.EnsureSingletonInstance();
+            demo.SetControlMode(GrassDemoController.ControlMode.PlayerBall);
+            yield return null;
+
+            Assert.IsNotNull(demo.BallController.BallInteractor);
+            Vector3 startPos = demo.BallController.BallTransform.position;
+
+            // Rola em L: primeiro para frente (+Z), depois vira à direita (+X) -> testa se não há diagonal artificial start -> end!
+            for (int f = 0; f < 18; f++)
+            {
+                demo.StepSimulation(1f / 60f, Vector3.zero, Vector2.up, Vector2.zero, false, 0f, sprint: true, jumpPressed: false);
+                ctrl.StepInteractionTrailsForTesting(1f / 60f);
+                yield return null;
+            }
+            Vector3 cornerPos = demo.BallController.BallTransform.position;
+
+            for (int f = 0; f < 18; f++)
+            {
+                demo.StepSimulation(1f / 60f, Vector3.zero, Vector2.right, Vector2.zero, false, 0f, sprint: true, jumpPressed: false);
+                ctrl.StepInteractionTrailsForTesting(1f / 60f);
+                yield return null;
+            }
+            Vector3 endPos = demo.BallController.BallTransform.position;
+
+            // Confirma que a esfera realmente se moveu e que LastTrailSimulatedWorldCenter acompanhou endPos (não ficou preso em startPos!)
+            Assert.Greater(Vector3.Distance(startPos, cornerPos), 1.5f, "Esfera deve avançar no primeiro trecho.");
+            Assert.Greater(Vector3.Distance(cornerPos, endPos), 1.5f, "Esfera deve avançar no segundo trecho.");
+            Assert.Less(Vector3.Distance(demo.BallController.BallInteractor.LastTrailSimulatedWorldCenter, endPos), 0.5f,
+                "Histórico de posição simulada da esfera com velocidade externa deve acompanhar a posição atual (evita rastros diagonais indevidos).");
+
+            // Confirma rastro real no canto percorrido
+            Color cornerPx = ctrl.TrailMapSystem.ReadTrailPixelForTesting(cornerPos + new Vector3(0.4f, 0f, 0f));
+            Assert.Greater(new Vector2(cornerPx.r, cornerPx.g).magnitude, 0.05f, "Esfera jogável real deve deixar rastro contínuo no caminho percorrido.");
+        }
+        finally
+        {
+            if (demo != null) Object.Destroy(demo.gameObject);
+            Object.Destroy(camGo);
+            DestroyTerrainBundle(terrainGo, td, layers, texs);
+            GrassInteractionManager.ClearAllForTesting();
+        }
+    }
 }

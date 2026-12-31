@@ -63,9 +63,14 @@ public sealed class GrassTrailMapSystem : IDisposable
 
     private Texture2D _terrainHeightTex;
     private Terrain _cachedTerrain;
+    private TerrainData _cachedTerrainData;
+    private uint _cachedHeightmapVersion;
+    private bool _heightmapDirty;
     private Vector4 _terrainHeightParams;
     private Vector4 _terrainYParams;
     private readonly Vector4[] _zeroPrevPosBuffer = new Vector4[GrassInteractionManager.MaxGpuInteractors];
+    private readonly Vector4[] _substepPosRadiusBuffer = new Vector4[GrassInteractionManager.MaxGpuInteractors];
+    private readonly Vector4[] _substepPrevPosBuffer = new Vector4[GrassInteractionManager.MaxGpuInteractors];
 
     public bool IsInitialized => _isInitialized;
     public int Resolution => _resolution;
@@ -83,9 +88,18 @@ public sealed class GrassTrailMapSystem : IDisposable
     public long EstimatedGpuMemoryBytes => _isInitialized ? (long)_resolution * _resolution * 8L * 2L : 0L;
 
     /// <summary>
-    /// Vincula o heightmap do terreno para cálculo de contato vertical 3D exato (impede rastros de objetos suspensos).
+    /// Sinaliza que o relevo do terreno foi editado para reconstrução do heightmap no próximo passo de simulação.
     /// </summary>
-    public void SetTerrainHeightmap(Terrain terrain, float maxGrassHeight = 1.2f, bool forceRebuild = false)
+    public void InvalidateTerrainHeightmap()
+    {
+        _heightmapDirty = true;
+    }
+
+    /// <summary>
+    /// Vincula o heightmap do terreno para cálculo de contato vertical 3D exato (impede rastros de objetos suspensos).
+    /// Atualiza automaticamente quando TerrainData muda, heightmapVersion avança ou InvalidateTerrainHeightmap() é chamado.
+    /// </summary>
+    public void SetTerrainHeightmap(Terrain terrain, float maxGrassHeight = 1.2f, bool forceRebuild = false, uint heightmapVersion = 0u)
     {
         float safeMaxH = Mathf.Clamp(maxGrassHeight, 0.1f, 6f);
         if (terrain == null || terrain.terrainData == null)
@@ -100,10 +114,14 @@ public sealed class GrassTrailMapSystem : IDisposable
         _terrainHeightParams = new Vector4(tPos.x, tPos.z, 1f / Mathf.Max(0.01f, tSize.x), 1f / Mathf.Max(0.01f, tSize.z));
         _terrainYParams = new Vector4(tPos.y, tSize.y, safeMaxH, 1f);
 
-        if (!forceRebuild && _terrainHeightTex != null && _cachedTerrain == terrain)
+        bool versionChanged = heightmapVersion != 0u && heightmapVersion != _cachedHeightmapVersion;
+        if (!forceRebuild && !_heightmapDirty && !versionChanged && _terrainHeightTex != null && _cachedTerrain == terrain && _cachedTerrainData == td)
             return;
 
         _cachedTerrain = terrain;
+        _cachedTerrainData = td;
+        _cachedHeightmapVersion = heightmapVersion;
+        _heightmapDirty = false;
         ReleaseHeightmapTexture();
 
         int srcRes = td.heightmapResolution;
@@ -262,7 +280,8 @@ public sealed class GrassTrailMapSystem : IDisposable
         Vector4[] posRadius,
         Vector4[] velStrength,
         Vector4[] shapeParams,
-        Vector4[] prevPos = null)
+        Vector4[] prevPos = null,
+        GrassInteractor[] selectedInteractors = null)
     {
         _lastStepDispatched = false;
         _lastStepHadInteractors = false;
@@ -324,13 +343,14 @@ public sealed class GrassTrailMapSystem : IDisposable
             // Passos largos (ex.: testes acelerados com dt=0.3..0.5s): executa em 1 passo contínuo
             stepDt = _fixedStepAccumulator;
             substeps = 1;
-            _fixedStepAccumulator = 0f;
         }
         else
         {
-            stepDt = FixedSimulationStepSeconds;
-            _fixedStepAccumulator = Mathf.Max(0f, _fixedStepAccumulator - substeps * FixedSimulationStepSeconds);
+            // Consome exatamente todo o tempo acumulado em subpassos >= 16.67ms (elimina drift FP16 E
+            // mantém correspondência exata tempo-espaço em taxas não-múltiplas como 90/144/165 Hz e VRR!)
+            stepDt = _fixedStepAccumulator / substeps;
         }
+        _fixedStepAccumulator = 0f;
 
         for (int sub = 0; sub < substeps; sub++)
         {
@@ -385,10 +405,41 @@ public sealed class GrassTrailMapSystem : IDisposable
             _computeShader.SetInt(_interactorCountId, clampedInterCount);
             if (clampedInterCount > 0)
             {
-                _computeShader.SetVectorArray(_interactorPosRadiusId, posRadius);
+                if (substeps > 1 && prevPos != null)
+                {
+                    // Interpola a trajetória entre os subpassos de 60 Hz (ex.: 30 FPS -> 2 subpassos) para continuidade e equivalência exatas
+                    float t0 = sub / (float)substeps;
+                    float t1 = (sub + 1) / (float)substeps;
+                    for (int k = 0; k < clampedInterCount; k++)
+                    {
+                        Vector4 curr = posRadius[k];
+                        Vector4 prev = prevPos[k];
+                        if (prev.w > 0.5f)
+                        {
+                            Vector3 p0 = new Vector3(prev.x, prev.y, prev.z);
+                            Vector3 p1 = new Vector3(curr.x, curr.y, curr.z);
+                            if ((p1 - p0).sqrMagnitude <= 225f)
+                            {
+                                Vector3 s0 = Vector3.Lerp(p0, p1, t0);
+                                Vector3 s1 = Vector3.Lerp(p0, p1, t1);
+                                _substepPrevPosBuffer[k] = new Vector4(s0.x, s0.y, s0.z, 1f);
+                                _substepPosRadiusBuffer[k] = new Vector4(s1.x, s1.y, s1.z, curr.w);
+                                continue;
+                            }
+                        }
+                        _substepPrevPosBuffer[k] = sub == 0 ? prev : Vector4.zero;
+                        _substepPosRadiusBuffer[k] = curr;
+                    }
+                    _computeShader.SetVectorArray(_interactorPosRadiusId, _substepPosRadiusBuffer);
+                    _computeShader.SetVectorArray(_interactorPrevPosId, _substepPrevPosBuffer);
+                }
+                else
+                {
+                    _computeShader.SetVectorArray(_interactorPosRadiusId, posRadius);
+                    _computeShader.SetVectorArray(_interactorPrevPosId, prevPos != null ? prevPos : _zeroPrevPosBuffer);
+                }
                 _computeShader.SetVectorArray(_interactorVelStrengthId, velStrength);
                 _computeShader.SetVectorArray(_interactorShapeParamsId, shapeParams);
-                _computeShader.SetVectorArray(_interactorPrevPosId, sub == 0 && prevPos != null ? prevPos : _zeroPrevPosBuffer);
             }
 
             int groups = Mathf.CeilToInt(_resolution / 8f);
@@ -397,6 +448,20 @@ public sealed class GrassTrailMapSystem : IDisposable
             _readFromA = !_readFromA;
             _stepCount++;
             _lastStepDispatched = true;
+        }
+
+        // Atualiza o histórico de posição dos interatores SOMENTE quando um passo efetivo de simulação foi despachado
+        if (_lastStepDispatched && selectedInteractors != null && clampedInterCount > 0)
+        {
+            int lim = Mathf.Min(clampedInterCount, selectedInteractors.Length);
+            for (int k = 0; k < lim; k++)
+            {
+                if (selectedInteractors[k] != null)
+                {
+                    Vector4 c = posRadius[k];
+                    selectedInteractors[k].CommitTrailSimulatedPosition(new Vector3(c.x, c.y, c.z));
+                }
+            }
         }
     }
 
@@ -497,6 +562,9 @@ public sealed class GrassTrailMapSystem : IDisposable
         }
         ReleaseHeightmapTexture();
         _cachedTerrain = null;
+        _cachedTerrainData = null;
+        _cachedHeightmapVersion = 0u;
+        _heightmapDirty = false;
         _isInitialized = false;
         _hasActiveTrails = false;
         _hasActiveTrailBounds = false;

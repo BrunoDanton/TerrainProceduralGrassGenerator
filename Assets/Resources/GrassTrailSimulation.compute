@@ -171,11 +171,14 @@ void StepTrailMap(uint3 id : SV_DispatchThreadID)
         float refDecay = hasPrev ? exp(-age / max(1.0, maxExpiry * 0.25)) : 0.0;
         float2 baseBend = bend * refDecay;
 
-        // Integração analítica de 1ª ordem (exatamente invariante a subdivisão de dt entre 30 e 240 FPS!)
+        // Integração analítica de 1ª ordem (invariante a FPS): a borda traseira fraca de um objeto
+        // saindo não "desdobra" a vegetação já mais inclinada na mesma direção.
         float targetMag = maxMag * (1.0 - exp(-impactMag / maxMag));
         float2 targetBend = (sumImpactXZ / impactMag) * targetMag;
+        float baseMag = length(baseBend);
+        float2 desiredBend = (dot(targetBend, baseBend) >= 0.0 && targetMag < baseMag) ? baseBend : targetBend;
         float bendAlpha = 1.0 - exp(-dt * 10.0);
-        bend = baseBend + (targetBend - baseBend) * bendAlpha;
+        bend = baseBend + (desiredBend - baseBend) * bendAlpha;
 
         // Pulso discreto independente de dt para novo impacto sobre região já em recuperação
         if (hasPrev && age > 0.15)
