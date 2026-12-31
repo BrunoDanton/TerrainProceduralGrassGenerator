@@ -1761,7 +1761,7 @@ public class GrassPlayModeTests
             // Agenda amostragem assíncrona em worker threads no frame N
             var sw = System.Diagnostics.Stopwatch.StartNew();
             GrassAsyncSampleRequest req = parallelSampler.ScheduleRegionSamplingAsync(snap, 0, 32, 0, 32, 0f, 1f, computeFullRotation: true, generationToken: 1);
-            Assert.IsNotNull(req);
+            Assert.IsFalse(req.IsDisposed);
 
             // Aguarda 1 quadro enquanto os worker threads processam o chunk em paralelo
             yield return null;
@@ -1786,6 +1786,70 @@ public class GrassPlayModeTests
         {
             parallelSampler?.Dispose();
             snap?.Dispose();
+            Object.Destroy(camGo);
+            DestroyTerrainBundle(terrainGo, td, layers, texs);
+        }
+    }
+
+    [UnityTest]
+    public IEnumerator Sprint10_PlayMode_AsyncStreaming_TeleportDiscard_AndMultiLapStability()
+    {
+        CreateSlopedDisplacedTerrain(
+            Vector3.zero,
+            new Vector3(128f, 25f, 128f),
+            out var terrainGo, out var terrain, out var td, out var layers, out var texs);
+
+        GameObject camGo = new GameObject("Sprint10_PlayModeCam");
+        try
+        {
+            Camera cam = camGo.AddComponent<Camera>();
+            cam.transform.position = new Vector3(24f, 6f, 24f);
+            cam.transform.LookAt(new Vector3(64f, 3f, 64f));
+
+            GrassGenerationController ctrl = terrainGo.AddComponent<GrassGenerationController>();
+            ctrl.InjectDefaultTestData();
+            ctrl.SetReferenceCamera(cam);
+            typeof(GrassGenerationController).GetField("_renderingMode", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)
+                .SetValue(ctrl, GrassRenderingMode.IndirectInstanced);
+            typeof(GrassGenerationController).GetField("_enableProximityStreaming", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)
+                .SetValue(ctrl, true);
+            typeof(GrassGenerationController).GetField("_useAsyncBurstStreaming", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)
+                .SetValue(ctrl, true);
+            typeof(GrassGenerationController).GetField("_minimumAcceptableNoise", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)
+                .SetValue(ctrl, 0f);
+
+            ctrl.ApplyLushFieldPreset(targetRangeMeters: 64f, enableExtendedFill11: false, nearDensityMultiplier: 2.0f, budgetMiB: 64f);
+            ctrl.GenerateGrass();
+            yield return null;
+
+            Assert.IsTrue(ctrl.StreamingManager.IsAsyncBurstEnabled, "Streaming assíncrono Jobs+Burst deve estar ativo em PlayMode.");
+
+            int tokenBefore = ctrl.StreamingManager.GenerationToken;
+            cam.transform.position = new Vector3(104f, 6f, 104f);
+            yield return null;
+            Assert.Greater(ctrl.StreamingManager.GenerationToken, tokenBefore, "Teletransporte deve avançar GenerationToken.");
+
+            float warmupMem = 0f;
+            for (int lap = 0; lap < 3; lap++)
+            {
+                cam.transform.position = new Vector3(32f, 6f, 32f);
+                yield return null;
+                cam.transform.position = new Vector3(64f, 6f, 64f);
+                yield return null;
+                cam.transform.position = new Vector3(32f, 6f, 32f);
+
+                for (int f = 0; f < 80 && ctrl.StreamingManager.PendingRequestCount > 0; f++)
+                    yield return null;
+
+                Assert.AreEqual(0, ctrl.StreamingManager.PendingRequestCount, $"Fila deve esvaziar ao fim da volta {lap}.");
+                float ownMiB = ctrl.LastGenerationMetrics.TotalOwnGeometryAndBuffersMiB;
+                Assert.LessOrEqual(ownMiB, 64f, "Memória própria deve permanecer dentro do orçamento configurado.");
+                if (lap == 0) warmupMem = ownMiB;
+                else Assert.LessOrEqual(ownMiB, warmupMem + 2f, "Memória deve estabilizar após volta de aquecimento.");
+            }
+        }
+        finally
+        {
             Object.Destroy(camGo);
             DestroyTerrainBundle(terrainGo, td, layers, texs);
         }

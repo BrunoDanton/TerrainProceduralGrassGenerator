@@ -111,10 +111,10 @@ A sprint 09 depende do amostrador das sprints 03 e 04 e pode começar mesmo se o
 
 ### Sprint 10 · [#15](https://github.com/BrunoDanton/TerrainProceduralGrassGenerator/issues/15) · 10–23 mai
 
-- [ ] Integrar resultados ao `GrassStreamingManager` usando o token de geração existente. Descartar respostas antigas após teletransporte ou edição e manter o chunk anterior até o substituto estar pronto quando possível.
-- [ ] Verificar prioridade por proximidade, reutilização de malhas e blocos, limites de upload e memória. Testar edição no centro, na borda e no canto de quatro chunks durante carregamento.
-- [ ] Repetir o percurso com a mesma câmera e seed. Como protocolo inicial, usar uma volta de aquecimento e cinco medidas, esvaziando a fila no mesmo ponto ao fim de cada volta.
-- **Aceite** — sem duplicatas, resultados obsoletos ou regeneração fora da área afetada. Memória estabilizada após aquecimento e dentro do orçamento configurado. Anexar gráfico por volta, fila, chunks residentes e latência p95.
+- [x] Integrar resultados ao `GrassStreamingManager` usando o token de geração existente. Descartar respostas antigas após teletransporte ou edição e manter o chunk anterior até o substituto estar pronto quando possível.
+- [x] Verificar prioridade por proximidade, reutilização de malhas e blocos, limites de upload e memória. Testar edição no centro, na borda e no canto de quatro chunks durante carregamento.
+- [x] Repetir o percurso com a mesma câmera e seed. Como protocolo inicial, usar uma volta de aquecimento e cinco medidas, esvaziando a fila no mesmo ponto ao fim de cada volta.
+- **Aceite** — concluído em [docs/validacao/sprint-10/README.md](validacao/sprint-10/README.md) (encerra **Épico `#13`**): **93/93 Edit Mode** e **21/21 Play Mode** aprovados (**`114/114`**), streaming assíncrono Jobs + Burst integrado ao `GrassStreamingManager` (`MaxConcurrentAsyncJobs = 4`, orçamento nativo temporário `8 MiB`, `MaxTempJobAgeFrames = 2`), proteção definitiva por revisão no pool de `GrassAsyncSampleRequest`, substituição atômica mantendo o chunk anterior visível durante `InvalidateRegion`, edição validada no centro (`1`), borda (`2`) e canto (`4` chunks durante carregamento) com `0` duplicatas e `0` regenerações fora da área; protocolo de **1 volta de aquecimento + 5 voltas medidas** com **`56` chunks residentes** e **`2` blocos GPU** constantes, memória estabilizada em **`8,94–8,96 MiB`** (orçamento `256 MiB`) e latência ponta a ponta **P95 de `19,52–20,48 ms`** ([multi-lap-report.md](validacao/sprint-10/multi-lap-report.md)), além de Development Build Full HD (`85` quadros de estabilização inicial, GPU `4,66 / 5,48 ms`, `Teleport Wall p95 = 15,96 ms`, `0` quadros vazios, `4,95 MiB`).
 
 ## Módulo 6 · Interação física e dinâmica
 

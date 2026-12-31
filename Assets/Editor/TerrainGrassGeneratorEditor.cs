@@ -44,7 +44,7 @@ public class TerrainGrassGeneratorEditor : Editor
         // Memória e streaming
         "_renderingMode", "_instanceFormat", "_memoryBudgetMiB", "_chunkSize",
         "_maxVerticesPerChunk", "_markRuntimeMeshesNoLongerReadable", "_autoGenerateChunkMeshesOnStart",
-        "_enableProximityStreaming", "_streamingPreloadRadius", "_streamingUnloadRadius",
+        "_enableProximityStreaming", "_useAsyncBurstStreaming", "_streamingPreloadRadius", "_streamingUnloadRadius",
         "_streamingMaxBuildMsPerFrame", "_streamingMaxUploadMiBPerFrame",
         "_enableNearSubcells", "_nearSubcell4mRadius", "_nearSubcell8mRadius",
         "_streamingLookAheadSeconds", "_streamingRearCoverageRadius",
@@ -559,6 +559,18 @@ public class TerrainGrassGeneratorEditor : Editor
 
         _previewRegionSize = EditorGUILayout.Slider(new GUIContent("Tamanho da prévia local (m)", "Região temporária máxima de 32×32 m (não dispara geração integral)"), _previewRegionSize, 8f, 32f);
 
+        SerializedProperty dispersion = serializedObject.FindProperty("_leafDispersion");
+        EditorGUILayout.PropertyField(dispersion, new GUIContent("Dispersão das raízes (m)",
+            "Deslocamento máximo do centro de cada tufo em X e Z. A mesma semente mantém o padrão ao regenerar."));
+        using (new EditorGUILayout.HorizontalScope())
+        {
+            if (GUILayout.Button("Grade (0 m)")) dispersion.floatValue = 0f;
+            if (GUILayout.Button("Natural (0,5 m)")) dispersion.floatValue = 0.5f;
+            if (GUILayout.Button("Ampla (1 m)")) dispersion.floatValue = 1f;
+        }
+        if (dispersion.floatValue < 0.5f)
+            EditorGUILayout.HelpBox("Em células de 1 m, valores abaixo de 0,5 m deixam faixas entre os centros dos tufos e podem destacar as fileiras.", MessageType.Info);
+
         bool advOpen = !string.IsNullOrWhiteSpace(_searchQuery) || _foldCampoAvancado;
         bool nextAdv = EditorGUILayout.Foldout(advOpen, "Ajustes avançados do campo (algoritmo, subdivisões e ruído)", true);
         if (string.IsNullOrWhiteSpace(_searchQuery) && nextAdv != _foldCampoAvancado)
@@ -573,7 +585,6 @@ public class TerrainGrassGeneratorEditor : Editor
             EditorGUILayout.PropertyField(serializedObject.FindProperty("_distributionVersion"), new GUIContent("Versão do gerador", "LegacyV1 preserva campos publicados; ProgressiveV2 gera diretamente a densidade residente aninhada"));
             EditorGUILayout.PropertyField(serializedObject.FindProperty("_enableNearSubcells"), new GUIContent("Subcélulas próximas (4 m / 8 m)", "Armazena a base de 100% uma só vez nos chunks de 32 m e concentra >100% apenas perto da câmera"));
             EditorGUILayout.Slider(serializedObject.FindProperty("_nearSubcell8mRadius"), 8f, 100f, new GUIContent("Raio de detalhe 8 m (m)"));
-            EditorGUILayout.PropertyField(serializedObject.FindProperty("_leafDispersion"), new GUIContent("Dispersão (m)"));
             SerializedProperty noiseSpaceProp = serializedObject.FindProperty("_noiseSpaceMode");
             EditorGUILayout.PropertyField(noiseSpaceProp, new GUIContent("Espaço do ruído"));
             if ((GrassNoiseSpaceMode)noiseSpaceProp.enumValueIndex == GrassNoiseSpaceMode.WorldMeters)
@@ -1122,6 +1133,7 @@ public class TerrainGrassGeneratorEditor : Editor
             if (streamProp.boolValue)
             {
                 EditorGUI.indentLevel++;
+                EditorGUILayout.PropertyField(serializedObject.FindProperty("_useAsyncBurstStreaming"), new GUIContent("Jobs + Burst assíncrono (Sprint 10)"));
                 EditorGUILayout.PropertyField(serializedObject.FindProperty("_streamingPreloadRadius"), new GUIContent("Pré-carga (m)"));
                 EditorGUILayout.PropertyField(serializedObject.FindProperty("_streamingUnloadRadius"), new GUIContent("Descarregamento (m)"));
                 EditorGUILayout.PropertyField(serializedObject.FindProperty("_streamingMaxBuildMsPerFrame"), new GUIContent("Limite CPU/frame (ms)"));

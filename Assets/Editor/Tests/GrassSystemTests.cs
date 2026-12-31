@@ -6958,7 +6958,7 @@ public class GrassSystemTests
             using (var parGuard = new GrassParallelSampler(syncGuard, testSpecies, proc.AlphamapLayers))
             {
                 GrassAsyncSampleRequest staleReq = parGuard.ScheduleRegionSamplingAsync(snap, 0, 64, 0, 64);
-                Assert.IsNotNull(staleReq);
+                Assert.IsFalse(staleReq.IsDisposed);
                 uint reqVer = staleReq.SnapshotVersion;
 
                 // Edita máscara enquanto job está potencialmente ativo -> CompleteActiveReaders protege a escrita
@@ -6985,6 +6985,57 @@ public class GrassSystemTests
             snap?.Dispose();
             CleanupTestTerrain(terrainGo, td, l0, l1);
         }
+    }
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public void Sprint09_RequestPool_StaleCopiesCannotReleaseNewJobs(bool cancelFirst)
+    {
+        CreateTestTerrain(Vector3.zero, new Vector3(64f, 10f, 64f), out var go, out var terrain,
+            out var data, out var layer0, out var layer1);
+        try
+        {
+            var proc = new TerrainDataProcessor();
+            Assert.IsTrue(proc.TryInitialize(terrain));
+            var settings = new GrassDistributionSettings
+            {
+                ChunkSize = 32, GrassDensity = 4, TargetBladesPerSquareMeter = 12f,
+                DistributionVersion = GrassDistributionVersion.ProgressiveV2,
+                MinScaleMultiplier = 1f, MaxScaleMultiplier = 1f
+            };
+            var species = new List<BladeType> { new BladeType("Pool", new Vector2(0.05f, 0.5f), 4f, null) };
+            var sync = new GrassDistributionSampler(proc, new List<GrassLayerConfig> { new GrassLayerConfig(0, true) }, species, settings);
+            using var snap = proc.BuildOrUpdateNativeSnapshot(null, null, 0, 0, settings);
+            using var sampler = new GrassParallelSampler(sync, species, proc.AlphamapLayers);
+            using var other = new GrassParallelSampler(sync, species, proc.AlphamapLayers);
+            var batch = new List<GrassBladeSample>();
+            bool any = false;
+            Vector3 min = default, max = default;
+            var old = sampler.ScheduleRegionSamplingAsync(snap, 0, 32, 0, 32);
+            Assert.IsFalse(old.IsDisposed);
+            if (cancelFirst) sampler.CancelRequestSafely(old);
+            else sampler.CompleteAndCopyToBatch(old, batch, ref any, ref min, ref max);
+            sampler.CancelRequestSafely(old);
+            Assert.AreEqual(0, sampler.CompleteAndCopyToBatch(old, batch, ref any, ref min, ref max));
+
+            var a = sampler.ScheduleRegionSamplingAsync(snap, 0, 32, 0, 32);
+            var b = sampler.ScheduleRegionSamplingAsync(snap, 32, 64, 0, 32);
+            old.Dispose();
+            sampler.CancelRequestSafely(old);
+            other.CancelRequestSafely(a);
+            Assert.AreEqual(0, other.CompleteAndCopyToBatch(b, batch, ref any, ref min, ref max));
+            Assert.AreEqual(0, sampler.CompleteAndCopyToBatch(old, batch, ref any, ref min, ref max));
+            Assert.IsTrue(old.IsDisposed);
+            Assert.AreEqual(2, sampler.InFlightJobCount);
+            a.Dispose();
+            Assert.IsTrue(a.IsDisposed);
+            Assert.IsFalse(b.IsDisposed);
+            Assert.AreEqual(1, sampler.InFlightJobCount);
+            sampler.CompleteAndCopyToBatch(b, batch, ref any, ref min, ref max);
+            Assert.IsTrue(b.IsDisposed);
+            Assert.AreEqual(0, sampler.InFlightJobCount);
+        }
+        finally { CleanupTestTerrain(go, data, layer0, layer1); }
     }
 
     [Test]
@@ -7114,7 +7165,7 @@ public class GrassSystemTests
                     // Valida cancelamento seguro em voo (sem vazamento de NativeList)
                     parallelSampler.UseBurstParallel = true;
                     var inFlight = parallelSampler.ScheduleRegionSamplingAsync(snap, 0, 32, 0, 32);
-                    Assert.IsNotNull(inFlight);
+                    Assert.IsFalse(inFlight.IsDisposed);
                     parallelSampler.CancelRequestSafely(inFlight);
                     Assert.IsTrue(inFlight.IsDisposed);
                     Assert.AreEqual(0, parallelSampler.InFlightJobCount);
@@ -7125,6 +7176,174 @@ public class GrassSystemTests
         {
             snap?.Dispose();
             Object.DestroyImmediate(densityTex);
+            CleanupTestTerrain(terrainGo, td, l0, l1);
+        }
+    }
+
+    [Test]
+    public void Sprint09_RequestPool_DuplicateCancel_CancelAfterComplete_AndStaleReferenceGuard()
+    {
+        CreateTestTerrain(Vector3.zero, new Vector3(64f, 10f, 64f), out var terrainGo, out var terrain, out var td, out var l0, out var l1);
+        TerrainNativeSnapshot snap = null;
+
+        try
+        {
+            var proc = new TerrainDataProcessor();
+            Assert.IsTrue(proc.TryInitialize(terrain));
+            var layers = new List<GrassLayerConfig> { new GrassLayerConfig(0, true) };
+            var species = new List<BladeType> { new BladeType("PoolGrass", new Vector2(0.05f, 0.5f), 4f, null) };
+            var settings = new GrassDistributionSettings
+            {
+                ChunkSize = 32, GrassDensity = 4, TargetBladesPerSquareMeter = 10f,
+                DistributionMode = GrassDistributionMode.Clumps, DistributionVersion = GrassDistributionVersion.ProgressiveV2,
+                MinTextureWeight = 0.2f, MinimumAcceptableNoise = 0f, HasTerrainColorMap = true, Seed = 101
+            };
+            var sync = new GrassDistributionSampler(proc, layers, species, settings);
+            snap = proc.BuildOrUpdateNativeSnapshot(null, null, 0, 0, settings);
+
+            using (var par = new GrassParallelSampler(sync, species, proc.AlphamapLayers))
+            {
+                // 1. Cancelamento duplicado não devolve o mesmo slot duas vezes ao pool
+                var rA = par.ScheduleRegionSamplingAsync(snap, 0, 32, 0, 32);
+                par.CancelRequestSafely(rA);
+                par.CancelRequestSafely(rA);
+                Assert.IsTrue(rA.IsDisposed);
+                Assert.AreEqual(0, par.InFlightJobCount);
+
+                // 2. Duas novas requisições simultâneas nunca compartilham o mesmo Slot
+                var r1 = par.ScheduleRegionSamplingAsync(snap, 0, 32, 0, 32);
+                var r2 = par.ScheduleRegionSamplingAsync(snap, 32, 64, 0, 32);
+                Assert.AreEqual(2, par.InFlightJobCount);
+                Assert.IsFalse(r1.IsDisposed);
+                Assert.IsFalse(r2.IsDisposed);
+
+                // 3. Referência antiga (rA) após reutilização do slot pelo pool permanece IsDisposed e NÃO cancela r1
+                Assert.IsTrue(rA.IsDisposed, "Referência antiga deve permanecer descartada mesmo após o Slot ser reutilizado.");
+                par.CancelRequestSafely(rA);
+                Assert.AreEqual(2, par.InFlightJobCount, "Cancelar referência antiga não pode afetar a nova requisição que reutilizou o Slot.");
+
+                // 4. Cancelamento após conclusão normal é no-op seguro
+                var outBatch = new List<GrassBladeSample>(512);
+                bool hasAny = false; Vector3 minP = Vector3.zero, maxP = Vector3.zero;
+                int c1 = par.CompleteAndCopyToBatch(r1, outBatch, ref hasAny, ref minP, ref maxP);
+                Assert.Greater(c1, 0);
+                Assert.IsTrue(r1.IsDisposed);
+                par.CancelRequestSafely(r1);
+                Assert.AreEqual(1, par.InFlightJobCount);
+
+                // 5. Conclusão após cancelamento é no-op seguro (retorna 0)
+                par.CancelRequestSafely(r2);
+                int c2 = par.CompleteAndCopyToBatch(r2, outBatch, ref hasAny, ref minP, ref maxP);
+                Assert.AreEqual(0, c2);
+                Assert.AreEqual(0, par.InFlightJobCount);
+            }
+        }
+        finally
+        {
+            snap?.Dispose();
+            CleanupTestTerrain(terrainGo, td, l0, l1);
+        }
+    }
+
+    [Test]
+    public void Sprint10_AsyncStreaming_EditCenterBorderCorner_NoDuplicates_NoStale_AtomicSwap()
+    {
+        CreateTestTerrain(Vector3.zero, new Vector3(128f, 15f, 128f), out var terrainGo, out var terrain, out var td, out var l0, out var l1);
+        GrassIndirectRenderer renderer = new GrassIndirectRenderer();
+        GrassStreamingManager streaming = new GrassStreamingManager();
+
+        try
+        {
+            var proc = new TerrainDataProcessor();
+            Assert.IsTrue(proc.TryInitialize(terrain));
+            var layers = new List<GrassLayerConfig> { new GrassLayerConfig(0, true) };
+            var species = new List<BladeType> { new BladeType("AsyncGrass", new Vector2(0.05f, 0.5f), 4f, null) };
+            species[0].ClumpSettings.BladesPerClump = 4;
+
+            var settings = new GrassDistributionSettings
+            {
+                ChunkSize = 32, GrassDensity = 4, TargetBladesPerSquareMeter = 12f,
+                DistributionMode = GrassDistributionMode.Clumps, DistributionVersion = GrassDistributionVersion.ProgressiveV2,
+                LeafDispersion = 0.3f, MinTextureWeight = 0.2f, NoiseSpaceMode = GrassNoiseSpaceMode.WorldMeters,
+                PerlinWorldScaleMeters = 24f, ClumpingWorldScaleMeters = 12f, MinimumAcceptableNoise = 0f,
+                TerrainNormalBlend = 0.7f, MinScaleMultiplier = 0.8f, MaxScaleMultiplier = 1.2f,
+                HasTerrainColorMap = true, Seed = 2025
+            };
+
+            var lod = new GrassLodSettings();
+            lod.Enabled = true;
+            lod.ApplyPreset(GrassLodPreset.LushField9Bands, 120f, 1f);
+
+            var sampler = new GrassDistributionSampler(proc, layers, species, settings);
+            Assert.IsTrue(renderer.Initialize(
+                species,
+                customIndirectMaterial: null,
+                maxPoolBudgetBytes: 64L * 1024L * 1024L,
+                blockCapacityInstances: 16384,
+                requestedFormat: GrassInstanceFormat.Compact16Bytes,
+                requiresPerInstanceBakedColor: false,
+                distributionMode: GrassDistributionMode.Clumps,
+                minScale: 0.8f,
+                maxScale: 1.2f,
+                variantSeed: 2025,
+                lodSettings: lod));
+
+            streaming.Initialize(sampler, renderer, 32, 0.6f, 0.5f);
+            streaming.ConfigureAsyncBurst(species, enableAsyncBurst: true, maxConcurrentJobs: 4);
+            Assert.IsTrue(streaming.IsAsyncBurstEnabled);
+
+            Vector3 camPos = new Vector3(64f, 6f, 64f);
+            for (int step = 0; step < 80; step++)
+            {
+                streaming.UpdateStreaming(camPos, 120f, 140f, 180f, 10f, 4L * 1024L * 1024L, 0.7f, false, lod, GrassDistanceMetric.Distance3D, false);
+                if (streaming.PendingRequestCount == 0 && streaming.AsyncJobsCompletedTotal >= 12)
+                    break;
+            }
+            int initialResident = streaming.ResidentChunkCount;
+            Assert.GreaterOrEqual(initialResident, 8, "Chunks elegíveis devem estar residentes.");
+            Assert.AreEqual(0, streaming.PendingRequestCount, "Fila inicial deve drenar completamente.");
+            Assert.Greater(streaming.AsyncJobsCompletedTotal, 0, "Jobs Burst assíncronos devem ter sido concluídos.");
+            Assert.Greater(streaming.EndToEndLatencySampleCount, 0, "Latência ponta a ponta deve ter sido registrada.");
+
+            // 1. Edição no CENTRO de 1 chunk (48, 48 -> chunk (1,1))
+            int invCenter = streaming.InvalidateRegion(new Bounds(new Vector3(48f, 0f, 48f), new Vector3(4f, 10f, 4f)));
+            Assert.AreEqual(1, invCenter, "Edição no centro de 1 chunk deve invalidar exatamente 1 chunk.");
+            Assert.AreEqual(1, streaming.LastInvalidatedKeptVisibleCount, "Chunk anterior deve permanecer visível até substituto pronto.");
+            Assert.AreEqual(initialResident, streaming.ResidentChunkCount, "Residência não deve cair (sem buraco visual durante recarga).");
+
+            int jobsBeforeCenter = streaming.AsyncJobsScheduledTotal;
+            for (int s = 0; s < 20 && (s == 0 || streaming.PendingRequestCount > 0); s++)
+                streaming.UpdateStreaming(camPos, 120f, 140f, 180f, 10f, 4L * 1024L * 1024L, 0.7f, false, lod, GrassDistanceMetric.Distance3D, false);
+            Assert.AreEqual(1, streaming.AsyncJobsScheduledTotal - jobsBeforeCenter, "Apenas o 1 chunk afetado deve ser reagendado.");
+            Assert.AreEqual(initialResident, streaming.ResidentChunkCount, "Sem duplicatas após substituição atômica no centro.");
+
+            // 2. Edição na BORDA entre 2 chunks (32, 48 -> chunks (0,1) e (1,1), ambos com grama)
+            int invBorder = streaming.InvalidateRegion(new Bounds(new Vector3(32f, 0f, 48f), new Vector3(4f, 10f, 4f)));
+            Assert.AreEqual(2, invBorder, "Edição na borda deve invalidar exatamente 2 chunks.");
+            Assert.AreEqual(2, streaming.LastInvalidatedKeptVisibleCount);
+            int jobsBeforeBorder = streaming.AsyncJobsScheduledTotal;
+            for (int s = 0; s < 20 && (s == 0 || streaming.PendingRequestCount > 0); s++)
+                streaming.UpdateStreaming(camPos, 120f, 140f, 180f, 10f, 4L * 1024L * 1024L, 0.7f, false, lod, GrassDistanceMetric.Distance3D, false);
+            Assert.AreEqual(2, streaming.AsyncJobsScheduledTotal - jobsBeforeBorder, "Apenas os 2 chunks da borda devem ser reagendados.");
+            Assert.AreEqual(initialResident, streaming.ResidentChunkCount, "Sem duplicatas após substituição na borda.");
+
+            // 3. Edição no CANTO de 4 chunks (32, 64) DURANTE carregamento ativo -> descarta jobs obsoletos sem duplicatas
+            int invCorner1 = streaming.InvalidateRegion(new Bounds(new Vector3(32f, 0f, 64f), new Vector3(4f, 10f, 4f)));
+            Assert.AreEqual(4, invCorner1, "Edição no canto deve invalidar exatamente 4 chunks.");
+            streaming.UpdateStreaming(camPos, 120f, 140f, 180f, 0.5f, 4L * 1024L * 1024L, 0.7f, false, lod, GrassDistanceMetric.Distance3D, false);
+            int staleBefore = streaming.DiscardedStaleJobCount;
+            streaming.InvalidateRegion(new Bounds(new Vector3(32f, 0f, 64f), new Vector3(4f, 10f, 4f)));
+            Assert.Greater(streaming.DiscardedStaleJobCount, staleBefore, "Jobs em voo na região editada devem ser descartados como obsoletos.");
+
+            for (int s = 0; s < 30 && (s == 0 || streaming.PendingRequestCount > 0); s++)
+                streaming.UpdateStreaming(camPos, 120f, 140f, 180f, 10f, 4L * 1024L * 1024L, 0.7f, false, lod, GrassDistanceMetric.Distance3D, false);
+            Assert.AreEqual(initialResident, streaming.ResidentChunkCount, "Sem duplicatas ou vazamento após edição concorrente no canto de 4 chunks.");
+            Assert.AreEqual(0, streaming.InFlightAsyncJobCount);
+        }
+        finally
+        {
+            streaming.Reset();
+            renderer.ReleaseAllResources();
             CleanupTestTerrain(terrainGo, td, l0, l1);
         }
     }

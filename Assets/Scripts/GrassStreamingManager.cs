@@ -89,6 +89,7 @@ public class GrassStreamingManager
         public float ResidentMinMultiplier;
         public float ResidentMaxMultiplier;
         public float LastSqrDistance;
+        public bool NeedsRefresh;
     }
 
     private struct StreamChunkSlot
@@ -105,6 +106,7 @@ public class GrassStreamingManager
         public float ResidentMaxMultiplier;
         public int GenerationToken;
         public float LastSqrDistance;
+        public bool NeedsRefresh;
     }
 
     private struct PendingRequest
@@ -144,8 +146,19 @@ public class GrassStreamingManager
         public int TargetUploadCount;
         public int UploadedCount;
         public bool IsProgressiveDirect;
+        public long RequestedTimestamp;
 
         public bool IsActive => Phase != IncrementalBuildPhase.Idle;
+    }
+
+    private struct AsyncInFlightJob
+    {
+        public PendingRequest Request;
+        public GrassAsyncSampleRequest JobHandle;
+        public int AgeFrames;
+        public long EstimatedTempBytes;
+        public long RequestedTimestamp;
+        public bool IsProgressiveDirect;
     }
 
     private static readonly Comparison<PendingRequest> _priorityComparison = CompareRequests;
@@ -187,6 +200,17 @@ public class GrassStreamingManager
     private readonly Stopwatch _recoveryTimer = new Stopwatch();
     private IncrementalChunkBuildState _inProgressBuild;
 
+    // Pipeline assíncrono Jobs + Burst (Sprint 10)
+    private TerrainNativeSnapshot _nativeSnapshot;
+    private GrassParallelSampler _parallelSampler;
+    private bool _useAsyncBurst;
+    private int _maxConcurrentAsyncJobs = 4;
+    private long _maxTempNativeBudgetBytes = 8L * 1024L * 1024L;
+    private const int MaxTempJobAgeFrames = 2;
+    private readonly List<AsyncInFlightJob> _asyncJobs = new List<AsyncInFlightJob>(8);
+    private readonly List<float> _endToEndLatencySamplesMs = new List<float>(256);
+    private long _currentTempNativeBytes;
+
     private Vector3 _lastCameraPosition;
     private bool _hasLastCameraPosition;
     private bool _isRecoveringFastCoverage;
@@ -199,8 +223,109 @@ public class GrassStreamingManager
     public int ActiveNearSubcell4mCount { get; private set; }
     public int ActiveNearSubcell8mCount { get; private set; }
     public int ActiveNearSubcellCount => ActiveNearSubcell4mCount + ActiveNearSubcell8mCount;
-    public int PendingRequestCount => _remainingPendingRequests + (_inProgressBuild.IsActive ? 1 : 0);
+    public int PendingRequestCount => _remainingPendingRequests + _asyncJobs.Count + (_inProgressBuild.IsActive ? 1 : 0);
     public bool HasInProgressUpload => _inProgressBuild.Phase == IncrementalBuildPhase.Uploading;
+    public bool IsAsyncBurstEnabled => _useAsyncBurst && _parallelSampler != null && _nativeSnapshot != null && _nativeSnapshot.IsCreated;
+    public int InFlightAsyncJobCount => _asyncJobs.Count;
+    public int AsyncJobsScheduledTotal { get; private set; }
+    public int AsyncJobsCompletedTotal { get; private set; }
+    public int DiscardedStaleJobCount { get; private set; }
+    public long PeakTempNativeBytes { get; private set; }
+    public int GenerationToken => _generationToken;
+    public uint CurrentSnapshotVersion => _nativeSnapshot != null ? _nativeSnapshot.DataVersion : 0u;
+    public int LastInvalidatedKeptVisibleCount { get; private set; }
+    public int EndToEndLatencySampleCount => _endToEndLatencySamplesMs.Count;
+
+    public void ResetEndToEndLatencyStats()
+    {
+        _endToEndLatencySamplesMs.Clear();
+    }
+
+    public void GetEndToEndLatencyPercentiles(out float p50Ms, out float p95Ms)
+    {
+        if (_endToEndLatencySamplesMs.Count == 0)
+        {
+            p50Ms = 0f;
+            p95Ms = 0f;
+            return;
+        }
+        float[] copy = _endToEndLatencySamplesMs.ToArray();
+        Array.Sort(copy);
+        p50Ms = copy[Mathf.Clamp((int)Math.Ceiling(0.50 * copy.Length) - 1, 0, copy.Length - 1)];
+        p95Ms = copy[Mathf.Clamp((int)Math.Ceiling(0.95 * copy.Length) - 1, 0, copy.Length - 1)];
+    }
+
+    /// <summary>
+    /// Ativa a integração assíncrona com TerrainNativeSnapshot + GrassParallelSampler (Jobs + Burst).
+    /// Se desabilitado ou indisponível, preserva integralmente o caminho incremental síncrono.
+    /// </summary>
+    public void ConfigureAsyncBurst(
+        List<BladeType> bladeTypes,
+        bool enableAsyncBurst = true,
+        int maxConcurrentJobs = 4,
+        long maxTempNativeBudgetBytes = 8L * 1024L * 1024L)
+    {
+        DisposeAsyncBurstResources();
+        _useAsyncBurst = enableAsyncBurst;
+        _maxConcurrentAsyncJobs = Mathf.Clamp(maxConcurrentJobs, 1, 16);
+        _maxTempNativeBudgetBytes = Math.Max(512L * 1024L, maxTempNativeBudgetBytes);
+
+        if (!_useAsyncBurst || !_isInitialized || _sampler == null || _sampler.TerrainProcessor == null || bladeTypes == null || bladeTypes.Count == 0)
+            return;
+
+        TerrainDataProcessor proc = _sampler.TerrainProcessor;
+        _nativeSnapshot = proc.BuildOrUpdateNativeSnapshot(
+            null,
+            _sampler.DensityMapR,
+            _sampler.DensityMapWidth,
+            _sampler.DensityMapHeight,
+            _sampler.Settings);
+        _parallelSampler = new GrassParallelSampler(_sampler, bladeTypes, proc.AlphamapLayers);
+        _parallelSampler.UseBurstParallel = true;
+    }
+
+    private void DisposeAsyncBurstResources()
+    {
+        CancelAllAsyncJobs(countAsStale: false);
+        _parallelSampler?.Dispose();
+        _parallelSampler = null;
+        _nativeSnapshot?.Dispose();
+        _nativeSnapshot = null;
+        _currentTempNativeBytes = 0L;
+    }
+
+    private void CancelAllAsyncJobs(bool countAsStale)
+    {
+        if (_asyncJobs.Count == 0) return;
+        for (int i = _asyncJobs.Count - 1; i >= 0; i--)
+        {
+            if (_parallelSampler != null)
+                _parallelSampler.CancelRequestSafely(_asyncJobs[i].JobHandle);
+            else
+                _asyncJobs[i].JobHandle.CompleteAndDispose();
+            if (countAsStale) DiscardedStaleJobCount++;
+        }
+        _asyncJobs.Clear();
+        _currentTempNativeBytes = 0L;
+    }
+
+    private bool HasInFlightAsyncJobFor(RequestKind kind, int slotIndex, NearSubcellKey subcellKey)
+    {
+        for (int i = 0; i < _asyncJobs.Count; i++)
+        {
+            PendingRequest r = _asyncJobs[i].Request;
+            if (r.Kind != kind) continue;
+            if (kind == RequestKind.BaseChunk)
+            {
+                if (r.SlotIndex == slotIndex) return true;
+            }
+            else if (r.SubcellKey.Equals(subcellKey))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
     public float EffectivePreloadRadius { get; private set; }
     public bool VisibleAreaExceedsBudget { get; private set; }
     public bool DensityReducedByBudget { get; private set; }
@@ -373,6 +498,7 @@ public class GrassStreamingManager
         {
             _pendingRequests.Clear();
             CancelInProgressBuild();
+            CancelAllAsyncJobs(countAsStale: true);
             _generationToken++;
             _isRecoveringFastCoverage = isProgressiveV2 && useResidentLod;
             _firstCoverageRecorded = false;
@@ -538,6 +664,8 @@ public class GrassStreamingManager
 
                 if (_inProgressBuild.IsActive && _inProgressBuild.Kind == RequestKind.BaseChunk && _inProgressBuild.SlotIndex == slotIdx)
                     continue;
+                if (HasInFlightAsyncJobFor(RequestKind.BaseChunk, slotIdx, default))
+                    continue;
 
                 float sqrDist = GrassDistanceMetricUtility.ComputeBoundsSqrDistance(in _gridSlots[slotIdx].PermanentCellBounds, cameraPosition, distanceMetric);
                 _gridSlots[slotIdx].LastSqrDistance = sqrDist;
@@ -567,13 +695,14 @@ public class GrassStreamingManager
                 float rawMult = useResidentLod ? lodSettings.GetBand(targetLod).ResidentDensityMultiplier : 1.0f;
                 float baseMaxMult = useSparseNearSubcells ? Mathf.Min(1.0f, rawMult) : (isProgressiveV2 ? rawMult : Mathf.Min(1.0f, rawMult));
 
-                // Empty only proves the sampled prefix contains no roots.
-                if (state == ChunkResidencyState.ConfirmedEmpty &&
+                bool needsRefresh = _gridSlots[slotIdx].NeedsRefresh;
+                // Empty only proves the sampled prefix contains no roots (unless invalidated).
+                if (!needsRefresh && state == ChunkResidencyState.ConfirmedEmpty &&
                     (!isProgressiveV2 || baseMaxMult <= _gridSlots[slotIdx].ResidentMaxMultiplier))
                     continue;
 
                 bool sameMultiplier = Mathf.Abs(_gridSlots[slotIdx].ResidentMaxMultiplier - baseMaxMult) <= 0.005f;
-                bool alreadySatisfied = state == ChunkResidencyState.Resident &&
+                bool alreadySatisfied = !needsRefresh && state == ChunkResidencyState.Resident &&
                     (!useResidentLod || (isProgressiveV2 ? sameMultiplier : (_gridSlots[slotIdx].ResidentLodBand == targetLod && sameMultiplier)));
                 if (alreadySatisfied)
                 {
@@ -589,7 +718,7 @@ public class GrassStreamingManager
                     anyVisibleBaseUnloaded = true;
 
                 bool inView = IsBoundsPrioritizedInView(in _gridSlots[slotIdx].PermanentCellBounds, cameraPosition, normForward, hasForward, frustumPlanes, hasFrustum, sqrDist, rearCovSqr);
-                int priorityTier = isPreloadZone ? 4 : (inView ? 0 : 3);
+                int priorityTier = needsRefresh ? 0 : (isPreloadZone ? 4 : (inView ? 0 : 3));
                 float prioSqr = GrassDistanceMetricUtility.ComputeBoundsSqrDistance(in _gridSlots[slotIdx].PermanentCellBounds, predictedCamPos, distanceMetric);
 
                 _pendingRequests.Add(new PendingRequest
@@ -683,8 +812,197 @@ public class GrassStreamingManager
 
         // No frame de teleporte (ou recuperação imediata sem cobertura), garante ao menos o 1º chunk base leve (5%) para evitar quadros com 0 folhas
         bool guaranteeImmediateFirstChunk = (teleportedThisFrame || _isRecoveringFastCoverage) && LastFrameLoadedChunks == 0;
+        bool asyncBurstActive = IsAsyncBurstEnabled && isProgressiveV2;
 
-        while (_inProgressBuild.IsActive || nextPendingIndex < _pendingRequests.Count)
+        // 4a. Gerencia jobs assíncronos em voo: descarta obsoletos (token/versão/distância) e adota jobs concluídos para upload
+        if (asyncBurstActive && _asyncJobs.Count > 0)
+        {
+            uint currentSnapVer = _nativeSnapshot.DataVersion;
+            for (int i = _asyncJobs.Count - 1; i >= 0; i--)
+            {
+                AsyncInFlightJob job = _asyncJobs[i];
+                job.AgeFrames++;
+                _asyncJobs[i] = job;
+
+                bool staleToken = job.Request.GenerationToken != _generationToken;
+                bool staleSnap = job.JobHandle.SnapshotVersion != currentSnapVer;
+                bool outOfRange = false;
+                if (!staleToken && !staleSnap)
+                {
+                    if (job.Request.Kind == RequestKind.BaseChunk)
+                    {
+                        float dSqr = GrassDistanceMetricUtility.ComputeBoundsSqrDistance(
+                            in _gridSlots[job.Request.SlotIndex].PermanentCellBounds, cameraPosition, distanceMetric);
+                        outOfRange = dSqr > unloadSqr;
+                    }
+                    else if (!_nearSubcells.TryGetValue(job.Request.SubcellKey, out NearSubcellSlot sSlot))
+                    {
+                        outOfRange = true;
+                    }
+                    else
+                    {
+                        float dSqr = GrassDistanceMetricUtility.ComputeBoundsSqrDistance(in sSlot.PermanentBounds, cameraPosition, distanceMetric);
+                        float limitSqr = job.Request.SubcellKey.Tier == 2 ? unload4mSqr : unload8mSqr;
+                        outOfRange = dSqr > limitSqr;
+                    }
+                }
+
+                if (staleToken || staleSnap || outOfRange)
+                {
+                    _parallelSampler.CancelRequestSafely(job.JobHandle);
+                    _currentTempNativeBytes = Math.Max(0L, _currentTempNativeBytes - job.EstimatedTempBytes);
+                    _asyncJobs.RemoveAt(i);
+                    DiscardedStaleJobCount++;
+                }
+            }
+        }
+
+        // 4b. Adota jobs assíncronos concluídos (ou atingindo MaxTempJobAgeFrames para respeitar vida útil TempJob <= 4 frames)
+        if (asyncBurstActive)
+        {
+            for (int i = 0; i < _asyncJobs.Count; i++)
+            {
+                if (_inProgressBuild.IsActive)
+                {
+                    // Se o job atingiu MaxTempJobAgeFrames enquanto outro upload ocupa o slot, completa e descarta para nunca violar limite TempJob
+                    if (_asyncJobs[i].AgeFrames >= MaxTempJobAgeFrames)
+                    {
+                        _parallelSampler.CancelRequestSafely(_asyncJobs[i].JobHandle);
+                        _currentTempNativeBytes = Math.Max(0L, _currentTempNativeBytes - _asyncJobs[i].EstimatedTempBytes);
+                        _asyncJobs.RemoveAt(i);
+                        i--;
+                    }
+                    continue;
+                }
+
+                AsyncInFlightJob job = _asyncJobs[i];
+                if (!job.JobHandle.IsCompleted && job.AgeFrames < MaxTempJobAgeFrames)
+                    continue;
+
+                if (_frameBudgetTimer.Elapsed.TotalMilliseconds >= maxMs || (maxBytes - LastFrameUploadedBytes) < activeStride)
+                    break;
+
+                _asyncJobs.RemoveAt(i);
+                i--;
+                _currentTempNativeBytes = Math.Max(0L, _currentTempNativeBytes - job.EstimatedTempBytes);
+
+                double tAdopt0 = _frameBudgetTimer.Elapsed.TotalMilliseconds;
+                _reusableSampleBatch.Clear();
+                bool hasAny = false;
+                Vector3 minP = Vector3.zero, maxP = Vector3.zero;
+                _parallelSampler.CompleteAndCopyToBatch(job.JobHandle, _reusableSampleBatch, ref hasAny, ref minP, ref maxP);
+                AsyncJobsCompletedTotal++;
+                samplingMsAccum += _frameBudgetTimer.Elapsed.TotalMilliseconds - tAdopt0;
+
+                _inProgressBuild = new IncrementalChunkBuildState
+                {
+                    Phase = IncrementalBuildPhase.Sampling,
+                    Kind = job.Request.Kind,
+                    SlotIndex = job.Request.SlotIndex,
+                    SubcellKey = job.Request.SubcellKey,
+                    TargetLodBand = job.Request.TargetLodBand,
+                    MinMultiplier = job.Request.MinMultiplier,
+                    MaxMultiplier = job.Request.MaxMultiplier,
+                    GenerationToken = job.Request.GenerationToken,
+                    SqrDistanceAtStart = job.Request.RealSqrDistance,
+                    HasAnySample = hasAny,
+                    MinPos = minP,
+                    MaxPos = maxP,
+                    ReservedHandle = new GrassIndirectRenderer.ChunkAllocationHandle { BlockIndex = -1 },
+                    IsProgressiveDirect = job.IsProgressiveDirect,
+                    RequestedTimestamp = job.RequestedTimestamp
+                };
+
+                float legacyDensityFraction = useResidentLod ? lodSettings.GetBand(_inProgressBuild.TargetLodBand).SafeDrawDensityFraction : 1f;
+                bool reserved = TransitionToUploadingPhase(drawSqr, safeDraw, legacyDensityFraction, useResidentLod, out bool budgetStopped);
+                if (budgetStopped)
+                    break;
+                if (reserved)
+                {
+                    bool doneUpload = StepIncrementalUpload(maxMs, maxBytes, activeStride, terrainNormalBlend, hasBakedTerrainColor);
+                    if (!doneUpload)
+                        break;
+                }
+            }
+        }
+
+        // 4c. Agenda novos jobs Burst assíncronos em paralelo até MaxConcurrentAsyncJobs e orçamento nativo temporário
+        if (asyncBurstActive && !guaranteeImmediateFirstChunk)
+        {
+            TerrainDataProcessor proc = _sampler.TerrainProcessor;
+            int sampleStructBytes = 88;
+            while (nextPendingIndex < _pendingRequests.Count &&
+                   _asyncJobs.Count < _maxConcurrentAsyncJobs &&
+                   _currentTempNativeBytes < _maxTempNativeBudgetBytes)
+            {
+                PendingRequest req = _pendingRequests[nextPendingIndex];
+                if (req.GenerationToken != _generationToken)
+                {
+                    nextPendingIndex++;
+                    continue;
+                }
+                if (HasInFlightAsyncJobFor(req.Kind, req.SlotIndex, req.SubcellKey))
+                {
+                    nextPendingIndex++;
+                    continue;
+                }
+
+                int xStart, xEnd, zStart, zEnd;
+                if (req.Kind == RequestKind.BaseChunk)
+                {
+                    int cx = _gridSlots[req.SlotIndex].ChunkX;
+                    int cz = _gridSlots[req.SlotIndex].ChunkZ;
+                    xStart = cx * _chunkSize;
+                    xEnd = Mathf.Min(xStart + _chunkSize, proc.TerrainWidth);
+                    zStart = cz * _chunkSize;
+                    zEnd = Mathf.Min(zStart + _chunkSize, proc.TerrainHeight);
+                }
+                else
+                {
+                    if (!_nearSubcells.TryGetValue(req.SubcellKey, out NearSubcellSlot sub))
+                    {
+                        nextPendingIndex++;
+                        continue;
+                    }
+                    xStart = sub.CellXStart;
+                    xEnd = sub.CellXEnd;
+                    zStart = sub.CellZStart;
+                    zEnd = sub.CellZEnd;
+                }
+
+                int cells = Mathf.Max(1, (xEnd - xStart) * (zEnd - zStart));
+                int maxPerCell = Mathf.CeilToInt(_sampler.BaseClumpsPerSquareMeter * Mathf.Max(0.1f, req.MaxMultiplier)) + 2;
+                long estBytes = (long)Mathf.Max(64, cells * maxPerCell) * sampleStructBytes;
+                if (_asyncJobs.Count > 0 && _currentTempNativeBytes + estBytes > _maxTempNativeBudgetBytes)
+                    break;
+
+                GrassAsyncSampleRequest handle = _parallelSampler.ScheduleRegionSamplingAsync(
+                    _nativeSnapshot, xStart, xEnd, zStart, zEnd,
+                    req.MinMultiplier, req.MaxMultiplier,
+                    computeFullRotation: false,
+                    generationToken: _generationToken);
+
+                nextPendingIndex++;
+                if (handle.IsDisposed)
+                    continue;
+
+                _asyncJobs.Add(new AsyncInFlightJob
+                {
+                    Request = req,
+                    JobHandle = handle,
+                    AgeFrames = 0,
+                    EstimatedTempBytes = estBytes,
+                    RequestedTimestamp = Stopwatch.GetTimestamp(),
+                    IsProgressiveDirect = isProgressiveV2
+                });
+                _currentTempNativeBytes += estBytes;
+                if (_currentTempNativeBytes > PeakTempNativeBytes)
+                    PeakTempNativeBytes = _currentTempNativeBytes;
+                AsyncJobsScheduledTotal++;
+            }
+        }
+
+        while (_inProgressBuild.IsActive || (!asyncBurstActive && nextPendingIndex < _pendingRequests.Count) || (guaranteeImmediateFirstChunk && LastFrameLoadedChunks == 0 && nextPendingIndex < _pendingRequests.Count))
         {
             bool allowImmediateBurst = guaranteeImmediateFirstChunk && LastFrameLoadedChunks == 0;
             if (!_inProgressBuild.IsActive)
@@ -801,9 +1119,38 @@ public class GrassStreamingManager
 
         if (_sampler != null && _sampler.TerrainProcessor != null)
         {
-            _sampler.TerrainProcessor.RefreshAlphamapRegion(worldBounds);
-            _sampler.TerrainProcessor.RefreshHeightmapRegion(worldBounds);
+            TerrainDataProcessor proc = _sampler.TerrainProcessor;
+            proc.RefreshAlphamapRegion(worldBounds);
+            proc.RefreshHeightmapRegion(worldBounds);
             _sampler.RefreshDensityMapRegion(worldBounds);
+
+            if (_nativeSnapshot != null && _nativeSnapshot.IsCreated)
+            {
+                proc.RefreshNativeSnapshotRegion(_nativeSnapshot, worldBounds, TerrainInvalidationKind.AlphamapPaint, _chunkSize);
+                proc.RefreshNativeSnapshotRegion(_nativeSnapshot, worldBounds, TerrainInvalidationKind.HeightSculpt, _chunkSize);
+                if (_sampler.DensityMapR != null)
+                {
+                    proc.RefreshNativeSnapshotRegion(_nativeSnapshot, worldBounds, TerrainInvalidationKind.DensityMaskEdit, _chunkSize,
+                        _sampler.DensityMapR, _sampler.DensityMapWidth, _sampler.DensityMapHeight);
+                }
+            }
+        }
+
+        // Cancela jobs assíncronos em voo cuja área intersecta a região editada (evita aceitar resultados obsoletos)
+        for (int i = _asyncJobs.Count - 1; i >= 0; i--)
+        {
+            AsyncInFlightJob job = _asyncJobs[i];
+            bool intersects = job.Request.Kind == RequestKind.BaseChunk
+                ? _gridSlots[job.Request.SlotIndex].PermanentCellBounds.Intersects(worldBounds)
+                : (_nearSubcells.TryGetValue(job.Request.SubcellKey, out NearSubcellSlot sJ) && sJ.PermanentBounds.Intersects(worldBounds));
+
+            if (intersects)
+            {
+                _parallelSampler?.CancelRequestSafely(job.JobHandle);
+                _currentTempNativeBytes = Math.Max(0L, _currentTempNativeBytes - job.EstimatedTempBytes);
+                _asyncJobs.RemoveAt(i);
+                DiscardedStaleJobCount++;
+            }
         }
 
         if (_inProgressBuild.IsActive)
@@ -822,8 +1169,9 @@ public class GrassStreamingManager
         }
 
         int invalidated = 0;
+        int keptVisible = 0;
 
-        // Invalida subcélulas esparsas na região
+        // Invalida subcélulas esparsas na região (mantém residente anterior visível até substituto pronto quando em modo assíncrono)
         for (int i = _activeSubcellKeys.Count - 1; i >= 0; i--)
         {
             NearSubcellKey key = _activeSubcellKeys[i];
@@ -837,6 +1185,14 @@ public class GrassStreamingManager
 
             if (sub.State == ChunkResidencyState.Resident)
             {
+                if (IsAsyncBurstEnabled)
+                {
+                    sub.NeedsRefresh = true;
+                    _nearSubcells[key] = sub;
+                    keptVisible++;
+                    invalidated++;
+                    continue;
+                }
                 GrassIndirectRenderer.ChunkAllocationHandle h = sub.Handle;
                 _renderer.ReleaseChunk(ref h);
                 DecrementSubcellCounter(key.Tier);
@@ -846,7 +1202,7 @@ public class GrassStreamingManager
             RemoveActiveSubcellKeyAt(i);
         }
 
-        // Invalida chunks base na região
+        // Invalida chunks base na região (em modo assíncrono, mantém o chunk anterior visível até o substituto commitar atomicamente)
         for (int i = _activeSlotIndices.Count - 1; i >= 0; i--)
         {
             int slotIdx = _activeSlotIndices[i];
@@ -855,12 +1211,20 @@ public class GrassStreamingManager
 
             if (_gridSlots[slotIdx].State == ChunkResidencyState.Resident)
             {
+                if (IsAsyncBurstEnabled)
+                {
+                    _gridSlots[slotIdx].NeedsRefresh = true;
+                    keptVisible++;
+                    invalidated++;
+                    continue;
+                }
                 UnloadSlot(slotIdx);
                 invalidated++;
             }
             else if (_gridSlots[slotIdx].State == ChunkResidencyState.ConfirmedEmpty)
             {
                 _gridSlots[slotIdx].State = ChunkResidencyState.Unloaded;
+                _gridSlots[slotIdx].NeedsRefresh = false;
                 invalidated++;
             }
 
@@ -869,6 +1233,7 @@ public class GrassStreamingManager
             _activeSlotIndices.RemoveAt(last);
         }
 
+        LastInvalidatedKeptVisibleCount = keptVisible;
         return invalidated;
     }
 
@@ -878,6 +1243,7 @@ public class GrassStreamingManager
     public void Reset()
     {
         CancelInProgressBuild();
+        DisposeAsyncBurstResources();
 
         if (_renderer != null)
         {
@@ -992,6 +1358,8 @@ public class GrassStreamingManager
                 NearSubcellKey key = new NearSubcellKey { Tier = tier, SubX = sx, SubZ = sz };
                 if (_inProgressBuild.IsActive && _inProgressBuild.Kind == reqKind && _inProgressBuild.SubcellKey.Equals(key))
                     continue;
+                if (HasInFlightAsyncJobFor(reqKind, -1, key))
+                    continue;
 
                 bool exists = _nearSubcells.TryGetValue(key, out NearSubcellSlot slot);
                 if (!exists)
@@ -1039,11 +1407,11 @@ public class GrassStreamingManager
                 float bandMult = lodSettings.GetBand(targetBand).ResidentDensityMultiplier;
                 float targetMax = Mathf.Min(maxMultCap, bandMult);
 
-                if (targetMax <= minMult + 0.001f || (slot.State == ChunkResidencyState.ConfirmedEmpty &&
+                if (targetMax <= minMult + 0.001f || (!slot.NeedsRefresh && slot.State == ChunkResidencyState.ConfirmedEmpty &&
                     minMult >= slot.ResidentMinMultiplier && targetMax <= slot.ResidentMaxMultiplier))
                     continue;
 
-                if (slot.State == ChunkResidencyState.Resident &&
+                if (!slot.NeedsRefresh && slot.State == ChunkResidencyState.Resident &&
                     Mathf.Abs(slot.ResidentMinMultiplier - minMult) <= 0.005f &&
                     Mathf.Abs(slot.ResidentMaxMultiplier - targetMax) <= 0.005f)
                 {
@@ -1293,6 +1661,7 @@ public class GrassStreamingManager
                 }
                 _gridSlots[slotIdx].State = ChunkResidencyState.ConfirmedEmpty;
                 _gridSlots[slotIdx].ResidentMaxMultiplier = _inProgressBuild.MaxMultiplier;
+                _gridSlots[slotIdx].NeedsRefresh = false;
             }
 
             _inProgressBuild.Phase = IncrementalBuildPhase.Idle;
@@ -1471,6 +1840,7 @@ public class GrassStreamingManager
                 sub.ResidentLodBand = _inProgressBuild.TargetLodBand;
                 sub.ResidentMinMultiplier = _inProgressBuild.MinMultiplier;
                 sub.ResidentMaxMultiplier = _inProgressBuild.MaxMultiplier;
+                sub.NeedsRefresh = false;
                 _nearSubcells[_inProgressBuild.SubcellKey] = sub;
 
                 if (!wasRes)
@@ -1503,6 +1873,7 @@ public class GrassStreamingManager
             _gridSlots[slotIdx].ResidentLodBand = _inProgressBuild.TargetLodBand;
             _gridSlots[slotIdx].ResidentMaxMultiplier = _inProgressBuild.MaxMultiplier;
             _gridSlots[slotIdx].GenerationToken = _generationToken;
+            _gridSlots[slotIdx].NeedsRefresh = false;
             if (!wasAlreadyResident)
             {
                 if (wasUnloaded) _activeSlotIndices.Add(slotIdx);
@@ -1513,6 +1884,11 @@ public class GrassStreamingManager
 
         _inProgressBuild.Phase = IncrementalBuildPhase.Idle;
         _inProgressBuild.ReservedHandle = new GrassIndirectRenderer.ChunkAllocationHandle { BlockIndex = -1 };
+        if (_inProgressBuild.RequestedTimestamp > 0L)
+        {
+            float e2eMs = (float)((Stopwatch.GetTimestamp() - _inProgressBuild.RequestedTimestamp) * 1000.0 / Stopwatch.Frequency);
+            _endToEndLatencySamplesMs.Add(e2eMs);
+        }
         return true;
     }
 

@@ -39,6 +39,7 @@ public class GrassGenerationController : MonoBehaviour
 
     [Header("Streaming por Proximidade (Modo Indireto)")]
     [SerializeField] private bool _enableProximityStreaming = false;
+    [SerializeField] private bool _useAsyncBurstStreaming = true;
     [SerializeField] private float _streamingPreloadRadius = 128f;
     [SerializeField] private float _streamingUnloadRadius = 160f;
     [SerializeField] private float _streamingMaxBuildMsPerFrame = 2f;
@@ -1624,6 +1625,7 @@ public class GrassGenerationController : MonoBehaviour
             if (_enableProximityStreaming)
             {
                 _streamingManager.Initialize(sampler, _indirectRenderer, _chunkSize, maxBladeHeight, deformationPadding);
+                _streamingManager.ConfigureAsyncBurst(_bladeTypesList, _useAsyncBurstStreaming);
                 _lastGenerationMetrics.TotalChunks = _streamingManager.TotalGridChunks;
 
                 Camera refCam = GetActiveReferenceCamera();

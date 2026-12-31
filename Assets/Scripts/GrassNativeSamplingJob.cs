@@ -614,31 +614,38 @@ public struct GrassSortNativeSamplesJob : IJob
 /// Alça de requisição assíncrona de amostragem paralela de um chunk/região (pronta para integração com streaming).
 /// Libera seus buffers nativos estritamente após JobHandle.Complete().
 /// </summary>
-public sealed class GrassAsyncSampleRequest : IDisposable
+public readonly struct GrassAsyncSampleRequest : IDisposable
 {
-    public JobHandle Handle;
-    public NativeList<NativeGrassBladeSample> NativeOutput;
-    public uint SnapshotVersion;
-    public int GenerationToken;
-    public bool IsCompleted => Handle.IsCompleted;
-    public bool IsDisposed { get; private set; }
+    internal sealed class Slot
+    {
+        internal ulong Revision;
+        internal GrassParallelSampler Owner;
+        internal NativeList<NativeGrassBladeSample> Output;
+    }
+
+    internal readonly Slot State;
+    private readonly ulong _revision;
+    public JobHandle Handle { get; }
+    public uint SnapshotVersion { get; }
+    public int GenerationToken { get; }
+    public bool IsDisposed => State == null || State.Revision != _revision || State.Owner == null;
+    public bool IsCompleted => IsDisposed || Handle.IsCompleted;
+
+    internal GrassAsyncSampleRequest(Slot slot, GrassParallelSampler owner, JobHandle handle,
+        NativeList<NativeGrassBladeSample> output, uint snapshotVersion, int generationToken)
+    {
+        State = slot;
+        _revision = ++slot.Revision;
+        slot.Owner = owner;
+        slot.Output = output;
+        Handle = handle;
+        SnapshotVersion = snapshotVersion;
+        GenerationToken = generationToken;
+    }
 
     public void CompleteAndDispose()
     {
-        if (IsDisposed) return;
-        Handle.Complete();
-        if (NativeOutput.IsCreated)
-            NativeOutput.Dispose();
-        IsDisposed = true;
-    }
-
-    internal void ResetForPoolReuse(JobHandle handle, NativeList<NativeGrassBladeSample> output, uint snapshotVersion, int generationToken)
-    {
-        Handle = handle;
-        NativeOutput = output;
-        SnapshotVersion = snapshotVersion;
-        GenerationToken = generationToken;
-        IsDisposed = false;
+        if (!IsDisposed) State.Owner.CancelRequestSafely(this);
     }
 
     public void Dispose() => CompleteAndDispose();
@@ -666,7 +673,7 @@ public sealed class GrassParallelSampler : IDisposable
     private NativeArray<NativeSpeciesLayerWeight> _layerWeights;
     private NativeArray<float> _curveLuts;
     private readonly List<GrassAsyncSampleRequest> _inFlight = new List<GrassAsyncSampleRequest>(16);
-    private readonly Stack<GrassAsyncSampleRequest> _requestPool = new Stack<GrassAsyncSampleRequest>(16);
+    private readonly Stack<GrassAsyncSampleRequest.Slot> _requestPool = new Stack<GrassAsyncSampleRequest.Slot>(16);
 
     public bool UseBurstParallel { get; set; } = true;
     public bool IsDisposed { get; private set; }
@@ -818,7 +825,7 @@ public sealed class GrassParallelSampler : IDisposable
 
     /// <summary>
     /// Agenda a amostragem paralela em Burst para uma região de células [xStart..xEnd) × [zStart..zEnd).
-    /// Retorna null se fallback síncrono for necessário.
+    /// Retorna uma requisi??o inativa (IsDisposed) se fallback síncrono for necessário.
     /// </summary>
     public GrassAsyncSampleRequest ScheduleRegionSamplingAsync(
         TerrainNativeSnapshot snapshot,
@@ -832,7 +839,7 @@ public sealed class GrassParallelSampler : IDisposable
         int generationToken = 0)
     {
         if (IsDisposed || !UseBurstParallel || snapshot == null || !snapshot.IsCreated)
-            return null;
+            return default;
 
         int x0 = Mathf.Clamp(xStart, 0, snapshot.TerrainWidth);
         int x1 = Mathf.Clamp(xEnd, x0, snapshot.TerrainWidth);
@@ -842,7 +849,7 @@ public sealed class GrassParallelSampler : IDisposable
         int zCount = z1 - z0;
         int cellCount = xCount * zCount;
         if (cellCount <= 0)
-            return null;
+            return default;
 
         float invW = 1f / Mathf.Max(1, snapshot.TerrainWidth);
         float invH = 1f / Mathf.Max(1, snapshot.TerrainHeight);
@@ -911,8 +918,8 @@ public sealed class GrassParallelSampler : IDisposable
         JobHandle sortHandle = new GrassSortNativeSamplesJob { Samples = nativeOut }.Schedule(sampleHandle);
         JobHandle.ScheduleBatchedJobs();
 
-        GrassAsyncSampleRequest req = _requestPool.Count > 0 ? _requestPool.Pop() : new GrassAsyncSampleRequest();
-        req.ResetForPoolReuse(sortHandle, nativeOut, snapshot.DataVersion, generationToken);
+        var slot = _requestPool.Count > 0 ? _requestPool.Pop() : new GrassAsyncSampleRequest.Slot();
+        var req = new GrassAsyncSampleRequest(slot, this, sortHandle, nativeOut, snapshot.DataVersion, generationToken);
         _inFlight.Add(req);
         return req;
     }
@@ -927,13 +934,12 @@ public sealed class GrassParallelSampler : IDisposable
         ref Vector3 minPos,
         ref Vector3 maxPos)
     {
-        if (request == null || request.IsDisposed)
+        if (request.IsDisposed || request.State.Owner != this)
             return 0;
 
         request.Handle.Complete();
-        _inFlight.Remove(request);
 
-        int count = request.NativeOutput.IsCreated ? request.NativeOutput.Length : 0;
+        int count = request.State.Output.IsCreated ? request.State.Output.Length : 0;
         if (outputBatch != null && count > 0)
         {
             if (outputBatch.Capacity < outputBatch.Count + count)
@@ -941,7 +947,7 @@ public sealed class GrassParallelSampler : IDisposable
 
             for (int i = 0; i < count; i++)
             {
-                GrassBladeSample s = request.NativeOutput[i].ToManagedSample();
+                GrassBladeSample s = request.State.Output[i].ToManagedSample();
                 outputBatch.Add(s);
                 if (!hasAnySample)
                 {
@@ -957,9 +963,7 @@ public sealed class GrassParallelSampler : IDisposable
             }
         }
 
-        request.CompleteAndDispose();
-        if (_requestPool.Count < 32)
-            _requestPool.Push(request);
+        ReleaseRequest(request);
         return count;
     }
 
@@ -968,11 +972,23 @@ public sealed class GrassParallelSampler : IDisposable
     /// </summary>
     public void CancelRequestSafely(GrassAsyncSampleRequest request)
     {
-        if (request == null) return;
-        _inFlight.Remove(request);
-        request.CompleteAndDispose();
+        if (request.IsDisposed || request.State.Owner != this) return;
+        request.Handle.Complete();
+        ReleaseRequest(request);
+    }
+
+    private void ReleaseRequest(GrassAsyncSampleRequest request)
+    {
+        // A c?pia antiga conserva a revis?o original mesmo quando o slot ? reutilizado.
+        var slot = request.State;
+        int index = _inFlight.Count - 1;
+        while (index >= 0 && _inFlight[index].State != slot) index--;
+        if (index < 0) return;
+        _inFlight.RemoveAt(index);
+        slot.Output.Dispose();
+        slot.Owner = null;
         if (_requestPool.Count < 32)
-            _requestPool.Push(request);
+            _requestPool.Push(slot);
     }
 
     /// <summary>
@@ -998,7 +1014,7 @@ public sealed class GrassParallelSampler : IDisposable
             try
             {
                 GrassAsyncSampleRequest req = ScheduleRegionSamplingAsync(snapshot, xStart, xEnd, zStart, zEnd, minMultiplier, maxMultiplier, computeFullRotation);
-                if (req != null)
+                if (!req.IsDisposed)
                 {
                     usedParallelBurst = true;
                     return CompleteAndCopyToBatch(req, outputBatch, ref hasAnySample, ref minPos, ref maxPos);
@@ -1022,7 +1038,7 @@ public sealed class GrassParallelSampler : IDisposable
     {
         for (int i = _inFlight.Count - 1; i >= 0; i--)
         {
-            _inFlight[i]?.CompleteAndDispose();
+            CancelRequestSafely(_inFlight[i]);
         }
         _inFlight.Clear();
     }
