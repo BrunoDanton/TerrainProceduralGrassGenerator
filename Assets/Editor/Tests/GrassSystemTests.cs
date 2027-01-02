@@ -8850,6 +8850,19 @@ public class GrassSystemTests
         Assert.IsFalse(GrassIssue28MigrationTool.CanCreateCompatibilityCopy(true, GrassRenderingMode.IndirectInstanced),
             "Reexecução após migração não deve sobrescrever a referência legada.");
 
+        // Seleção de cena por etapa de captura (Before vs After)
+        Assert.AreEqual("Assets/Scenes/SampleScene.unity",
+            GrassIssue28MigrationTool.ResolveCaptureScenePath(isBeforeCapture: true, GrassRenderingMode.ChunkMeshes, compatSceneExists: false));
+        Assert.AreEqual("Assets/Scenes/Tests/ChunkMeshesCompatibility.unity",
+            GrassIssue28MigrationTool.ResolveCaptureScenePath(isBeforeCapture: true, GrassRenderingMode.IndirectInstanced, compatSceneExists: true),
+            "Captura Before após migração deve usar ChunkMeshesCompatibility.unity.");
+        Assert.AreEqual("Assets/Scenes/SampleScene.unity",
+            GrassIssue28MigrationTool.ResolveCaptureScenePath(isBeforeCapture: false, GrassRenderingMode.IndirectInstanced, compatSceneExists: true),
+            "Captura After nunca deve voltar para ChunkMeshesCompatibility.unity.");
+        Assert.AreEqual("Assets/Scenes/SampleScene.unity",
+            GrassIssue28MigrationTool.ResolveCaptureScenePath(isBeforeCapture: false, GrassRenderingMode.ChunkMeshes, compatSceneExists: true),
+            "Captura After deve sempre apontar para SampleScene.unity.");
+
         Assert.IsTrue(System.IO.File.Exists(System.IO.Path.GetFullPath("Assets/Generated/GrassMaps/Terrain_GrassCoverageMap.png")),
             "Terrain_GrassCoverageMap.png deve existir para versionamento limpo.");
         Assert.IsTrue(System.IO.File.Exists(System.IO.Path.GetFullPath("Assets/Generated/GrassMaps/Terrain_GrassMeanColorMap.png")),

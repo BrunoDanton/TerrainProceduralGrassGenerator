@@ -110,6 +110,18 @@ public static class GrassIssue28MigrationTool
     }
 
     /// <summary>
+    /// Resolve qual cena cada etapa de captura deve abrir:
+    /// - Before: usa ChunkMeshesCompatibility.unity se SampleScene já foi migrada e a cena legada existir.
+    /// - After: usa SEMPRE SampleScene.unity (nunca volta para ChunkMeshesCompatibility.unity).
+    /// </summary>
+    public static string ResolveCaptureScenePath(bool isBeforeCapture, GrassRenderingMode sampleMode, bool compatSceneExists)
+    {
+        if (isBeforeCapture && sampleMode != GrassRenderingMode.ChunkMeshes && compatSceneExists)
+            return CompatScenePath;
+        return SampleScenePath;
+    }
+
+    /// <summary>
     /// Proteção de idempotência: só permite criar a cópia de compatibilidade se o arquivo ainda não existir
     /// e a cena de origem ainda estiver no modo legado ChunkMeshes.
     /// </summary>
@@ -216,8 +228,8 @@ public static class GrassIssue28MigrationTool
         string outDir = Path.GetFullPath(Path.Combine(Application.dataPath, "..", OutputDirRel));
         Directory.CreateDirectory(outDir);
 
-        string sourcePath = SampleScenePath;
-        Scene scene = EditorSceneManager.OpenScene(sourcePath, OpenSceneMode.Single);
+        string targetPath = ResolveCaptureScenePath(isBeforeCapture: false, GrassRenderingMode.IndirectInstanced, File.Exists(Path.GetFullPath(CompatScenePath)));
+        Scene scene = EditorSceneManager.OpenScene(targetPath, OpenSceneMode.Single);
         if (!scene.IsValid())
         {
             Debug.LogError("[Issue28] Falha ao abrir SampleScene.unity.");
@@ -226,19 +238,17 @@ public static class GrassIssue28MigrationTool
         }
 
         GrassGenerationController ctrl = UnityEngine.Object.FindFirstObjectByType<GrassGenerationController>();
-        if (ctrl != null && ctrl.RenderingMode != GrassRenderingMode.ChunkMeshes && File.Exists(Path.GetFullPath(CompatScenePath)))
-        {
-            // SampleScene já foi migrada: usa ChunkMeshesCompatibility.unity como referência legada
-            sourcePath = CompatScenePath;
-            scene = EditorSceneManager.OpenScene(sourcePath, OpenSceneMode.Single);
-            ctrl = UnityEngine.Object.FindFirstObjectByType<GrassGenerationController>();
-            Debug.Log($"[Issue28] SampleScene já migrada; usando {CompatScenePath} como referência ChunkMeshes.");
-        }
         Terrain terrain = UnityEngine.Object.FindFirstObjectByType<Terrain>();
         Camera cam = Camera.main;
         if (ctrl == null || terrain == null || cam == null)
         {
             Debug.LogError("[Issue28] Componentes essenciais ausentes.");
+            if (Application.isBatchMode) EditorApplication.Exit(1);
+            return;
+        }
+        if (ctrl.RenderingMode != GrassRenderingMode.IndirectInstanced || !ctrl.EnableProximityStreaming)
+        {
+            Debug.LogError("[Issue28] A cena posterior deve utilizar IndirectInstanced com streaming.");
             if (Application.isBatchMode) EditorApplication.Exit(1);
             return;
         }
