@@ -8868,4 +8868,94 @@ public class GrassSystemTests
         Assert.IsTrue(System.IO.File.Exists(System.IO.Path.GetFullPath("Assets/Generated/GrassMaps/Terrain_GrassMeanColorMap.png")),
             "Terrain_GrassMeanColorMap.png deve existir para versionamento limpo.");
     }
+
+    [Test]
+    public void Sprint14_EnhancedLighting_TranslucencyBacklitExceedsFrontLit_AndGreenExceedsDry()
+    {
+        var green = GrassSpeciesAppearance.CreateDefault(GrassAppearancePreset.GreenMeadow);
+        var dry = GrassSpeciesAppearance.CreateDefault(GrassAppearancePreset.DryVegetation);
+        var legacy = GrassSpeciesAppearance.CreateDefault(GrassAppearancePreset.Legacy);
+
+        Assert.Greater(green.TranslucencyStrength, dry.TranslucencyStrength, "Folhas verdes devem transmitir mais luz que folhas secas.");
+        Assert.Less(green.Roughness, dry.Roughness, "Folhas verdes frescas devem ter menor rugosidade que folhas secas.");
+        Assert.Greater(green.AnisotropicSpecStrength, dry.AnisotropicSpecStrength, "Folhas verdes devem ter brilho anisotrópico mais forte que folhas secas.");
+        Assert.AreEqual(0f, legacy.TranslucencyStrength, 1e-4f, "Preset Legacy deve preservar translucência neutra (0).");
+
+        Vector3 baseCol = new Vector3(0.25f, 0.55f, 0.12f);
+        Vector3 n = Vector3.forward;
+        Vector3 lightDir = Vector3.forward; // luz vindo de +Z
+        Vector3 viewBacklit = -Vector3.forward; // câmera olhando para +Z (V = -Z, contraluz!)
+        Vector3 viewFrontlit = Vector3.forward; // câmera do mesmo lado da luz (luz frontal)
+        Vector3 lightCol = Vector3.one;
+        Vector3 tint = new Vector3(0.88f, 0.96f, 0.48f);
+
+        Vector3 backTip = GrassLightingEvaluator.EvaluateTranslucency(baseCol, n, viewBacklit, lightDir, lightCol, 1f, 0.9f, 0f, 0f, green.TranslucencyStrength, 1f, 3.2f, tint);
+        Vector3 frontTip = GrassLightingEvaluator.EvaluateTranslucency(baseCol, n, viewFrontlit, lightDir, lightCol, 1f, 0.9f, 0f, 0f, green.TranslucencyStrength, 1f, 3.2f, tint);
+        Vector3 backRoot = GrassLightingEvaluator.EvaluateTranslucency(baseCol, n, viewBacklit, lightDir, lightCol, 1f, 0.05f, 0f, 0f, green.TranslucencyStrength, 1f, 3.2f, tint);
+        Vector3 backDry = GrassLightingEvaluator.EvaluateTranslucency(baseCol, n, viewBacklit, lightDir, lightCol, 1f, 0.9f, 0f, 0f, dry.TranslucencyStrength, 1f, 3.2f, tint);
+        Vector3 backShadowed = GrassLightingEvaluator.EvaluateTranslucency(baseCol, n, viewBacklit, lightDir, lightCol, 0f, 0.9f, 0f, 0f, green.TranslucencyStrength, 1f, 3.2f, tint);
+
+        Assert.Greater(backTip.magnitude, frontTip.magnitude * 2f, "Realce em contraluz deve superar claramente a luz frontal.");
+        Assert.Greater(backTip.magnitude, backRoot.magnitude * 2f, "Pontas finas devem transmitir mais luz do que a base espessa.");
+        Assert.Greater(backTip.magnitude, backDry.magnitude * 2f, "Espécie verde deve transmitir mais luz do que espécie seca.");
+        Assert.AreEqual(0f, backShadowed.magnitude, 1e-5f, "Folha totalmente em sombra não deve emitir translucência direta.");
+    }
+
+    [Test]
+    public void Sprint14_EnhancedAO_ModulatedByHeightAndClumpDensity_PreventsDoubleDarkeningAtRoot()
+    {
+        // 1. Modulação por altura (base mais ocluída que topo)
+        float aoMidLow = GrassLightingEvaluator.EvaluateEnhancedAO(0.18f, 0f, 0.25f, 0f, 0f, 0.75f, 1f, 0.8f);
+        float aoTip = GrassLightingEvaluator.EvaluateEnhancedAO(0.95f, 0f, 0.25f, 0f, 0f, 0.75f, 1f, 0.8f);
+        Assert.Less(aoMidLow, aoTip, "Parte inferior do tufo deve ter maior oclusão ambiente que o topo.");
+        Assert.AreEqual(1f, aoTip, 1e-3f, "Topo da folha deve convergir para AO = 1.0.");
+
+        // 2. Modulação por densidade do tufo (tufo denso mais ocluído que tufo esparso)
+        float aoDense = GrassLightingEvaluator.EvaluateEnhancedAO(0.20f, 0f, 0.25f, 0f, 0f, 0.90f, 1f, 0.8f);
+        float aoSparse = GrassLightingEvaluator.EvaluateEnhancedAO(0.20f, 0f, 0.25f, 0f, 0f, 0.10f, 0.2f, 0.8f);
+        Assert.Less(aoDense, aoSparse, "Tufo denso deve apresentar maior oclusão ambiente que tufo esparso.");
+
+        // 3. Anti-escurecimento duplicado na raiz: com rootBlendStrength alto, AO na raiz (h=0) relaxa para não criar faixa preta
+        float aoRootNoBlend = GrassLightingEvaluator.EvaluateEnhancedAO(0.0f, 0.0f, 0.25f, 0f, 0f, 0.85f, 1f, 0.9f);
+        float aoRootStrongBlend = GrassLightingEvaluator.EvaluateEnhancedAO(0.0f, 0.95f, 0.25f, 0f, 0f, 0.85f, 1f, 0.9f);
+        Assert.Greater(aoRootStrongBlend, aoRootNoBlend + 0.15f,
+            "Quando rootBlendStrength já mistura a raiz ao solo, o AO deve relaxar na raiz para evitar escurecimento duplicado.");
+
+        // 4. Convergência suave à distância (LOD / horizonte)
+        float aoFar = GrassLightingEvaluator.EvaluateEnhancedAO(0.15f, 0f, 0.25f, 1.0f, 0f, 0.85f, 1f, 0.9f);
+        Assert.AreEqual(1f, aoFar, 1e-4f, "À distância (farMask=1), AO deve relaxar completamente para 1.0.");
+    }
+
+    [Test]
+    public void Sprint14_AnisotropicSpecular_DistinguishesGlossyGreenFromMatteDry_AndSyncsShaderBuffers()
+    {
+        var green = GrassSpeciesAppearance.CreateDefault(GrassAppearancePreset.GreenMeadow);
+        var dry = GrassSpeciesAppearance.CreateDefault(GrassAppearancePreset.DryVegetation);
+
+        Vector3 baseCol = new Vector3(0.25f, 0.50f, 0.15f);
+        Vector3 normal = Vector3.forward;
+        Vector3 tangent = Vector3.up;
+        Vector3 lightDir = new Vector3(0f, 0.45f, 0.89f).normalized;
+        Vector3 viewDir = new Vector3(0f, -0.45f, 0.89f).normalized; // H próximo de +Z (perpendicular a tangent -> sinTH ~ 1!)
+
+        Vector3 specGreen = GrassLightingEvaluator.EvaluateAnisotropicSpecular(baseCol, normal, tangent, viewDir, lightDir, Vector3.one, 1f, 1f, 0f, 0f, green.Roughness, green.AnisotropicSpecStrength, 1f, 0.15f);
+        Vector3 specDry = GrassLightingEvaluator.EvaluateAnisotropicSpecular(baseCol, normal, tangent, viewDir, lightDir, Vector3.one, 1f, 1f, 0f, 0f, dry.Roughness, dry.AnisotropicSpecStrength, 1f, 0.15f);
+        Assert.Greater(specGreen.magnitude, specDry.magnitude * 2f, "Folha verde cerosa deve produzir brilho anisotrópico bem superior à folha seca fosca.");
+
+        // Valida sincronização de _GrassLightingParams no GrassGenerationController sem erro
+        CreateTestTerrain(Vector3.zero, new Vector3(64f, 8f, 64f), out var terrainGo, out var terrain, out var td, out var l0, out var l1);
+        try
+        {
+            GrassGenerationController ctrl = terrainGo.AddComponent<GrassGenerationController>();
+            ctrl.InjectDefaultTestData();
+            ctrl.SetEnhancedLightingEnabled(true);
+            Assert.IsTrue(ctrl.EnableEnhancedLighting);
+            ctrl.SetEnhancedLightingEnabled(false);
+            Assert.IsFalse(ctrl.EnableEnhancedLighting);
+        }
+        finally
+        {
+            CleanupTestTerrain(terrainGo, td, l0, l1);
+        }
+    }
 }

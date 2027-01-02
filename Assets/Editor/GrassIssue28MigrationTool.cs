@@ -43,13 +43,23 @@ public static class GrassIssue28MigrationTool
         }
 
         GrassGenerationController ctrl = UnityEngine.Object.FindFirstObjectByType<GrassGenerationController>();
-        if (ctrl != null && ctrl.RenderingMode != GrassRenderingMode.ChunkMeshes && File.Exists(Path.GetFullPath(CompatScenePath)))
+        bool compatExists = File.Exists(Path.GetFullPath(CompatScenePath));
+        if (ctrl != null)
         {
-            // SampleScene já foi migrada: usa ChunkMeshesCompatibility.unity como referência legada
-            sourcePath = CompatScenePath;
-            scene = EditorSceneManager.OpenScene(sourcePath, OpenSceneMode.Single);
-            ctrl = UnityEngine.Object.FindFirstObjectByType<GrassGenerationController>();
-            Debug.Log($"[Issue28] SampleScene já migrada; usando {CompatScenePath} como referência ChunkMeshes.");
+            string resolvedBefore = ResolveCaptureScenePath(isBeforeCapture: true, ctrl.RenderingMode, compatExists);
+            if (ctrl.RenderingMode != GrassRenderingMode.ChunkMeshes && !compatExists)
+            {
+                Debug.LogError($"[Issue28] SampleScene já está em {ctrl.RenderingMode} e {CompatScenePath} está ausente; impossível capturar referência legada ChunkMeshes.");
+                if (Application.isBatchMode) EditorApplication.Exit(1);
+                return;
+            }
+            if (!string.Equals(resolvedBefore, sourcePath, StringComparison.OrdinalIgnoreCase))
+            {
+                sourcePath = resolvedBefore;
+                scene = EditorSceneManager.OpenScene(sourcePath, OpenSceneMode.Single);
+                ctrl = UnityEngine.Object.FindFirstObjectByType<GrassGenerationController>();
+                Debug.Log($"[Issue28] SampleScene já migrada; usando {sourcePath} como referência ChunkMeshes.");
+            }
         }
         Terrain terrain = UnityEngine.Object.FindFirstObjectByType<Terrain>();
         Camera cam = Camera.main;

@@ -136,6 +136,7 @@ Shader "Grass/IndirectURP"
         float4 _GrassSpeciesVariationParams[16]; // x=regStr, y=clumpStr, z=bladeStr, w=validFlag
         float4 _GrassSpeciesShapeParams[16];     // x=curvature, y=maxTwistDeg, z=stiffness, w=useCustomShape
         float4 _GrassSpeciesTrailParams[16];     // x=recoveryTimeSec, y=elasticity, z=damping, w=trampleRetention
+        float4 _GrassSpeciesLightingParams[16];  // x=translucency, y=roughness, z=anisoSpec, w=clumpDensityAo
         float4 _LodWidthCurvePoints[12];         // x=bandMidDist, y=widthMult, z=bandLower, w=bandUpper
         float4 _LodSmoothBandParams[12];         // x=maxDist, y=densityFrac, z=geomTier, w=widthMult
         float4 _LodSmoothTransitionWindows[12];  // x=transStart, y=transEnd, z=nextDensityFrac, w=nextGeomTier
@@ -210,6 +211,9 @@ Shader "Grass/IndirectURP"
             float4 _SmoothLodParams;
             float _SmoothLodBandCount;
             float _CommandStartOffset;
+            float4 _GrassLightingParams;   // x=enabled, y=translucencyIntensity, z=translucencyPower, w=aoStrength
+            float4 _GrassLightingParams2;  // x=anisoIntensity, y=anisoShift, z=0, w=0
+            float4 _GrassTranslucencyTint; // rgb=tint linear
         CBUFFER_END
 
         void EvaluateSmoothLodForRoot(
@@ -409,6 +413,7 @@ Shader "Grass/IndirectURP"
         {
             float3 positionWS;
             float3 normalWS;
+            float3 tangentWS;
             float3 bladeRootWS;
             float4 vertexColor;
             float clumpRandom01;
@@ -562,9 +567,16 @@ Shader "Grass/IndirectURP"
                 -shapedLocalNormal.x * sinY + shapedLocalNormal.z * cosY
             );
 
+            float3 yawTan = float3(
+                tangentDir.x * cosY + tangentDir.z * sinY,
+                tangentDir.y,
+                -tangentDir.x * sinY + tangentDir.z * cosY
+            );
+
             float3 worldOffset = basisR * yawPos.x + basisU * yawPos.y + basisF * yawPos.z;
             float3 baseWorldPos = inst.pivotWS + worldOffset;
             float3 bladeNormalWS = normalize(basisR * yawNorm.x + basisU * yawNorm.y + basisF * yawNorm.z);
+            float3 bladeTangentWS = normalize(basisR * yawTan.x + basisU * yawTan.y + basisF * yawTan.z);
 
             float bendMask = height01 * height01 * windResponse * stiffnessFactor;
 
@@ -788,12 +800,14 @@ Shader "Grass/IndirectURP"
                         float3 rotNatural = naturalDev * cArc + cross(rotAxis, naturalDev) * sArc + rotAxis * (dot(rotAxis, naturalDev) * oneMinusC);
                         float3 rotLat = lateralWS * cArc + cross(rotAxis, lateralWS) * sArc + rotAxis * (dot(rotAxis, lateralWS) * oneMinusC);
                         float3 rotNorm = normalize(bladeNormalWS * cArc + cross(rotAxis, bladeNormalWS) * sArc + rotAxis * (dot(rotAxis, bladeNormalWS) * oneMinusC));
+                        float3 rotTan = normalize(bladeTangentWS * cArc + cross(rotAxis, bladeTangentWS) * sArc + rotAxis * (dot(rotAxis, bladeTangentWS) * oneMinusC));
 
                         float3 bentCenterWS = bladeRootWS + upWS * arcY + bendDirWS * arcX + rotNatural;
                         float3 bentPosWS = bentCenterWS + rotLat;
 
                         deformedWS = bentPosWS + windDisp * (1.0 - interactionMask * 0.85);
                         bladeNormalWS = rotNorm;
+                        bladeTangentWS = rotTan;
                     }
                 }
             }
@@ -830,6 +844,7 @@ Shader "Grass/IndirectURP"
             ReconstructedBladeVertex OUT;
             OUT.positionWS = finalWS;
             OUT.normalWS = bladeNormalWS;
+            OUT.tangentWS = bladeTangentWS;
             OUT.bladeRootWS = bladeRootWS;
             OUT.vertexColor = float4(refVertColor.rgb * inst.instColor.rgb, height01);
             OUT.clumpRandom01 = inst.clumpRandom01;
@@ -894,6 +909,7 @@ Shader "Grass/IndirectURP"
                 float4 extra          : TEXCOORD4; // x=camDist3D, y=clumpRand, z=fogFactor, w=bladeRand
                 float3 vertexSH       : TEXCOORD5;
                 float4 extra2         : TEXCOORD6; // x=profileIndexF, y=camDistXZ, z=isRootFill
+                float3 tangentWS      : TEXCOORD8;
                 #if defined(REQUIRES_VERTEX_SHADOW_COORD_INTERPOLATOR)
                 float4 shadowCoord    : TEXCOORD7;
                 #endif
@@ -907,6 +923,7 @@ Shader "Grass/IndirectURP"
                 OUT.positionWS = v.positionWS;
                 OUT.positionCS = TransformWorldToHClip(GetCameraRelativePositionWS(v.positionWS));
                 OUT.normalWS = v.normalWS;
+                OUT.tangentWS = v.tangentWS;
                 OUT.rootWS = v.bladeRootWS;
                 OUT.vertexColor = v.vertexColor;
                 OUT.extra = float4(v.cameraDistance3D, v.clumpRandom01, ComputeFogFactor(OUT.positionCS.z), v.bladeRandom01);
@@ -1041,17 +1058,76 @@ Shader "Grass/IndirectURP"
                 inputData.normalizedScreenSpaceUV = GetNormalizedScreenSpaceUV(IN.positionCS);
                 inputData.shadowMask = half4(1, 1, 1, 1);
 
+                // Sprint 14: Iluminacao aprimorada (AO por altura/densidade sem escurecimento duplicado na raiz,
+                // translucencia em contraluz e brilho anisotropico + rugosidade por especie)
+                bool enhancedLighting = _GrassLightingParams.x > 0.5;
+                float4 spLight = _GrassSpeciesLightingParams[pIdx];
+                float effRoughness = spLight.y > 0.01 ? clamp(spLight.y, 0.05, 1.0) : saturate(1.0 - _Smoothness);
+                float farTForLight = smoothstep(max(0.0, _ColorBlendStart), max(max(0.0, _ColorBlendStart) + 0.001, _ColorBlendEnd), IN.extra2.y);
+                float farMaskLight = farTForLight * saturate(_DistanceColorBlendStrength);
+                if (enhancedLighting)
+                {
+                    float covR = _HasGrassCoverageMap > 0.5 ? covSample.r : 1.0;
+                    occlusion = EvaluateGrassEnhancedAO(
+                        IN.vertexColor.a,
+                        _RootBlendStrength,
+                        _RootBlendHeight,
+                        farMaskLight,
+                        IN.extra2.z,
+                        spLight.w,
+                        covR,
+                        _GrassLightingParams.w
+                    );
+                }
+
                 SurfaceData surfaceData = (SurfaceData)0;
                 surfaceData.albedo = baseColor;
                 surfaceData.metallic = 0.0;
                 surfaceData.specular = half3(0.0, 0.0, 0.0);
-                surfaceData.smoothness = _Smoothness;
+                surfaceData.smoothness = enhancedLighting ? (saturate(1.0 - effRoughness) * 0.40) : _Smoothness;
                 surfaceData.normalTS = half3(0, 0, 1);
                 surfaceData.occlusion = occlusion;
                 surfaceData.emission = half3(0, 0, 0);
                 surfaceData.alpha = 1.0;
 
                 half4 litColor = UniversalFragmentPBR(inputData, surfaceData);
+                if (enhancedLighting)
+                {
+                    Light mainLight = GetMainLight(inputData.shadowCoord);
+                    float3 lightCol = mainLight.color * mainLight.distanceAttenuation;
+                    float3 trans = EvaluateGrassTranslucency(
+                        baseColor,
+                        finalNormalWS,
+                        inputData.viewDirectionWS,
+                        mainLight.direction,
+                        lightCol,
+                        mainLight.shadowAttenuation,
+                        IN.vertexColor.a,
+                        IN.extra2.z,
+                        farMaskLight,
+                        spLight.x,
+                        _GrassLightingParams.y,
+                        _GrassLightingParams.z,
+                        _GrassTranslucencyTint.rgb
+                    );
+                    float3 aniso = EvaluateGrassAnisotropicSpecular(
+                        baseColor,
+                        finalNormalWS,
+                        normalize(IN.tangentWS),
+                        inputData.viewDirectionWS,
+                        mainLight.direction,
+                        lightCol,
+                        mainLight.shadowAttenuation,
+                        occlusion,
+                        IN.extra2.z,
+                        farMaskLight,
+                        effRoughness,
+                        spLight.z,
+                        _GrassLightingParams2.x,
+                        _GrassLightingParams2.y
+                    );
+                    litColor.rgb += (half3)(trans + aniso);
+                }
                 litColor.rgb = MixFog(litColor.rgb, inputData.fogCoord);
                 return litColor;
             }

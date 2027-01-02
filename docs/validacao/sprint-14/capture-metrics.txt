@@ -1,0 +1,3 @@
+﻿backlit: meanLumaOFF=0,3164 | meanLumaON=0,3732 | deltaPct=+17,97%
+green-vs-dry: meanLumaOFF=0,3828 | meanLumaON=0,3986 | deltaPct=+4,14%
+lod-transitions: meanLumaOFF=0,4110 | meanLumaON=0,4179 | deltaPct=+1,68%

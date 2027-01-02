@@ -413,4 +413,109 @@ void EvaluateGrassSurfaceUnified(
     );
 }
 
+// =============================================================================
+// Sprint 14: Oclusao Ambiente por altura + densidade do tufo (sem escurecimento
+// duplicado na raiz), Translucencia / Contraluz e Brilho Anisotropico Kajiya-Kay
+// =============================================================================
+
+float EvaluateGrassEnhancedAO(
+    float height01,
+    float rootBlendStrength,
+    float rootBlendHeight,
+    float farMask,
+    float fillMask,
+    float clumpDensityAo,
+    float coverageR,
+    float globalAoStrength)
+{
+    float h = saturate(height01);
+    float rootH = max(0.001, rootBlendHeight);
+    float rootMask = (1.0 - smoothstep(0.0, rootH, h)) * saturate(rootBlendStrength);
+
+    // Densidade efetiva combina complexidade do tufo e cobertura local
+    float effDensity = saturate(clumpDensityAo * lerp(0.65, 1.15, saturate(coverageR)));
+    float aoDepth = saturate(globalAoStrength) * lerp(0.20, 0.62, effDensity);
+
+    // Curva de oclusao crescente da base para o topo (folhas de preenchimento um pouco mais abertas)
+    float heightCurve = smoothstep(0.0, 0.55, h);
+    float rawAo = lerp(1.0 - aoDepth * lerp(1.0, 0.78, fillMask), 1.0, heightCurve);
+
+    // Evita escurecimento duplicado junto a raiz: onde rootMask ja mistura com o solo, relaxa o AO
+    float antiDoubleDark = lerp(rawAo, max(rawAo, 0.88), rootMask * 0.85);
+
+    // Relaxa suavemente para 1.0 a distancia para convergencia continua com o terreno distante
+    return saturate(lerp(antiDoubleDark, 1.0, saturate(farMask)));
+}
+
+float3 EvaluateGrassTranslucency(
+    float3 baseColor,
+    float3 normalWS,
+    float3 viewDirWS,
+    float3 lightDirWS,
+    float3 lightColor,
+    float shadowAtten,
+    float height01,
+    float fillMask,
+    float farMask,
+    float spTranslucency,
+    float globalIntensity,
+    float power,
+    float3 tintLinear)
+{
+    float strength = max(0.0, spTranslucency) * max(0.0, globalIntensity);
+    if (strength <= 1e-4)
+        return float3(0.0, 0.0, 0.0);
+
+    // Direcao de transmissao perturbada pela normal da folha
+    float3 transDir = normalize(lightDirWS + normalWS * 0.35);
+    float backLobe = pow(saturate(dot(viewDirWS, -transDir)), max(1.0, power));
+    // Difusao traseira suave para angulos rasantes/laterais
+    float wrapBack = saturate((-dot(normalWS, lightDirWS) + 0.35) / 1.35) * 0.22;
+
+    // Pontas mais finas transmitem mais luz; base espessa e folhas de preenchimento transmitem menos
+    float thickness = lerp(0.22, 1.0, smoothstep(0.08, 0.85, saturate(height01))) * (1.0 - saturate(fillMask) * 0.65);
+    float distFade = 1.0 - saturate(farMask) * 0.85;
+
+    return lightColor * saturate(shadowAtten) * baseColor * tintLinear * (backLobe + wrapBack) * thickness * strength * distFade;
+}
+
+float3 EvaluateGrassAnisotropicSpecular(
+    float3 baseColor,
+    float3 normalWS,
+    float3 tangentWS,
+    float3 viewDirWS,
+    float3 lightDirWS,
+    float3 lightColor,
+    float shadowAtten,
+    float occlusion,
+    float fillMask,
+    float farMask,
+    float spRoughness,
+    float spAnisoStrength,
+    float globalIntensity,
+    float tangentShift)
+{
+    float strength = max(0.0, spAnisoStrength) * max(0.0, globalIntensity);
+    if (strength <= 1e-4)
+        return float3(0.0, 0.0, 0.0);
+
+    float3 T = normalize(tangentWS + normalWS * clamp(tangentShift, -0.5, 0.5));
+    float3 H = normalize(lightDirWS + viewDirWS);
+    float TdotH = dot(T, H);
+    float sinTH = sqrt(max(0.0, 1.0 - TdotH * TdotH));
+    float dirAtten = smoothstep(-1.0, 0.0, TdotH);
+
+    // Folhas verdes (baixa rugosidade) exibem destaque mais nitido; folhas secas (alta rugosidade) mais difuso e fraco
+    float smoothness = saturate(1.0 - clamp(spRoughness, 0.05, 1.0));
+    float exponent = lerp(10.0, 88.0, smoothness * smoothness);
+    float ndlWrap = saturate(dot(normalWS, lightDirWS) * 0.5 + 0.5);
+    float spec = dirAtten * pow(sinTH, exponent) * ndlWrap * lerp(0.06, 0.24, smoothness);
+
+    float distFade = 1.0 - saturate(farMask) * 0.90;
+    float fillAtten = 1.0 - saturate(fillMask) * 0.75;
+    float3 specColor = lerp(lightColor, lightColor * saturate(baseColor * 1.35 + 0.15), 0.55);
+
+    return specColor * (spec * strength * saturate(shadowAtten) * saturate(occlusion) * distFade * fillAtten);
+}
+
 #endif

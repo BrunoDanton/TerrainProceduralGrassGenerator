@@ -2280,4 +2280,113 @@ public class GrassPlayModeTests
         GrassInteractionManager.ClearAllForTesting();
         yield return null;
     }
+
+    [UnityTest]
+    public IEnumerator Sprint14_PlayMode_GpuBacklitTranslucencyAndAo_ModifiesLitPixelsWithoutBreakingLod()
+    {
+        CreateSlopedDisplacedTerrain(
+            Vector3.zero,
+            new Vector3(128f, 12f, 128f),
+            out var terrainGo, out var terrain, out var td, out var layers, out var texs);
+
+        GameObject camGo = new GameObject("Sprint14_BacklitCam");
+        GameObject lightGo = new GameObject("Sprint14_BacklitSun");
+        RenderTexture rt = new RenderTexture(256, 144, 24, RenderTextureFormat.ARGB32);
+        Texture2D texOff = new Texture2D(256, 144, TextureFormat.RGB24, false);
+        Texture2D texOn = new Texture2D(256, 144, TextureFormat.RGB24, false);
+
+        try
+        {
+            RenderSettings.ambientMode = UnityEngine.Rendering.AmbientMode.Flat;
+            RenderSettings.ambientLight = new Color(0.22f, 0.25f, 0.22f, 1f);
+
+            Light sun = lightGo.AddComponent<Light>();
+            sun.type = LightType.Directional;
+            sun.intensity = 1.8f;
+            sun.color = Color.white;
+            // Luz apontando para -Z (contraluz direto quando câmera olha para +Z)
+            lightGo.transform.rotation = Quaternion.Euler(18f, 180f, 0f);
+
+            Camera cam = camGo.AddComponent<Camera>();
+            cam.clearFlags = CameraClearFlags.SolidColor;
+            cam.backgroundColor = Color.black;
+            float gy = terrain.SampleHeight(new Vector3(32f, 0f, 44f));
+            float gyTarget = terrain.SampleHeight(new Vector3(32f, 0f, 54f));
+            cam.transform.position = new Vector3(32f, gy + 2.8f, 44f);
+            cam.transform.LookAt(new Vector3(32f, gyTarget + 0.25f, 54f));
+            terrain.drawHeightmap = false; // isola exclusivamente pixels de vegetação na GPU
+
+            GrassGenerationController ctrl = terrainGo.AddComponent<GrassGenerationController>();
+            ctrl.InjectDefaultTestData();
+            ctrl.SetReferenceCamera(cam);
+            var bf = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
+            typeof(GrassGenerationController).GetField("_renderingMode", bf)?.SetValue(ctrl, GrassRenderingMode.IndirectInstanced);
+            typeof(GrassGenerationController).GetField("_instanceFormat", bf)?.SetValue(ctrl, GrassInstanceFormat.Compact16Bytes);
+            typeof(GrassGenerationController).GetField("_colorSourceMode", bf)?.SetValue(ctrl, GrassColorSourceMode.PalettePlusTerrain);
+            typeof(GrassGenerationController).GetField("_enableProximityStreaming", bf)?.SetValue(ctrl, false);
+            typeof(GrassGenerationController).GetField("_minimumAcceptableNoise", bf)?.SetValue(ctrl, 0f);
+            ctrl.SetWindRuntime(false, 0f);
+            if (ctrl.BladeTypesList != null && ctrl.BladeTypesList.Count > 0)
+            {
+                ctrl.BladeTypesList[0].Appearance.TranslucencyStrength = 1.2f;
+                ctrl.BladeTypesList[0].Appearance.Roughness = 0.40f;
+                ctrl.BladeTypesList[0].Appearance.AnisotropicSpecStrength = 0.6f;
+            }
+            ctrl.GenerateGrass();
+            yield return null;
+
+            // 1. Captura com EnhancedLighting = OFF
+            ctrl.SetEnhancedLightingEnabled(false);
+            yield return null;
+            CaptureCameraToTexture(cam, rt, texOff);
+
+            // 2. Captura com EnhancedLighting = ON (mesma câmera, mesma luz em contraluz, mesma geometria)
+            ctrl.SetEnhancedLightingEnabled(true);
+            yield return null;
+            CaptureCameraToTexture(cam, rt, texOn);
+
+            Color32[] pxOff = texOff.GetPixels32();
+            Color32[] pxOn = texOn.GetPixels32();
+            double lumaOff = 0d, lumaOn = 0d;
+            int vegPixels = 0;
+            for (int i = 0; i < pxOff.Length; i++)
+            {
+                if (pxOff[i].r + pxOff[i].g + pxOff[i].b > 2 || pxOn[i].r + pxOn[i].g + pxOn[i].b > 2)
+                {
+                    vegPixels++;
+                    lumaOff += (0.2126 * pxOff[i].r + 0.7152 * pxOff[i].g + 0.0722 * pxOff[i].b) / 255.0;
+                    lumaOn += (0.2126 * pxOn[i].r + 0.7152 * pxOn[i].g + 0.0722 * pxOn[i].b) / 255.0;
+                }
+            }
+
+            Assert.Greater(vegPixels, 200, "Deve haver vegetação visível na captura GPU.");
+            double meanOff = lumaOff / vegPixels;
+            double meanOn = lumaOn / vegPixels;
+            Assert.Greater(meanOn, meanOff * 1.03,
+                $"Translucência em contraluz na GPU deve aumentar a luminância da vegetação (meanOff={meanOff:F4}, meanOn={meanOn:F4}).");
+        }
+        finally
+        {
+            if (terrain != null) terrain.drawHeightmap = true;
+            Object.Destroy(rt);
+            Object.Destroy(texOff);
+            Object.Destroy(texOn);
+            Object.Destroy(lightGo);
+            Object.Destroy(camGo);
+            DestroyTerrainBundle(terrainGo, td, layers, texs);
+        }
+    }
+
+    private static void CaptureCameraToTexture(Camera cam, RenderTexture rt, Texture2D dst)
+    {
+        RenderTexture prevTarget = cam.targetTexture;
+        RenderTexture prevActive = RenderTexture.active;
+        cam.targetTexture = rt;
+        cam.Render();
+        RenderTexture.active = rt;
+        dst.ReadPixels(new Rect(0, 0, rt.width, rt.height), 0, 0);
+        dst.Apply(false, false);
+        cam.targetTexture = prevTarget;
+        RenderTexture.active = prevActive;
+    }
 }

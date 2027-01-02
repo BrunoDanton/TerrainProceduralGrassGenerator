@@ -413,9 +413,9 @@ MonoBehaviour:
       _profileId: 34175f206eec415b8ac32a177531d4d5
       _heightGradient:
         serializedVersion: 2
-        key0: {r: 0.14, g: 0.23, b: 0.1, a: 1}
-        key1: {r: 0.26, g: 0.41, b: 0.16, a: 1}
-        key2: {r: 0.45, g: 0.56, b: 0.24, a: 0}
+        key0: {r: 0.07, g: 0.16, b: 0.095, a: 1}
+        key1: {r: 0.215, g: 0.39, b: 0.19, a: 1}
+        key2: {r: 0.5, g: 0.635, b: 0.29, a: 0}
         key3: {r: 0, g: 0, b: 0, a: 0}
         key4: {r: 0, g: 0, b: 0, a: 0}
         key5: {r: 0, g: 0, b: 0, a: 0}
@@ -441,7 +441,7 @@ MonoBehaviour:
         m_ColorSpace: -1
         m_NumColorKeys: 3
         m_NumAlphaKeys: 2
-      _terrainColorInfluence: 0.28
+      _terrainColorInfluence: 0.21
       _regionalVariationStrength: 0.22
       _clumpVariationStrength: 0.16
       _bladeVariationStrength: 0.12
@@ -449,6 +449,10 @@ MonoBehaviour:
       _maxSaturationShift: 0.12
       _maxBrightnessShift: 0.16
       _speciesWeight: 2
+      _translucencyStrength: 0.85
+      _roughness: 0.38
+      _anisotropicSpecStrength: 0.55
+      _clumpOcclusionStrength: 0.5
       _clumpSettings:
         _bladesPerClump: 6
         _clumpRadius: 0.22
@@ -459,9 +463,13 @@ MonoBehaviour:
         _individualTiltVariationDegrees: 10
         _maxSlopeForFullRadius: 35
         _useCustomBladeShape: 1
-        _bladeCurvature: 0.3
-        _maxTwistDegrees: 15
+        _bladeCurvature: 0.34
+        _maxTwistDegrees: 19
         _stiffness: 0.45
+        _trailRecoveryTimeSeconds: 6
+        _trailElasticity: 0.45
+        _trailDamping: 0.65
+        _trailTrampleRetention: 0.4
         _rootFill:
           _enabled: 1
           _maxFillBlades: 5
@@ -554,9 +562,9 @@ MonoBehaviour:
       _profileId: ec78829665804f7f907a4db40d14ec84
       _heightGradient:
         serializedVersion: 2
-        key0: {r: 0.13, g: 0.22, b: 0.1, a: 1}
-        key1: {r: 0.28, g: 0.43, b: 0.18, a: 1}
-        key2: {r: 0.56, g: 0.63, b: 0.28, a: 0}
+        key0: {r: 0.08, g: 0.145, b: 0.055, a: 1}
+        key1: {r: 0.35, g: 0.46, b: 0.16, a: 1}
+        key2: {r: 0.73, g: 0.735, b: 0.37, a: 0}
         key3: {r: 0, g: 0, b: 0, a: 0}
         key4: {r: 0, g: 0, b: 0, a: 0}
         key5: {r: 0, g: 0, b: 0, a: 0}
@@ -582,7 +590,7 @@ MonoBehaviour:
         m_ColorSpace: -1
         m_NumColorKeys: 3
         m_NumAlphaKeys: 2
-      _terrainColorInfluence: 0.22
+      _terrainColorInfluence: 0.18
       _regionalVariationStrength: 0.22
       _clumpVariationStrength: 0.16
       _bladeVariationStrength: 0.12
@@ -590,6 +598,10 @@ MonoBehaviour:
       _maxSaturationShift: 0.12
       _maxBrightnessShift: 0.16
       _speciesWeight: 1.2
+      _translucencyStrength: 0.65
+      _roughness: 0.5
+      _anisotropicSpecStrength: 0.42
+      _clumpOcclusionStrength: 0.55
       _clumpSettings:
         _bladesPerClump: 4
         _clumpRadius: 0.19
@@ -600,9 +612,13 @@ MonoBehaviour:
         _individualTiltVariationDegrees: 12
         _maxSlopeForFullRadius: 35
         _useCustomBladeShape: 1
-        _bladeCurvature: 0.52
-        _maxTwistDegrees: 35
+        _bladeCurvature: 0.58
+        _maxTwistDegrees: 39
         _stiffness: 0.2
+        _trailRecoveryTimeSeconds: 6
+        _trailElasticity: 0.45
+        _trailDamping: 0.65
+        _trailTrampleRetention: 0.4
         _rootFill:
           _enabled: 1
           _maxFillBlades: 7
@@ -704,9 +720,9 @@ MonoBehaviour:
       _profileId: ef39686dcfe14bd49cb298208a38b8a0
       _heightGradient:
         serializedVersion: 2
-        key0: {r: 0.26, g: 0.22, b: 0.1, a: 1}
-        key1: {r: 0.56, g: 0.49, b: 0.22, a: 1}
-        key2: {r: 0.78, g: 0.7, b: 0.36, a: 0}
+        key0: {r: 0.24, g: 0.145, b: 0.065, a: 1}
+        key1: {r: 0.59, g: 0.405, b: 0.185, a: 1}
+        key2: {r: 0.87, g: 0.715, b: 0.41, a: 0}
         key3: {r: 0, g: 0, b: 0, a: 0}
         key4: {r: 0, g: 0, b: 0, a: 0}
         key5: {r: 0, g: 0, b: 0, a: 0}
@@ -732,7 +748,7 @@ MonoBehaviour:
         m_ColorSpace: -1
         m_NumColorKeys: 3
         m_NumAlphaKeys: 2
-      _terrainColorInfluence: 0.18
+      _terrainColorInfluence: 0.16
       _regionalVariationStrength: 0.22
       _clumpVariationStrength: 0.16
       _bladeVariationStrength: 0.12
@@ -740,6 +756,10 @@ MonoBehaviour:
       _maxSaturationShift: 0.15
       _maxBrightnessShift: 0.18
       _speciesWeight: 1.6
+      _translucencyStrength: 0.2
+      _roughness: 0.82
+      _anisotropicSpecStrength: 0.12
+      _clumpOcclusionStrength: 0.48
       _clumpSettings:
         _bladesPerClump: 7
         _clumpRadius: 0.16
@@ -750,9 +770,13 @@ MonoBehaviour:
         _individualTiltVariationDegrees: 15
         _maxSlopeForFullRadius: 35
         _useCustomBladeShape: 1
-        _bladeCurvature: 0.28
-        _maxTwistDegrees: 20
+        _bladeCurvature: 0.36
+        _maxTwistDegrees: 25
         _stiffness: 0.5
+        _trailRecoveryTimeSeconds: 6
+        _trailElasticity: 0.45
+        _trailDamping: 0.65
+        _trailTrampleRetention: 0.4
         _rootFill:
           _enabled: 1
           _maxFillBlades: 7
@@ -850,9 +874,9 @@ MonoBehaviour:
       _profileId: 9c62c9e12b4148678d9b7af0663d98c2
       _heightGradient:
         serializedVersion: 2
-        key0: {r: 0.24, g: 0.15, b: 0.08, a: 1}
-        key1: {r: 0.62, g: 0.34, b: 0.12, a: 1}
-        key2: {r: 0.84, g: 0.56, b: 0.18, a: 0}
+        key0: {r: 0.115, g: 0.14, b: 0.115, a: 1}
+        key1: {r: 0.275, g: 0.365, b: 0.29, a: 1}
+        key2: {r: 0.55, g: 0.625, b: 0.45, a: 0}
         key3: {r: 0, g: 0, b: 0, a: 0}
         key4: {r: 0, g: 0, b: 0, a: 0}
         key5: {r: 0, g: 0, b: 0, a: 0}
@@ -878,7 +902,7 @@ MonoBehaviour:
         m_ColorSpace: -1
         m_NumColorKeys: 3
         m_NumAlphaKeys: 2
-      _terrainColorInfluence: 0.15
+      _terrainColorInfluence: 0.12
       _regionalVariationStrength: 0.26
       _clumpVariationStrength: 0.2
       _bladeVariationStrength: 0.14
@@ -886,6 +910,10 @@ MonoBehaviour:
       _maxSaturationShift: 0.16
       _maxBrightnessShift: 0.18
       _speciesWeight: 1.5
+      _translucencyStrength: 0.52
+      _roughness: 0.46
+      _anisotropicSpecStrength: 0.36
+      _clumpOcclusionStrength: 0.42
       _clumpSettings:
         _bladesPerClump: 8
         _clumpRadius: 0.14
@@ -896,9 +924,13 @@ MonoBehaviour:
         _individualTiltVariationDegrees: 18
         _maxSlopeForFullRadius: 35
         _useCustomBladeShape: 1
-        _bladeCurvature: 0.12
-        _maxTwistDegrees: 5
+        _bladeCurvature: 0.16
+        _maxTwistDegrees: 9
         _stiffness: 0.8
+        _trailRecoveryTimeSeconds: 6
+        _trailElasticity: 0.45
+        _trailDamping: 0.65
+        _trailTrampleRetention: 0.4
         _rootFill:
           _enabled: 1
           _maxFillBlades: 7
@@ -979,7 +1011,7 @@ MonoBehaviour:
   _targetBladesPerSquareMeter: 52
   _chunkSize: 32
   _grassDensity: 1
-  _leafDispersion: 0.35
+  _leafDispersion: 0.5
   _maxVerticesPerChunk: 60000
   _renderingMode: 1
   _instanceFormat: 1
@@ -989,6 +1021,7 @@ MonoBehaviour:
   _markRuntimeMeshesNoLongerReadable: 1
   _autoGenerateChunkMeshesOnStart: 1
   _enableProximityStreaming: 1
+  _useAsyncBurstStreaming: 1
   _streamingPreloadRadius: 233
   _streamingUnloadRadius: 265
   _streamingMaxBuildMsPerFrame: 2
@@ -1001,6 +1034,8 @@ MonoBehaviour:
   _shouldUseDistanceCulling: 1
   _maxRenderDistance: 205
   _shouldUseFrustumCulling: 1
+  _useGpuComputeCulling: 0
+  _useGpuTerrainOcclusion: 0
   _frustumPadding: 2
   _distanceMetric: 0
   _lodSettings:
@@ -1071,6 +1106,18 @@ MonoBehaviour:
       _fillBladeFraction: 0
       _residentDensityMultiplier: 0.05
       _widthMultiplier: 2.5
+    _smoothLod:
+      _enabled: 1
+      _perRootDistance: 1
+      _deterministicDensityFade: 1
+      _geometryMorphing: 1
+      _continuousWidthCompensation: 1
+      _transitionRatio: 0.25
+      _minimumTransitionWidth: 2
+      _maximumTransitionWidth: 20
+      _rootDistanceJitter: 0.15
+      _densityFadeSoftness: 0.08
+      _widthCompensationStrength: 0.85
   _widthCompensationEnabled: 1
   _maxWidthMultiplier: 2.5
   _bladeCurvatureStrength: 0.28
@@ -1082,12 +1129,12 @@ MonoBehaviour:
   _distanceFadeEnd: 200
   _distanceFadeVariation: 4
   _colorSourceMode: 2
-  _regionalVariationScale: 12
+  _regionalVariationScale: 17
   _globalGrassTint: {r: 1, g: 1, b: 1, a: 1}
   _globalGrassIntensity: 0.96
-  _globalGrassSaturation: 0.88
-  _rootBlendStrength: 1
-  _rootBlendHeight: 0.4
+  _globalGrassSaturation: 0.82
+  _rootBlendStrength: 0.78
+  _rootBlendHeight: 0.32
   _colorBlendStart: 24
   _colorBlendEnd: 196
   _distanceColorBlendStrength: 1
@@ -1101,13 +1148,20 @@ MonoBehaviour:
   _continuousFieldEnabled: 1
   _groundCoverageStrength: 0.85
   _groundPaletteInfluence: 0.85
-  _nearGroundCoverageWeight: 0.35
+  _nearGroundCoverageWeight: 0.6
   _coverageMapResolution: 1024
   _grassCoverageMap: {fileID: 2800000, guid: e9001aebdb6e7d343a8c8a73dca3fefd, type: 3}
   _grassMeanColorMap: {fileID: 2800000, guid: 7adc3f16c41665e4181dc7104159e3b4, type: 3}
   _applyContinuousTerrainMaterial: 1
   _originalTerrainMaterial: {fileID: 0}
   _continuousTerrainMaterial: {fileID: 0}
+  _enableEnhancedLighting: 1
+  _translucencyIntensity: 1
+  _translucencyPower: 3.2
+  _translucencyTint: {r: 0.88, g: 0.96, b: 0.48, a: 1}
+  _ambientOcclusionStrength: 0.65
+  _anisotropicIntensity: 1
+  _anisotropicShift: 0.15
   _debugVisualizationMode: 0
   _showChunkBoundsGizmos: 0
   _showDistanceRangesGizmos: 1
@@ -1118,11 +1172,24 @@ MonoBehaviour:
   _indirectGrassMaterial: {fileID: 0}
   _interactionFadeMaterial: {fileID: 0}
   _windSpeed: 1
-  _windStrength: 0.5
+  _windStrength: 0.42
   _windDirection: 45
-  _windTurbulence: 0.3
+  _windTurbulence: 0.38
   _interactionRadius: 3
   _interactionStrength: 1
+  _interactionMaxBendAngle: 75
+  _interactionFalloff: 2
+  _interactionRootStiffness: 0.8
+  _interactionCompression: 0.15
+  _enableInteractionTrails: 1
+  _trailStrength: 1
+  _trailMapResolution: 512
+  _trailMapWorldSize: 128
+  _trailMaxDeformation: 1.25
+  _trailTrampleRate: 0.65
+  _interactionLodFullDistance: 35
+  _interactionLodTrailOnlyDistance: 75
+  _interactionLodMaxDistance: 110
   _noiseSpaceMode: 1
   _perlinNoiseScale: 0.1
   _clumpingScale: 10

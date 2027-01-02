@@ -181,11 +181,12 @@ Registrar a referência em `ChunkMeshes` antes de migrar. Guardar as evidências
 
 ### Sprint 14 · Aprimorar iluminação, translucência e oclusão da grama · [#23](https://github.com/BrunoDanton/TerrainProceduralGrassGenerator/issues/23)
 
-- [ ] Simular transmissão de luz pela folha e realce em contraluz.
-- [ ] Modular a oclusão ambiente pela altura da folha e pela densidade do tufo, evitando escurecimento duplicado junto à raiz.
-- [ ] Permitir brilho anisotrópico aproximado e rugosidade por espécie, distinguindo folhas verdes e secas.
-- [ ] Conferir as transições de LOD e comparar os dois caminhos de renderização, documentando diferenças.
-- [ ] Anexar comparativos visuais, testes reproduzíveis e medições conforme o protocolo de [#22](https://github.com/BrunoDanton/TerrainProceduralGrassGenerator/issues/22).
+- [x] Simular transmissão de luz pela folha e realce em contraluz.
+- [x] Modular a oclusão ambiente pela altura da folha e pela densidade do tufo, evitando escurecimento duplicado junto à raiz.
+- [x] Permitir brilho anisotrópico aproximado e rugosidade por espécie, distinguindo folhas verdes e secas.
+- [x] Conferir as transições de LOD e comparar os dois caminhos de renderização, documentando diferenças.
+- [x] Anexar comparativos visuais, testes reproduzíveis e medições conforme o protocolo de [#22](https://github.com/BrunoDanton/TerrainProceduralGrassGenerator/issues/22).
+- **Aceite** — concluído em [docs/validacao/sprint-14/README.md](validacao/sprint-14/README.md): **122/122 Edit Mode** e **26/26 Play Mode** aprovados (**`148/148`**), transmissão de luz / contraluz (`+17,97%` luminância média em contraluz), AO modulado por altura e densidade do tufo com relaxamento anti-escurecimento duplicado na raiz, brilho anisotrópico Kajiya-Kay (`bladeTangentWS`) e rugosidade por espécie (`0,38` verde vs `0,82` seca), benchmark A/B Full HD idêntico (`591.614` folhas, `2.263.144` triângulos, `+0,33 ms` GPU p50 `4,83 → 5,16 ms`, `+0,00 MiB` memória `4,99 MiB`) e comparativos visuais anexados ([comparison-backlit.png](validacao/sprint-14/comparison-backlit.png), [comparison-green-vs-dry.png](validacao/sprint-14/comparison-green-vs-dry.png), [comparison-lod-transitions.png](validacao/sprint-14/comparison-lod-transitions.png)).
 
 ### Sprint 15 · Variar a forma e a maturidade das folhas · [#24](https://github.com/BrunoDanton/TerrainProceduralGrassGenerator/issues/24)
 

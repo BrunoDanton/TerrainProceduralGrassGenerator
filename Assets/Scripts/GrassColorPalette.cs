@@ -621,6 +621,13 @@ public class GrassSpeciesAppearance
     [Range(0f, 0.5f)] [SerializeField] private float _maxSaturationShift = 0.12f;
     [Range(0f, 0.5f)] [SerializeField] private float _maxBrightnessShift = 0.15f;
     [Range(0.05f, 10f)] [SerializeField] private float _speciesWeight = 1f;
+
+    [Header("Iluminação, Translucência e Superfície (Sprint 14)")]
+    [Range(0f, 2f)] [SerializeField] private float _translucencyStrength = 0.55f;
+    [Range(0.05f, 1f)] [SerializeField] private float _roughness = 0.52f;
+    [Range(0f, 1.5f)] [SerializeField] private float _anisotropicSpecStrength = 0.35f;
+    [Range(0f, 1f)] [SerializeField] private float _clumpOcclusionStrength = 0.45f;
+
     [SerializeField] private GrassClumpSettings _clumpSettings = new GrassClumpSettings();
     [SerializeField] private GrassSpeciesHabitatSettings _habitatSettings = new GrassSpeciesHabitatSettings();
 
@@ -693,6 +700,43 @@ public class GrassSpeciesAppearance
         set => _speciesWeight = Mathf.Max(0.05f, value);
     }
 
+    public float TranslucencyStrength
+    {
+        get => Mathf.Clamp(_translucencyStrength, 0f, 2f);
+        set => _translucencyStrength = Mathf.Clamp(value, 0f, 2f);
+    }
+
+    public float Roughness
+    {
+        get => Mathf.Clamp(_roughness, 0.05f, 1f);
+        set => _roughness = Mathf.Clamp(value, 0.05f, 1f);
+    }
+
+    public float AnisotropicSpecStrength
+    {
+        get => Mathf.Clamp(_anisotropicSpecStrength, 0f, 1.5f);
+        set => _anisotropicSpecStrength = Mathf.Clamp(value, 0f, 1.5f);
+    }
+
+    public float ClumpOcclusionStrength
+    {
+        get => Mathf.Clamp01(_clumpOcclusionStrength);
+        set => _clumpOcclusionStrength = Mathf.Clamp01(value);
+    }
+
+    /// <summary>
+    /// Empacota parâmetros ópticos por espécie para _GrassSpeciesLightingParams[i]:
+    /// x=translucency, y=roughness, z=anisotropicSpecStrength, w=effectiveClumpDensityAo [0..1].
+    /// </summary>
+    public Vector4 GetLightingParamsVector()
+    {
+        GrassClumpSettings cs = ClumpSettings;
+        float clumpBladesNorm = Mathf.Clamp01((cs.BladesPerClump - 1f) / 11f);
+        float fillBonus = cs.RootFill.Enabled ? Mathf.Clamp01(cs.RootFill.MaxFillBlades / 12f) * 0.25f : 0f;
+        float effectiveDensityAo = Mathf.Clamp01(ClumpOcclusionStrength * (0.45f + 0.55f * Mathf.Clamp01(clumpBladesNorm + fillBonus)));
+        return new Vector4(TranslucencyStrength, Roughness, AnisotropicSpecStrength, effectiveDensityAo);
+    }
+
     public GrassClumpSettings ClumpSettings
     {
         get
@@ -757,6 +801,10 @@ public class GrassSpeciesAppearance
                 _maxHueShift = 0.01f;
                 _maxSaturationShift = 0.05f;
                 _maxBrightnessShift = 0.10f;
+                _translucencyStrength = 0f;
+                _roughness = 0.85f;
+                _anisotropicSpecStrength = 0f;
+                _clumpOcclusionStrength = 0.35f;
                 break;
             case GrassAppearancePreset.GreenMeadow:
                 _terrainColorInfluence = 0.35f;
@@ -766,6 +814,10 @@ public class GrassSpeciesAppearance
                 _maxHueShift = 0.04f;
                 _maxSaturationShift = 0.12f;
                 _maxBrightnessShift = 0.16f;
+                _translucencyStrength = 0.65f;
+                _roughness = 0.44f;
+                _anisotropicSpecStrength = 0.42f;
+                _clumpOcclusionStrength = 0.45f;
                 break;
             case GrassAppearancePreset.DryVegetation:
                 _terrainColorInfluence = 0.25f;
@@ -775,6 +827,10 @@ public class GrassSpeciesAppearance
                 _maxHueShift = 0.03f;
                 _maxSaturationShift = 0.15f;
                 _maxBrightnessShift = 0.18f;
+                _translucencyStrength = 0.22f;
+                _roughness = 0.78f;
+                _anisotropicSpecStrength = 0.14f;
+                _clumpOcclusionStrength = 0.50f;
                 break;
             case GrassAppearancePreset.Autumn:
                 _terrainColorInfluence = 0.20f;
@@ -784,6 +840,10 @@ public class GrassSpeciesAppearance
                 _maxHueShift = 0.06f;
                 _maxSaturationShift = 0.16f;
                 _maxBrightnessShift = 0.18f;
+                _translucencyStrength = 0.38f;
+                _roughness = 0.62f;
+                _anisotropicSpecStrength = 0.24f;
+                _clumpOcclusionStrength = 0.48f;
                 break;
         }
     }
@@ -805,6 +865,10 @@ public class GrassSpeciesAppearance
             _maxSaturationShift = _maxSaturationShift,
             _maxBrightnessShift = _maxBrightnessShift,
             _speciesWeight = _speciesWeight,
+            _translucencyStrength = _translucencyStrength,
+            _roughness = _roughness,
+            _anisotropicSpecStrength = _anisotropicSpecStrength,
+            _clumpOcclusionStrength = _clumpOcclusionStrength,
             _clumpSettings = ClumpSettings.Clone(),
             _habitatSettings = HabitatSettings.Clone()
         };
@@ -1831,5 +1895,112 @@ public static class GrassPaletteLutBuilder
     public static long EstimateLutBytes(int speciesCount)
     {
         return (long)LutWidth * Mathf.Max(1, speciesCount) * 4L;
+    }
+}
+
+/// <summary>
+/// Avaliador determinístico em CPU espelhando 1:1 as funções HLSL da Sprint 14
+/// (EvaluateGrassEnhancedAO, EvaluateGrassTranslucency e EvaluateGrassAnisotropicSpecular).
+/// Usado em testes unitários para validar física, limites e ausência de escurecimento duplicado na raiz.
+/// </summary>
+public static class GrassLightingEvaluator
+{
+    public static float EvaluateEnhancedAO(
+        float height01,
+        float rootBlendStrength,
+        float rootBlendHeight,
+        float farMask,
+        float fillMask,
+        float clumpDensityAo,
+        float coverageR,
+        float globalAoStrength)
+    {
+        float h = Mathf.Clamp01(height01);
+        float rootH = Mathf.Max(0.001f, rootBlendHeight);
+        float rootMask = (1f - SmoothStep(0f, rootH, h)) * Mathf.Clamp01(rootBlendStrength);
+
+        float effDensity = Mathf.Clamp01(clumpDensityAo * Mathf.Lerp(0.65f, 1.15f, Mathf.Clamp01(coverageR)));
+        float aoDepth = Mathf.Clamp01(globalAoStrength) * Mathf.Lerp(0.20f, 0.62f, effDensity);
+
+        float heightCurve = SmoothStep(0f, 0.55f, h);
+        float rawAo = Mathf.Lerp(1f - aoDepth * Mathf.Lerp(1f, 0.78f, fillMask), 1f, heightCurve);
+        float antiDoubleDark = Mathf.Lerp(rawAo, Mathf.Max(rawAo, 0.88f), rootMask * 0.85f);
+        return Mathf.Clamp01(Mathf.Lerp(antiDoubleDark, 1f, Mathf.Clamp01(farMask)));
+    }
+
+    public static Vector3 EvaluateTranslucency(
+        Vector3 baseColor,
+        Vector3 normalWS,
+        Vector3 viewDirWS,
+        Vector3 lightDirWS,
+        Vector3 lightColor,
+        float shadowAtten,
+        float height01,
+        float fillMask,
+        float farMask,
+        float spTranslucency,
+        float globalIntensity,
+        float power,
+        Vector3 tintLinear)
+    {
+        float strength = Mathf.Max(0f, spTranslucency) * Mathf.Max(0f, globalIntensity);
+        if (strength <= 1e-4f) return Vector3.zero;
+
+        Vector3 transDir = (lightDirWS + normalWS * 0.35f).normalized;
+        float backLobe = Mathf.Pow(Mathf.Clamp01(Vector3.Dot(viewDirWS, -transDir)), Mathf.Max(1f, power));
+        float wrapBack = Mathf.Clamp01((-Vector3.Dot(normalWS, lightDirWS) + 0.35f) / 1.35f) * 0.22f;
+        float thickness = Mathf.Lerp(0.22f, 1f, SmoothStep(0.08f, 0.85f, Mathf.Clamp01(height01))) * (1f - Mathf.Clamp01(fillMask) * 0.65f);
+        float distFade = 1f - Mathf.Clamp01(farMask) * 0.85f;
+        float factor = Mathf.Clamp01(shadowAtten) * (backLobe + wrapBack) * thickness * strength * distFade;
+        return new Vector3(
+            lightColor.x * baseColor.x * tintLinear.x * factor,
+            lightColor.y * baseColor.y * tintLinear.y * factor,
+            lightColor.z * baseColor.z * tintLinear.z * factor);
+    }
+
+    public static Vector3 EvaluateAnisotropicSpecular(
+        Vector3 baseColor,
+        Vector3 normalWS,
+        Vector3 tangentWS,
+        Vector3 viewDirWS,
+        Vector3 lightDirWS,
+        Vector3 lightColor,
+        float shadowAtten,
+        float occlusion,
+        float fillMask,
+        float farMask,
+        float spRoughness,
+        float spAnisoStrength,
+        float globalIntensity,
+        float tangentShift)
+    {
+        float strength = Mathf.Max(0f, spAnisoStrength) * Mathf.Max(0f, globalIntensity);
+        if (strength <= 1e-4f) return Vector3.zero;
+
+        Vector3 T = (tangentWS + normalWS * Mathf.Clamp(tangentShift, -0.5f, 0.5f)).normalized;
+        Vector3 H = (lightDirWS + viewDirWS).normalized;
+        float TdotH = Vector3.Dot(T, H);
+        float sinTH = Mathf.Sqrt(Mathf.Max(0f, 1f - TdotH * TdotH));
+        float dirAtten = SmoothStep(-1f, 0f, TdotH);
+
+        float smoothness = Mathf.Clamp01(1f - Mathf.Clamp(spRoughness, 0.05f, 1f));
+        float exponent = Mathf.Lerp(10f, 88f, smoothness * smoothness);
+        float ndlWrap = Mathf.Clamp01(Vector3.Dot(normalWS, lightDirWS) * 0.5f + 0.5f);
+        float spec = dirAtten * Mathf.Pow(sinTH, exponent) * ndlWrap * Mathf.Lerp(0.06f, 0.24f, smoothness);
+
+        float distFade = 1f - Mathf.Clamp01(farMask) * 0.90f;
+        float fillAtten = 1f - Mathf.Clamp01(fillMask) * 0.75f;
+        float mult = spec * strength * Mathf.Clamp01(shadowAtten) * Mathf.Clamp01(occlusion) * distFade * fillAtten;
+        Vector3 tinted = new Vector3(
+            Mathf.Lerp(lightColor.x, lightColor.x * Mathf.Clamp01(baseColor.x * 1.35f + 0.15f), 0.55f),
+            Mathf.Lerp(lightColor.y, lightColor.y * Mathf.Clamp01(baseColor.y * 1.35f + 0.15f), 0.55f),
+            Mathf.Lerp(lightColor.z, lightColor.z * Mathf.Clamp01(baseColor.z * 1.35f + 0.15f), 0.55f));
+        return tinted * mult;
+    }
+
+    private static float SmoothStep(float edge0, float edge1, float x)
+    {
+        float t = Mathf.Clamp01((x - edge0) / Mathf.Max(1e-6f, edge1 - edge0));
+        return t * t * (3f - 2f * t);
     }
 }

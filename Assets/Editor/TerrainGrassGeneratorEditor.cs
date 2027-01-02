@@ -30,6 +30,8 @@ public class TerrainGrassGeneratorEditor : Editor
         "_continuousFieldEnabled", "_groundCoverageStrength", "_groundPaletteInfluence", "_nearGroundCoverageWeight",
         "_bladeCurvatureStrength", "_bladeCurvatureVariation",
         "_bladeTwistDegrees", "_bladeTwistVariation",
+        "_enableEnhancedLighting", "_translucencyIntensity", "_translucencyPower", "_translucencyTint",
+        "_ambientOcclusionStrength", "_anisotropicIntensity", "_anisotropicShift",
         // Movimento
         "_isWindEnabled", "_windSpeed", "_windStrength", "_windDirection", "_windTurbulence",
         "_canInteract", "_playerTransform", "_interactionRadius", "_interactionStrength",
@@ -794,6 +796,22 @@ public class TerrainGrassGeneratorEditor : Editor
             EditorGUILayout.Slider(serializedObject.FindProperty("_groundCoverageStrength"), 0f, 1f, new GUIContent("Cobertura do solo"));
             EditorGUILayout.Slider(serializedObject.FindProperty("_groundPaletteInfluence"), 0f, 1f, new GUIContent("Influência da paleta no campo"));
             EditorGUILayout.Slider(serializedObject.FindProperty("_nearGroundCoverageWeight"), 0f, 1f, new GUIContent("Contribuição próxima no solo"));
+            EditorGUI.indentLevel--;
+        }
+
+        EditorGUILayout.Space(4);
+        EditorGUILayout.LabelField("Iluminação, translucência e oclusão (Sprint 14 • ao vivo)", EditorStyles.miniBoldLabel);
+        SerializedProperty enhLightProp = serializedObject.FindProperty("_enableEnhancedLighting");
+        EditorGUILayout.PropertyField(enhLightProp, new GUIContent("Ativar iluminação aprimorada", "Habilita translucência em contraluz, AO por altura/densidade sem escurecimento duplicado e brilho anisotrópico por espécie"));
+        using (new EditorGUI.DisabledScope(!enhLightProp.boolValue))
+        {
+            EditorGUI.indentLevel++;
+            EditorGUILayout.Slider(serializedObject.FindProperty("_translucencyIntensity"), 0f, 2f, new GUIContent("Translucência global"));
+            EditorGUILayout.Slider(serializedObject.FindProperty("_translucencyPower"), 1f, 8f, new GUIContent("Foco do contraluz"));
+            EditorGUILayout.PropertyField(serializedObject.FindProperty("_translucencyTint"), new GUIContent("Tom da luz transmitida"));
+            EditorGUILayout.Slider(serializedObject.FindProperty("_ambientOcclusionStrength"), 0f, 1f, new GUIContent("Oclusão ambiente (tufo/altura)"));
+            EditorGUILayout.Slider(serializedObject.FindProperty("_anisotropicIntensity"), 0f, 2f, new GUIContent("Brilho anisotrópico global"));
+            EditorGUILayout.Slider(serializedObject.FindProperty("_anisotropicShift"), -0.5f, 0.5f, new GUIContent("Deslocamento tangencial"));
             EditorGUI.indentLevel--;
         }
 
