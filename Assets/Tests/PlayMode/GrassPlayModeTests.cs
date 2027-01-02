@@ -2180,4 +2180,104 @@ public class GrassPlayModeTests
             DestroyTerrainBundle(terrainGo, td, layers, texs);
         }
     }
+
+    [UnityTest]
+    public IEnumerator Issue28_PlayMode_SampleScene_StartsInStreaming_CoversBeyond448m_AndSwitchesScenesF1F2F3()
+    {
+        // 1. Carrega SampleScene migrada e valida início automático em Play Mode com IndirectInstanced + Streaming
+        var loadSample = UnityEngine.SceneManagement.SceneManager.LoadSceneAsync("SampleScene", UnityEngine.SceneManagement.LoadSceneMode.Single);
+        while (!loadSample.isDone) yield return null;
+        yield return null;
+
+        GrassGenerationController ctrl = Object.FindFirstObjectByType<GrassGenerationController>();
+        Terrain terrain = Object.FindFirstObjectByType<Terrain>();
+        Camera cam = Camera.main;
+        Assert.IsNotNull(ctrl, "GrassGenerationController deve existir em SampleScene.");
+        Assert.IsNotNull(terrain, "Terrain deve existir em SampleScene.");
+        Assert.IsNotNull(cam, "Main Camera deve existir em SampleScene.");
+
+        Assert.AreEqual(GrassRenderingMode.IndirectInstanced, ctrl.RenderingMode);
+        Assert.IsTrue(ctrl.IsIndirectActive, "Renderização indireta deve estar ativa ao iniciar SampleScene em Play Mode.");
+        Assert.IsTrue(ctrl.EnableProximityStreaming, "Streaming deve estar ativo em SampleScene.");
+
+        // Estabiliza cobertura inicial na câmera autoral
+        int settle = 0;
+        while (settle < 240 && (ctrl.CullingStats.VisibleChunks == 0 || ctrl.CullingStats.PendingLoadChunks > 0))
+        {
+            yield return null;
+            settle++;
+        }
+        Assert.Greater(ctrl.CullingStats.VisibleChunks, 0, "SampleScene deve renderizar chunks visíveis na câmera inicial.");
+        Assert.Greater(ctrl.LastGenerationMetrics.DrawnBlades, 0, "SampleScene deve desenhar folhas na câmera inicial.");
+        Assert.IsFalse(ctrl.LastGenerationMetrics.GenerationAbortedByBudget, "Geração indireta não pode ser abortada pelo orçamento.");
+        Assert.Less(ctrl.LastGenerationMetrics.TotalOwnGeometryAndBuffersMiB, 64f, "Memória própria em streaming deve ser drasticamente menor que ChunkMeshes (4.100 MiB).");
+
+        // 2. Teleporte além de X = 448 m (onde ChunkMeshes abortava por estouro de 4.096 MiB): X = 520 m e X = 780 m
+        Vector3[] beyond448Targets =
+        {
+            new Vector3(520f, 0f, 250f),
+            new Vector3(780f, 0f, 720f)
+        };
+        for (int t = 0; t < beyond448Targets.Length; t++)
+        {
+            Vector3 pt = beyond448Targets[t];
+            float gy = terrain.SampleHeight(pt) + terrain.GetPosition().y;
+            cam.transform.position = new Vector3(pt.x, gy + 8f, pt.z);
+            cam.transform.LookAt(new Vector3(pt.x + 50f, gy, pt.z));
+
+            int emptyFrames = 0;
+            int drainFrame = 0;
+            for (int f = 0; f < 150; f++)
+            {
+                yield return null;
+                if (ctrl.CullingStats.VisibleChunks == 0 || ctrl.LastGenerationMetrics.DrawnBlades == 0)
+                    emptyFrames++;
+                if (ctrl.CullingStats.PendingLoadChunks == 0 && ctrl.CullingStats.VisibleChunks > 0 && drainFrame == 0)
+                    drainFrame = f + 1;
+            }
+            Assert.AreEqual(0, emptyFrames, $"Teleporte para X={pt.x}m (> 448 m) não deve gerar quadros vazios.");
+            Assert.Greater(drainFrame, 0, $"Fila de streaming deve drenar completamente em X={pt.x}m.");
+            Assert.Greater(ctrl.LastGenerationMetrics.DrawnBlades, 0, $"Deve haver vegetação desenhada além de X=448 m (X={pt.x}m).");
+            Assert.IsFalse(ctrl.LastGenerationMetrics.GenerationAbortedByBudget, "Streaming não deve ser interrompido pelo orçamento.");
+        }
+
+        // 3. Valida alternância F1/F2/F3 entre as 3 cenas demonstrativas
+#if UNITY_EDITOR
+        string[] demoScenePaths =
+        {
+            "Assets/Scenes/CampoMultibioma.unity",
+            "Assets/Scenes/CampoExuberante.unity",
+            "Assets/Scenes/SampleScene.unity"
+        };
+        for (int i = 0; i < demoScenePaths.Length; i++)
+        {
+            var op = UnityEditor.SceneManagement.EditorSceneManager.LoadSceneAsyncInPlayMode(
+                demoScenePaths[i],
+                new UnityEngine.SceneManagement.LoadSceneParameters(UnityEngine.SceneManagement.LoadSceneMode.Single));
+            while (!op.isDone) yield return null;
+            yield return null;
+            yield return null;
+
+            GrassGenerationController sc = Object.FindFirstObjectByType<GrassGenerationController>();
+            Assert.IsNotNull(sc, $"GrassGenerationController ausente após alternar para {demoScenePaths[i]}.");
+            Assert.AreEqual(GrassRenderingMode.IndirectInstanced, sc.RenderingMode, $"Cena {demoScenePaths[i]} deve rodar em IndirectInstanced.");
+            Assert.IsTrue(sc.IsIndirectActive, $"Cena {demoScenePaths[i]} deve iniciar renderização indireta sem erro.");
+        }
+#endif
+
+        // Restaura uma cena PlayMode limpa para não deixar Terrain/Controller da SampleScene interferindo nos testes seguintes
+        var cleanScene = UnityEngine.SceneManagement.SceneManager.CreateScene("Issue28_PlayMode_Cleanup_" + System.Guid.NewGuid().ToString("N"));
+        UnityEngine.SceneManagement.SceneManager.SetActiveScene(cleanScene);
+        for (int s = UnityEngine.SceneManagement.SceneManager.sceneCount - 1; s >= 0; s--)
+        {
+            var loaded = UnityEngine.SceneManagement.SceneManager.GetSceneAt(s);
+            if (loaded != cleanScene && loaded.isLoaded)
+            {
+                var unload = UnityEngine.SceneManagement.SceneManager.UnloadSceneAsync(loaded);
+                while (unload != null && !unload.isDone) yield return null;
+            }
+        }
+        GrassInteractionManager.ClearAllForTesting();
+        yield return null;
+    }
 }

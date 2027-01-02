@@ -469,11 +469,11 @@ MonoBehaviour:
     _canGenerateGrass: 1
   _bladeTypesList:
   - _name: "Grama Padr\xE3o (C\xF3digo)"
-    _bladeSize: {x: 0.06, y: 0.8}
+    _bladeSize: {x: 0.078, y: 0.84}
     _segmentsList:
-    - _topVerticesDistance: 0.03
+    - _topVerticesDistance: 0.05
       _heightPercentage: 0.5
-    - _topVerticesDistance: 0.01
+    - _topVerticesDistance: 0.018
       _heightPercentage: 0.3
     _hasGradient: 1
     _baseBrightness: 0.3
@@ -483,9 +483,9 @@ MonoBehaviour:
       _profileId: 24e7a1778b024b26baeb791b14c28825
       _heightGradient:
         serializedVersion: 2
-        key0: {r: 0.0943722, g: 0.9528302, b: 0, a: 1}
-        key1: {r: 0.57254905, g: 0.68235296, b: 0.20784315, a: 1}
-        key2: {r: 0.6901961, g: 0.75294125, b: 0.227451, a: 0}
+        key0: {r: 0.16, g: 0.175, b: 0.065, a: 1}
+        key1: {r: 0.47, g: 0.44, b: 0.175, a: 1}
+        key2: {r: 0.89, g: 0.735, b: 0.394, a: 0}
         key3: {r: 0, g: 0, b: 0, a: 0}
         key4: {r: 0, g: 0, b: 0, a: 0}
         key5: {r: 0, g: 0, b: 0, a: 0}
@@ -511,10 +511,10 @@ MonoBehaviour:
         m_ColorSpace: 0
         m_NumColorKeys: 3
         m_NumAlphaKeys: 2
-      _terrainColorInfluence: 0.35
-      _regionalVariationStrength: 0.16
-      _clumpVariationStrength: 0.12
-      _bladeVariationStrength: 0.08
+      _terrainColorInfluence: 0.09
+      _regionalVariationStrength: 0.24
+      _clumpVariationStrength: 0.17
+      _bladeVariationStrength: 0.12
       _maxHueShift: 0.04
       _maxSaturationShift: 0.12
       _maxBrightnessShift: 0.16
@@ -522,11 +522,20 @@ MonoBehaviour:
       _clumpSettings:
         _bladesPerClump: 5
         _clumpRadius: 0.18
-        _openingAngleDegrees: 18
+        _openingAngleDegrees: 17
         _dominantDirectionDegrees: 0
         _angularDispersion: 0.85
-        _tiltDegrees: 8
+        _tiltDegrees: 7
+        _individualTiltVariationDegrees: 8
         _maxSlopeForFullRadius: 35
+        _useCustomBladeShape: 0
+        _bladeCurvature: 0
+        _maxTwistDegrees: 0
+        _stiffness: 0
+        _trailRecoveryTimeSeconds: 6
+        _trailElasticity: 0.45
+        _trailDamping: 0.65
+        _trailTrampleRetention: 0.4
         _rootFill:
           _enabled: 0
           _maxFillBlades: 7
@@ -535,21 +544,78 @@ MonoBehaviour:
           _tiltDegrees: 55
           _radiusMultiplier: 1.15
           _windResponseScale: 0.25
+      _habitatSettings:
+        _layerWeights: []
+        _useAltitudeFilter: 0
+        _minAltitudeMeters: -1000
+        _maxAltitudeMeters: 10000
+        _altitudeCurve:
+          serializedVersion: 2
+          m_Curve:
+          - serializedVersion: 3
+            time: 0
+            value: 1
+            inSlope: 0
+            outSlope: 0
+            tangentMode: 0
+            weightedMode: 0
+            inWeight: 0
+            outWeight: 0
+          - serializedVersion: 3
+            time: 1
+            value: 1
+            inSlope: 0
+            outSlope: 0
+            tangentMode: 0
+            weightedMode: 0
+            inWeight: 0
+            outWeight: 0
+          m_PreInfinity: 2
+          m_PostInfinity: 2
+          m_RotationOrder: 4
+        _useSlopeFilter: 0
+        _minSlopeDegrees: 0
+        _maxSlopeDegrees: 90
+        _slopeCurve:
+          serializedVersion: 2
+          m_Curve:
+          - serializedVersion: 3
+            time: 0
+            value: 1
+            inSlope: 0
+            outSlope: 0
+            tangentMode: 0
+            weightedMode: 0
+            inWeight: 0
+            outWeight: 0
+          - serializedVersion: 3
+            time: 1
+            value: 1
+            inSlope: 0
+            outSlope: 0
+            tangentMode: 0
+            weightedMode: 0
+            inWeight: 0
+            outWeight: 0
+          m_PreInfinity: 2
+          m_PostInfinity: 2
+          m_RotationOrder: 4
   _distributionMode: 1
-  _distributionVersion: 0
+  _distributionVersion: 1
   _targetBladesPerSquareMeter: 12
-  _chunkSize: 64
+  _chunkSize: 32
   _grassDensity: 10
   _leafDispersion: 1
   _maxVerticesPerChunk: 10000000
-  _renderingMode: 0
-  _instanceFormat: 0
-  _memoryBudgetMiB: 4096
+  _renderingMode: 1
+  _instanceFormat: 1
+  _memoryBudgetMiB: 512
   _useFixedSeed: 1
   _randomSeed: 1337
   _markRuntimeMeshesNoLongerReadable: 1
   _autoGenerateChunkMeshesOnStart: 1
-  _enableProximityStreaming: 0
+  _enableProximityStreaming: 1
+  _useAsyncBurstStreaming: 1
   _streamingPreloadRadius: 128
   _streamingUnloadRadius: 160
   _streamingMaxBuildMsPerFrame: 2
@@ -562,6 +628,8 @@ MonoBehaviour:
   _shouldUseDistanceCulling: 1
   _maxRenderDistance: 95
   _shouldUseFrustumCulling: 1
+  _useGpuComputeCulling: 0
+  _useGpuTerrainOcclusion: 0
   _frustumPadding: 2
   _distanceMetric: 0
   _lodSettings:
@@ -604,41 +672,55 @@ MonoBehaviour:
       _fillBladeFraction: 0
       _residentDensityMultiplier: 0.05
       _widthMultiplier: 1
+    _smoothLod:
+      _enabled: 1
+      _perRootDistance: 1
+      _deterministicDensityFade: 1
+      _geometryMorphing: 1
+      _continuousWidthCompensation: 1
+      _transitionRatio: 0.25
+      _minimumTransitionWidth: 2
+      _maximumTransitionWidth: 20
+      _rootDistanceJitter: 0.15
+      _densityFadeSoftness: 0.08
+      _widthCompensationStrength: 0.85
   _widthCompensationEnabled: 0
   _maxWidthMultiplier: 2.5
-  _bladeCurvatureStrength: 0
-  _bladeCurvatureVariation: 0.35
+  _bladeCurvatureStrength: 0.17
+  _bladeCurvatureVariation: 0.45
+  _bladeTwistDegrees: 21
+  _bladeTwistVariation: 0.42
   _isDistanceFadeEnabled: 1
   _distanceFadeStart: 50
   _distanceFadeEnd: 90
-  _distanceFadeVariation: 0
+  _distanceFadeVariation: 5
   _colorSourceMode: 2
   _regionalVariationScale: 12
   _globalGrassTint: {r: 1, g: 1, b: 1, a: 1}
-  _globalGrassIntensity: 1.082
-  _globalGrassSaturation: 0.993
-  _rootBlendStrength: 0.877
-  _rootBlendHeight: 1
+  _globalGrassIntensity: 0.91
+  _globalGrassSaturation: 0.72
+  _rootBlendStrength: 0.38
+  _rootBlendHeight: 0.22
   _colorBlendStart: 10
   _colorBlendEnd: 90
-  _distanceColorBlendStrength: 1
+  _distanceColorBlendStrength: 0.55
   _rootNormalBlendStrength: 0.53
-  _distanceNormalBlendStrength: 0.507
+  _distanceNormalBlendStrength: 0.82
   _fallbackGrassColor: {r: 1, g: 1, b: 1, a: 1}
   _terrainColorMapResolution: 2048
   _terrainColorMap: {fileID: 2800000, guid: 6249d21746afab747854ed271977fd11, type: 3}
   _generateTerrainNormalMap: 1
   _terrainNormalMap: {fileID: 2800000, guid: ca390f4fddd81d34fa9e66c211e01c2e, type: 3}
-  _continuousFieldEnabled: 0
-  _groundCoverageStrength: 0.85
-  _groundPaletteInfluence: 0.85
-  _nearGroundCoverageWeight: 0.35
+  _continuousFieldEnabled: 1
+  _groundCoverageStrength: 1
+  _groundPaletteInfluence: 1
+  _nearGroundCoverageWeight: 1
   _coverageMapResolution: 1024
-  _grassCoverageMap: {fileID: 0}
-  _grassMeanColorMap: {fileID: 0}
-  _applyContinuousTerrainMaterial: 0
-  _originalTerrainMaterial: {fileID: 0}
-  _continuousTerrainMaterial: {fileID: 0}
+  _grassCoverageMap: {fileID: 2800000, guid: 21bb9ac99c24ae6478703cb0ecd9fed7, type: 3}
+  _grassMeanColorMap: {fileID: 2800000, guid: 939dd4c6468b07a4f98284c05a8f990b, type: 3}
+  _applyContinuousTerrainMaterial: 1
+  _originalTerrainMaterial: {fileID: 2100000, guid: 594ea882c5a793440b60ff72d896021e, type: 2}
+  _continuousTerrainMaterial: {fileID: 1383372058}
   _debugVisualizationMode: 0
   _showChunkBoundsGizmos: 1
   _showDistanceRangesGizmos: 1
@@ -648,26 +730,43 @@ MonoBehaviour:
   _grassMaterial: {fileID: 2100000, guid: 4340c53069647834c88eaa5b360d09ca, type: 2}
   _indirectGrassMaterial: {fileID: 0}
   _interactionFadeMaterial: {fileID: 2100000, guid: fcb4df9af006c1b41863fef9f9b03229, type: 2}
-  _windSpeed: 1
-  _windStrength: 0.5
+  _windSpeed: 0.74
+  _windStrength: 0.31
   _windDirection: 45
   _windTurbulence: 0.3
   _interactionRadius: 3
   _interactionStrength: 1
+  _interactionMaxBendAngle: 75
+  _interactionFalloff: 2
+  _interactionRootStiffness: 0.8
+  _interactionCompression: 0.15
+  _enableInteractionTrails: 1
+  _trailStrength: 1
+  _trailMapResolution: 512
+  _trailMapWorldSize: 128
+  _trailMaxDeformation: 1.25
+  _trailTrampleRate: 0.65
+  _interactionLodFullDistance: 35
+  _interactionLodTrailOnlyDistance: 75
+  _interactionLodMaxDistance: 110
+  _noiseSpaceMode: 0
   _perlinNoiseScale: 0.1
   _clumpingScale: 10
+  _perlinWorldScaleMeters: 24
+  _clumpingWorldScaleMeters: 12
+  _densityMap: {fileID: 0}
   _minimumAcceptableNoise: 0.2
   _terrainNormalBlend: 0.7
   _minScaleMultiplier: 0.8
   _maxScaleMultiplier: 1.3
   _lastGenerationMetrics:
-    RequestedRenderingMode: 0
-    ActiveRenderingMode: 0
+    RequestedRenderingMode: 1
+    ActiveRenderingMode: 1
     ActiveDistributionMode: 1
     ActiveDistributionVersion: 0
-    ActiveInstanceFormat: 0
+    ActiveInstanceFormat: 1
     FallbackReason: 
-    IsStreamingEnabled: 0
+    IsStreamingEnabled: 1
     RandomSeed: 1337
     TotalChunks: 0
     ResidentChunks: 0
@@ -692,7 +791,7 @@ MonoBehaviour:
     IndirectArgsBufferBytes: 0
     CpuStagingBufferBytes: 0
     PaletteLutMemoryBytes: 0
-    TextureMapsMemoryBytes: 23767723
+    TextureMapsMemoryBytes: 27978411
     CoverageMapMemoryBytes: 0
     MeanColorMapMemoryBytes: 0
     UniqueReferenceMeshCount: 0
@@ -762,7 +861,7 @@ Terrain:
   m_StaticShadowCaster: 0
   m_IgnoreQualitySettings: 0
   m_ReflectionProbeUsage: 1
-  m_MaterialTemplate: {fileID: 2100000, guid: 594ea882c5a793440b60ff72d896021e, type: 2}
+  m_MaterialTemplate: {fileID: 1383372058}
   m_BakeLightProbesForTrees: 1
   m_PreserveTreePrototypeLayers: 0
   m_DeringLightProbesForTrees: 1
@@ -790,6 +889,129 @@ Transform:
   m_Children: []
   m_Father: {fileID: 0}
   m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
+--- !u!21 &1383372058
+Material:
+  serializedVersion: 8
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_Name: M_Terrain_ContinuousTerrainLit
+  m_Shader: {fileID: 4800000, guid: 156ff647051f6804da2f4de4ca9c398e, type: 3}
+  m_Parent: {fileID: 0}
+  m_ModifiedSerializedProperties: 0
+  m_ValidKeywords:
+  - _TERRAIN_INSTANCED_PERPIXEL_NORMAL
+  m_InvalidKeywords: []
+  m_LightmapFlags: 4
+  m_EnableInstancingVariants: 0
+  m_DoubleSidedGI: 0
+  m_CustomRenderQueue: -1
+  stringTagMap: {}
+  disabledShaderPasses: []
+  m_LockedProperties: 
+  m_SavedProperties:
+    serializedVersion: 3
+    m_TexEnvs:
+    - _Control:
+        m_Texture: {fileID: 0}
+        m_Scale: {x: 1, y: 1}
+        m_Offset: {x: 0, y: 0}
+    - _GrassCoverageMap:
+        m_Texture: {fileID: 2800000, guid: 21bb9ac99c24ae6478703cb0ecd9fed7, type: 3}
+        m_Scale: {x: 1, y: 1}
+        m_Offset: {x: 0, y: 0}
+    - _GrassMeanColorMap:
+        m_Texture: {fileID: 2800000, guid: 939dd4c6468b07a4f98284c05a8f990b, type: 3}
+        m_Scale: {x: 1, y: 1}
+        m_Offset: {x: 0, y: 0}
+    - _MainTex:
+        m_Texture: {fileID: 0}
+        m_Scale: {x: 1, y: 1}
+        m_Offset: {x: 0, y: 0}
+    - _Mask0:
+        m_Texture: {fileID: 0}
+        m_Scale: {x: 1, y: 1}
+        m_Offset: {x: 0, y: 0}
+    - _Mask1:
+        m_Texture: {fileID: 0}
+        m_Scale: {x: 1, y: 1}
+        m_Offset: {x: 0, y: 0}
+    - _Mask2:
+        m_Texture: {fileID: 0}
+        m_Scale: {x: 1, y: 1}
+        m_Offset: {x: 0, y: 0}
+    - _Mask3:
+        m_Texture: {fileID: 0}
+        m_Scale: {x: 1, y: 1}
+        m_Offset: {x: 0, y: 0}
+    - _Normal0:
+        m_Texture: {fileID: 0}
+        m_Scale: {x: 1, y: 1}
+        m_Offset: {x: 0, y: 0}
+    - _Normal1:
+        m_Texture: {fileID: 0}
+        m_Scale: {x: 1, y: 1}
+        m_Offset: {x: 0, y: 0}
+    - _Normal2:
+        m_Texture: {fileID: 0}
+        m_Scale: {x: 1, y: 1}
+        m_Offset: {x: 0, y: 0}
+    - _Normal3:
+        m_Texture: {fileID: 0}
+        m_Scale: {x: 1, y: 1}
+        m_Offset: {x: 0, y: 0}
+    - _Splat0:
+        m_Texture: {fileID: 0}
+        m_Scale: {x: 1, y: 1}
+        m_Offset: {x: 0, y: 0}
+    - _Splat1:
+        m_Texture: {fileID: 0}
+        m_Scale: {x: 1, y: 1}
+        m_Offset: {x: 0, y: 0}
+    - _Splat2:
+        m_Texture: {fileID: 0}
+        m_Scale: {x: 1, y: 1}
+        m_Offset: {x: 0, y: 0}
+    - _Splat3:
+        m_Texture: {fileID: 0}
+        m_Scale: {x: 1, y: 1}
+        m_Offset: {x: 0, y: 0}
+    - _TerrainHolesTexture:
+        m_Texture: {fileID: 0}
+        m_Scale: {x: 1, y: 1}
+        m_Offset: {x: 0, y: 0}
+    m_Ints: []
+    m_Floats:
+    - _ColorBlendEnd: 90
+    - _ColorBlendStart: 10
+    - _ContinuousFieldEnabled: 1
+    - _DebugVisualizationMode: 0
+    - _EnableHeightBlend: 0
+    - _EnableInstancedPerPixelNormal: 1
+    - _GroundCoverageStrength: 1
+    - _GroundPaletteInfluence: 1
+    - _HasGrassCoverageMap: 1
+    - _HasGrassMeanColorMap: 1
+    - _HeightTransition: 0
+    - _Metallic0: 0
+    - _Metallic1: 0
+    - _Metallic2: 0
+    - _Metallic3: 0
+    - _NearGroundCoverageWeight: 1
+    - _NumLayersCount: 1
+    - _Smoothness0: 1
+    - _Smoothness1: 1
+    - _Smoothness2: 1
+    - _Smoothness3: 1
+    - _UseHorizontalDistanceMetric: 0
+    m_Colors:
+    - _BaseColor: {r: 1, g: 1, b: 1, a: 1}
+    - _ContinuousTerrainWorldPos: {r: 0, g: 0, b: 0, a: 0}
+    - _ContinuousTerrainWorldSize: {r: 1000, g: 600, b: 1000, a: 0}
+    - _GlobalMeanVegetationColor: {r: 0.18363349, g: 0.14821929, b: 0.02875363, a: 1}
+  m_BuildTextureStacks: []
+  m_AllowLocking: 1
 --- !u!1660057539 &9223372036854775807
 SceneRoots:
   m_ObjectHideFlags: 0

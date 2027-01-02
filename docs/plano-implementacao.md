@@ -13,7 +13,7 @@ As Sprints 01–07 e o refinamento 07.1 foram concluídos. **A próxima entrega 
 | 3 | 12 ([#19](https://github.com/BrunoDanton/TerrainProceduralGrassGenerator/issues/19)) → 13 ([#20](https://github.com/BrunoDanton/TerrainProceduralGrassGenerator/issues/20)) | Preservar rastros durante o streaming e medir o custo das interações. |
 | 4 | Migração da SampleScene ([#28](https://github.com/BrunoDanton/TerrainProceduralGrassGenerator/issues/28)) | Preparar as três cenas para a comparação visual e preservar a referência de compatibilidade. |
 | 5 | 14 ([#23](https://github.com/BrunoDanton/TerrainProceduralGrassGenerator/issues/23)) → 15 ([#24](https://github.com/BrunoDanton/TerrainProceduralGrassGenerator/issues/24)) → 16 ([#25](https://github.com/BrunoDanton/TerrainProceduralGrassGenerator/issues/25)) | Aprimorar iluminação, forma das folhas e vento. |
-| 6 | 17 ([#26](https://github.com/BrunoDanton/TerrainProceduralGrassGenerator/issues/26)) → 18 ([#27](https://github.com/BrunoDanton/TerrainProceduralGrassGenerator/issues/27)) | Integrar vegetação e solo e consolidar os controles em presets. |
+| 6 | 17 ([#26](https://github.com/BrunoDanton/TerrainProceduralGrassGenerator/issues/26)) → 17.1 ([#29](https://github.com/BrunoDanton/TerrainProceduralGrassGenerator/issues/29)) → 18 ([#27](https://github.com/BrunoDanton/TerrainProceduralGrassGenerator/issues/27)) | Integrar vegetação e solo, preservar a cobertura à distância e consolidar os controles em presets. |
 | 7 | 19 ([#21](https://github.com/BrunoDanton/TerrainProceduralGrassGenerator/issues/21)) | Publicar a arquitetura e o relatório técnico dos sete módulos. |
 
 A tabela define a sequência recomendada. As seções seguintes agrupam as entregas por módulo. A migração [#28](https://github.com/BrunoDanton/TerrainProceduralGrassGenerator/issues/28) é transversal e não recebe número de sprint. As novas entregas ainda não têm datas definidas.
@@ -28,7 +28,7 @@ A tabela define a sequência recomendada. As seções seguintes agrupam as entre
 | #10 Otimização da renderização | #11 → [#12](https://github.com/BrunoDanton/TerrainProceduralGrassGenerator/issues/12) | Comparação reproduzível dos caminhos de renderização |
 | #13 Geração em tempo de execução | [#14](https://github.com/BrunoDanton/TerrainProceduralGrassGenerator/issues/14) → [#15](https://github.com/BrunoDanton/TerrainProceduralGrassGenerator/issues/15) | Streaming estável com atualização regional e descarte seguro |
 | [#17](https://github.com/BrunoDanton/TerrainProceduralGrassGenerator/issues/17) Interação física e dinâmica | [#18](https://github.com/BrunoDanton/TerrainProceduralGrassGenerator/issues/18) → [#19](https://github.com/BrunoDanton/TerrainProceduralGrassGenerator/issues/19) → [#20](https://github.com/BrunoDanton/TerrainProceduralGrassGenerator/issues/20) | Deformação, recuperação e custo de múltiplos objetos validados |
-| [#22](https://github.com/BrunoDanton/TerrainProceduralGrassGenerator/issues/22) Realismo visual e direção artística | [#28](https://github.com/BrunoDanton/TerrainProceduralGrassGenerator/issues/28) → [#23](https://github.com/BrunoDanton/TerrainProceduralGrassGenerator/issues/23) → [#24](https://github.com/BrunoDanton/TerrainProceduralGrassGenerator/issues/24) → [#25](https://github.com/BrunoDanton/TerrainProceduralGrassGenerator/issues/25) → [#26](https://github.com/BrunoDanton/TerrainProceduralGrassGenerator/issues/26) → [#27](https://github.com/BrunoDanton/TerrainProceduralGrassGenerator/issues/27) | Três cenas comparadas, compatibilidade preservada e presets reproduzíveis |
+| [#22](https://github.com/BrunoDanton/TerrainProceduralGrassGenerator/issues/22) Realismo visual e direção artística | [#28](https://github.com/BrunoDanton/TerrainProceduralGrassGenerator/issues/28) → [#23](https://github.com/BrunoDanton/TerrainProceduralGrassGenerator/issues/23) → [#24](https://github.com/BrunoDanton/TerrainProceduralGrassGenerator/issues/24) → [#25](https://github.com/BrunoDanton/TerrainProceduralGrassGenerator/issues/25) → [#26](https://github.com/BrunoDanton/TerrainProceduralGrassGenerator/issues/26) → [#29](https://github.com/BrunoDanton/TerrainProceduralGrassGenerator/issues/29) → [#27](https://github.com/BrunoDanton/TerrainProceduralGrassGenerator/issues/27) | Três cenas comparadas, compatibilidade preservada e presets reproduzíveis |
 | Encerramento | [#21](https://github.com/BrunoDanton/TerrainProceduralGrassGenerator/issues/21) | Guia de arquitetura e relatório técnico conferidos na mesma revisão |
 
 A sprint 09 depende do amostrador das sprints 03 e 04 e pode começar mesmo se o experimento de GPU atrasar. A sprint 10 deve funcionar com o caminho de renderização compatível, independentemente da decisão da sprint 08.
@@ -172,11 +172,12 @@ O épico [#22](https://github.com/BrunoDanton/TerrainProceduralGrassGenerator/is
 
 Registrar a referência em `ChunkMeshes` antes de migrar. Guardar as evidências em `docs/validacao/issue-28/`.
 
-- [ ] Preservar o cenário legado em Assets/Scenes/Tests/ChunkMeshesCompatibility.unity com os testes de ChunkMeshes e Shader Graph, sem serializar as malhas geradas.
-- [ ] Migrar a SampleScene demonstrativa para IndirectInstanced com streaming, mantendo câmera, terreno, identidade visual e alternativa compatível.
-- [ ] Validar início em Play Mode e alternância F1/F2/F3 na build Full HD. Verificar cobertura após teletransporte e além de X = 448 m.
-- [ ] Comparar tempo até primeira cobertura e estabilização, memória, fila e quadros sem folhas. Confirmar que a geração indireta não é interrompida pelo orçamento.
-- [ ] Anexar comparativos visuais, testes reproduzíveis e medições conforme o protocolo de [#22](https://github.com/BrunoDanton/TerrainProceduralGrassGenerator/issues/22).
+- [x] Preservar o cenário legado em Assets/Scenes/Tests/ChunkMeshesCompatibility.unity com os testes de ChunkMeshes e Shader Graph, sem serializar as malhas geradas.
+- [x] Migrar a SampleScene demonstrativa para IndirectInstanced com streaming, mantendo câmera, terreno, identidade visual e alternativa compatível.
+- [x] Validar início em Play Mode e alternância F1/F2/F3 na build Full HD. Verificar cobertura após teletransporte e além de X = 448 m.
+- [x] Comparar tempo até primeira cobertura e estabilização, memória, fila e quadros sem folhas. Confirmar que a geração indireta não é interrompida pelo orçamento.
+- [x] Anexar comparativos visuais, testes reproduzíveis e medições conforme o protocolo de [#22](https://github.com/BrunoDanton/TerrainProceduralGrassGenerator/issues/22).
+- **Aceite** — concluído em [docs/validacao/issue-28/README.md](validacao/issue-28/README.md): **118/118 Edit Mode** e **25/25 Play Mode** aprovados (**`143/143`**), cena legada preservada em `Assets/Scenes/Tests/ChunkMeshesCompatibility.unity` (`28,5 KiB`, sem malhas serializadas), `SampleScene.unity` migrada para `IndirectInstanced` + `Compact16Bytes` + `ProgressiveV2` + `Streaming` Async Burst com redução de memória própria de **`4.100,12 → 4,65 MiB` (`-99,89%`, `881×` menor)**, estabilização **`16,3×` mais rápida** (`45,6 s → 2,8 s`), **GPU p50 `-36,4%`** (`2,14 → 1,36 ms`), `0/200` quadros vazios, drenagem pós-percurso em `193,7 ms` (`61` quadros), cobertura confirmada em `X = 520 m` (`72.005` folhas) e `X = 780 m` sem aborto por orçamento, alternância `F1/F2/F3` validada e comparativos visuais anexados ([comparison-default.png](validacao/issue-28/comparison-default.png), [comparison-beyond-448m.png](validacao/issue-28/comparison-beyond-448m.png)).
 
 ### Sprint 14 · Aprimorar iluminação, translucência e oclusão da grama · [#23](https://github.com/BrunoDanton/TerrainProceduralGrassGenerator/issues/23)
 
@@ -212,9 +213,26 @@ Registrar a referência em `ChunkMeshes` antes de migrar. Guardar as evidências
 - [ ] Comparar clareiras, trilhas, encostas e limites de chunks de perto e com câmera elevada. Registrar a cobertura por faixa de ruído.
 - [ ] Anexar comparativos visuais, testes reproduzíveis e medições conforme o protocolo de [#22](https://github.com/BrunoDanton/TerrainProceduralGrassGenerator/issues/22).
 
+### Sprint 17.1 · Preservar a cobertura visual da grama à distância · [#29](https://github.com/BrunoDanton/TerrainProceduralGrassGenerator/issues/29)
+
+Preservar a percepção de densidade, volume, cor e movimento quando os LODs reduzem as folhas visíveis e o terreno assume a representação do campo.
+
+#### Implementação
+
+- [ ] Estimar a cobertura projetada por espécie e LOD. Compensar a largura com limite artístico e preencher a cobertura residual no terreno usando `GrassCoverageMap` e `GrassMeanColorMap`.
+- [ ] Comparar tufos agregados e impostores com a geometria atual. Avaliar camadas de vegetação (shell texturing) como alternativa experimental. Preservar a cobertura dos mipmaps quando houver recorte alfa.
+- [ ] Sobrepor progressivamente as representações e integrar iluminação, normais, oclusão e vento das Sprints 14 e 16. Preservar clareiras, trilhas, máscaras de exclusão e limites entre habitats após regeneração completa e regional.
+- [ ] Expor controles e visualizações de cobertura geométrica, complementar e final, solo exposto e erro por LOD no Inspector. Incluir os controles nos presets da Sprint 18.
+
+#### Validação e metas iniciais
+
+- [ ] Comparar cada distância com uma referência de alta densidade na mesma posição de câmera, com seed, luz e vento reproduzíveis. Medir antes, durante e depois de cada transição, inclusive após o desaparecimento das folhas.
+- [ ] Validar nas três cenas com câmera rasante, elevada e em movimento, incluindo encostas, contraluz e rajadas. Buscar erro de cobertura aparente ≤ 5 pontos percentuais, variação de luminância ≤ 5% e ΔE2000 médio ≤ 3, sem transições perceptíveis ou preenchimento de zonas proibidas.
+- [ ] Em Full HD, comparar com a configuração atual no mesmo percurso. Buscar custo adicional de GPU p50 ≤ 1 ms e Frame Wall p95 ≤ 16,67 ms. Registrar CPU/GPU p50 e p95, memória, triângulos e overdraw. Publicar CSVs, capturas e justificativa da técnica escolhida em `docs/validacao/sprint-17-1/` para a Sprint 19.
+
 ### Sprint 18 · Criar presets artísticos e ferramentas do Inspector · [#27](https://github.com/BrunoDanton/TerrainProceduralGrassGenerator/issues/27)
 
-- [ ] Criar GrassVisualPreset como ScriptableObject com grupos de cor, geometria, vento, iluminação, distribuição, integração com terreno e LOD.
+- [ ] Criar GrassVisualPreset como ScriptableObject com grupos de cor, geometria, vento, iluminação, distribuição, integração com terreno, LOD e cobertura à distância da Sprint 17.1.
 - [ ] Oferecer presets iniciais de prado de primavera, campo de verão, grama seca, vegetação alpina, campo selvagem, grama tropical e gramado aparado.
 - [ ] Salvar, carregar, importar, exportar e aplicar grupos seletivamente. Permitir prévia local, comparação A/B, restauração e Undo.
 - [ ] Testar persistência, isolamento de materiais e cenas, compatibilidade com configurações existentes e regeneração apenas quando necessária.

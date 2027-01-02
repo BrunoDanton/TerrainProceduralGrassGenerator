@@ -1,0 +1,11 @@
+﻿Mode=IndirectInstanced
+Streaming=True
+AsyncBurst=True
+ChunkSize=32
+MemoryBudgetMiB=4096
+Default_DrawnBlades=66890
+Default_OwnMiB=4,65
+Default_Aborted=False
+Beyond448_DrawnBlades=72005
+Beyond448_OwnMiB=4,66
+Beyond448_Aborted=False

@@ -8757,4 +8757,82 @@ public class GrassSystemTests
             CleanupTestTerrain(terrainGo, td, l0, l1);
         }
     }
+
+    private static T FindInSceneRoots<T>(UnityEngine.SceneManagement.Scene scene) where T : Component
+    {
+        var roots = scene.GetRootGameObjects();
+        for (int i = 0; i < roots.Length; i++)
+        {
+            T comp = roots[i].GetComponentInChildren<T>(true);
+            if (comp != null) return comp;
+        }
+        return null;
+    }
+
+    [Test]
+    public void Issue28_ChunkMeshesCompatibilityScene_PreservesLegacyChunkMeshesAndShaderGraphWithoutSerializedMeshes()
+    {
+        const string compatPath = "Assets/Scenes/Tests/ChunkMeshesCompatibility.unity";
+        string fullPath = System.IO.Path.GetFullPath(compatPath);
+        Assert.IsTrue(System.IO.File.Exists(fullPath), $"Cena de compatibilidade ausente em {compatPath}.");
+        long sizeBytes = new System.IO.FileInfo(fullPath).Length;
+        Assert.Less(sizeBytes, 100L * 1024L, $"ChunkMeshesCompatibility.unity não deve serializar malhas geradas ({sizeBytes} B).");
+
+        var scene = UnityEditor.SceneManagement.EditorSceneManager.OpenScene(compatPath, UnityEditor.SceneManagement.OpenSceneMode.Additive);
+        try
+        {
+            Assert.IsTrue(scene.IsValid());
+            var ctrl = FindInSceneRoots<GrassGenerationController>(scene);
+            var terrain = FindInSceneRoots<Terrain>(scene);
+            Assert.IsNotNull(ctrl, "GrassGenerationController ausente em ChunkMeshesCompatibility.unity.");
+            Assert.IsNotNull(terrain, "Terrain ausente em ChunkMeshesCompatibility.unity.");
+            Assert.AreEqual(GrassRenderingMode.ChunkMeshes, ctrl.RenderingMode, "Cena de compatibilidade deve preservar o modo ChunkMeshes.");
+            Assert.IsFalse(ctrl.EnableProximityStreaming, "Cena de compatibilidade não deve ativar streaming.");
+            Assert.IsNotNull(ctrl.GrassMaterial, "Material Shader Graph (M_Grass) deve permanecer atribuído.");
+            Assert.IsNotNull(ctrl.TerrainColorMap, "TerrainColorMap deve permanecer atribuído.");
+            Assert.IsNotNull(ctrl.TerrainNormalMap, "TerrainNormalMap deve permanecer atribuído.");
+        }
+        finally
+        {
+            if (scene.IsValid())
+                UnityEditor.SceneManagement.EditorSceneManager.CloseScene(scene, true);
+        }
+    }
+
+    [Test]
+    public void Issue28_SampleScene_MigratedToIndirectStreamingWithCompatibleFallback()
+    {
+        const string samplePath = "Assets/Scenes/SampleScene.unity";
+        string fullPath = System.IO.Path.GetFullPath(samplePath);
+        Assert.IsTrue(System.IO.File.Exists(fullPath), $"SampleScene ausente em {samplePath}.");
+        long sizeBytes = new System.IO.FileInfo(fullPath).Length;
+        Assert.Less(sizeBytes, 100L * 1024L, $"SampleScene.unity não deve serializar malhas geradas ({sizeBytes} B).");
+
+        var scene = UnityEditor.SceneManagement.EditorSceneManager.OpenScene(samplePath, UnityEditor.SceneManagement.OpenSceneMode.Additive);
+        try
+        {
+            Assert.IsTrue(scene.IsValid());
+            var ctrl = FindInSceneRoots<GrassGenerationController>(scene);
+            var terrain = FindInSceneRoots<Terrain>(scene);
+            var cam = FindInSceneRoots<Camera>(scene);
+            Assert.IsNotNull(ctrl);
+            Assert.IsNotNull(terrain);
+            Assert.IsNotNull(cam);
+
+            Assert.AreEqual(GrassRenderingMode.IndirectInstanced, ctrl.RenderingMode, "SampleScene deve usar IndirectInstanced.");
+            Assert.AreEqual(GrassInstanceFormat.Compact16Bytes, ctrl.InstanceFormat, "SampleScene deve usar Compact16Bytes.");
+            Assert.IsTrue(ctrl.EnableProximityStreaming, "SampleScene deve ter streaming por proximidade habilitado.");
+            Assert.IsTrue(ctrl.UseAsyncBurstStreaming, "SampleScene deve ter Async Burst Streaming habilitado.");
+            Assert.AreEqual(512f, ctrl.MemoryBudgetMiB, 1f, "Orçamento da SampleScene migrada deve ser 512 MiB.");
+            Assert.IsNotNull(ctrl.GrassMaterial, "Alternativa compatível (M_Grass / ChunkMeshes) deve permanecer atribuída.");
+            Assert.IsNotNull(ctrl.TerrainColorMap, "TerrainColorMap deve permanecer atribuído.");
+            Assert.IsNotNull(ctrl.TerrainNormalMap, "TerrainNormalMap deve permanecer atribuído.");
+            Assert.AreEqual(95f, ctrl.MaxRenderDistance, 0.5f, "Alcance visual autoral (95 m) deve ser preservado.");
+        }
+        finally
+        {
+            if (scene.IsValid())
+                UnityEditor.SceneManagement.EditorSceneManager.CloseScene(scene, true);
+        }
+    }
 }

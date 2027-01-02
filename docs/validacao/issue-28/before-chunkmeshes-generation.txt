@@ -1,0 +1,12 @@
+﻿Mode=ChunkMeshes
+Streaming=False
+ChunkSize=64
+MemoryBudgetMiB=4096
+LastGenerationTimeMs=45628,5
+TotalChunks=105
+TotalBlades=5039495
+OwnMiB=4100,12
+GenerationAbortedByBudget=True
+AbortReason=Orçamento de 4096,0 MiB atingido no chunk (6,9) com 5.039.495 folhas.
+DefaultCamPos=(256.00, 2.00, 2.00)
+DefaultCamRot=(0.00, 0.00, 0.00)
