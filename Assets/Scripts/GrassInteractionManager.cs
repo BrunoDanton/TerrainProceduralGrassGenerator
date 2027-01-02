@@ -10,10 +10,11 @@ using UnityEngine;
 public static class GrassInteractionManager
 {
     public const int MaxGpuInteractors = 16;
+    public const int MaxComputeInteractors = 128;
 
-    private static readonly List<GrassInteractor> _registered = new List<GrassInteractor>(32);
-    private static readonly GrassInteractor[] _selectedScratch = new GrassInteractor[MaxGpuInteractors];
-    private static readonly float[] _selectedDistSqrScratch = new float[MaxGpuInteractors];
+    private static readonly List<GrassInteractor> _registered = new List<GrassInteractor>(128);
+    private static readonly GrassInteractor[] _selectedScratch = new GrassInteractor[MaxComputeInteractors];
+    private static readonly float[] _selectedDistSqrScratch = new float[MaxComputeInteractors];
 
     public static bool GlobalInteractionEnabled { get; set; } = true;
     public static int RegisteredCount => _registered.Count;
@@ -52,6 +53,50 @@ public static class GrassInteractionManager
         Vector4[] prevPosDest = null,
         GrassInteractor[] selectedInteractorsDest = null)
     {
+        return FillInteractorBuffersInternal(
+            referencePos, MaxGpuInteractors,
+            posRadiusDest, velStrengthDest, shapeParamsDest,
+            legacyFallbackTransform, legacyEnabled, legacyRadius, legacyStrength,
+            prevPosDest, selectedInteractorsDest);
+    }
+
+    /// <summary>
+    /// Seleciona até 128 interatores ativos mais próximos da referência para o pipeline particionado em Compute Shader (Sprint 13, 0 B GC/frame).
+    /// </summary>
+    public static int FillComputeInteractorBuffers(
+        Vector3 referencePos,
+        Vector4[] posRadiusDest,
+        Vector4[] velStrengthDest,
+        Vector4[] shapeParamsDest,
+        Transform legacyFallbackTransform = null,
+        bool legacyEnabled = false,
+        float legacyRadius = 0f,
+        float legacyStrength = 0f,
+        Vector4[] prevPosDest = null,
+        GrassInteractor[] selectedInteractorsDest = null)
+    {
+        return FillInteractorBuffersInternal(
+            referencePos, MaxComputeInteractors,
+            posRadiusDest, velStrengthDest, shapeParamsDest,
+            legacyFallbackTransform, legacyEnabled, legacyRadius, legacyStrength,
+            prevPosDest, selectedInteractorsDest);
+    }
+
+    private static int FillInteractorBuffersInternal(
+        Vector3 referencePos,
+        int maxCapacity,
+        Vector4[] posRadiusDest,
+        Vector4[] velStrengthDest,
+        Vector4[] shapeParamsDest,
+        Transform legacyFallbackTransform,
+        bool legacyEnabled,
+        float legacyRadius,
+        float legacyStrength,
+        Vector4[] prevPosDest,
+        GrassInteractor[] selectedInteractorsDest)
+    {
+        int cap = Mathf.Min(maxCapacity, posRadiusDest != null ? posRadiusDest.Length : 0);
+        if (cap <= 0) return 0;
         int count = 0;
 
         if (GlobalInteractionEnabled && _registered.Count > 0)
@@ -63,7 +108,7 @@ public static class GrassInteractionManager
                     _registered.RemoveAt(i);
             }
 
-            // Seleção top-K (K <= 16) por menor distância ao quadrado à câmera (O(N * K), 0 alocações)
+            // Seleção top-K (K <= cap) por menor distância ao quadrado à câmera (0 alocações)
             for (int i = 0; i < _registered.Count; i++)
             {
                 GrassInteractor inter = _registered[i];
@@ -73,7 +118,7 @@ public static class GrassInteractionManager
                 Vector3 center = inter.WorldCenter;
                 float sqrDist = (center - referencePos).sqrMagnitude;
 
-                if (count < MaxGpuInteractors)
+                if (count < cap)
                 {
                     _selectedScratch[count] = inter;
                     _selectedDistSqrScratch[count] = sqrDist;
@@ -83,7 +128,7 @@ public static class GrassInteractionManager
                 {
                     int worstIdx = 0;
                     float worstDist = _selectedDistSqrScratch[0];
-                    for (int k = 1; k < MaxGpuInteractors; k++)
+                    for (int k = 1; k < cap; k++)
                     {
                         if (_selectedDistSqrScratch[k] > worstDist)
                         {
@@ -107,11 +152,9 @@ public static class GrassInteractionManager
                 Vector3 vel = inter.CurrentVelocity;
                 float speed = vel.magnitude;
                 float speedNorm = Mathf.Clamp01(speed / inter.MaxSpeedReference);
-                // Empurrão direcional proporcional à velocidade (xyz = dir * speedNorm * velocityInfluence)
                 Vector3 velPush = speed > 1e-4f
                     ? (vel / speed) * (speedNorm * inter.VelocityInfluence)
                     : Vector3.zero;
-                // Intensidade efetiva amplificada suavemente pela velocidade (1x parado -> até 1 + 0.65*velInf em movimento)
                 float effStrength = inter.Strength * (1f + speedNorm * inter.VelocityInfluence * 0.65f);
 
                 posRadiusDest[i] = new Vector4(c.x, c.y, c.z, effRadius);
@@ -142,7 +185,6 @@ public static class GrassInteractionManager
             }
         }
 
-        // Compatibilidade 100% preservada: se nenhum GrassInteractor está ativo mas o alvo legado está configurado, inclui-o!
         if (count == 0 && GlobalInteractionEnabled && legacyEnabled && legacyFallbackTransform != null && legacyRadius > 0.0001f && legacyStrength > 0.0001f)
         {
             Vector3 p = legacyFallbackTransform.position;
@@ -156,7 +198,7 @@ public static class GrassInteractionManager
             count = 1;
         }
 
-        for (int i = count; i < MaxGpuInteractors; i++)
+        for (int i = count; i < cap; i++)
         {
             posRadiusDest[i] = new Vector4(0f, -1e6f, 0f, 0f);
             velStrengthDest[i] = Vector4.zero;

@@ -9,6 +9,7 @@ Shader "Grass/IndirectURP"
         _InteractionRadius ("Interaction Radius", Float) = 3.0
         _GrassInteractorCount ("Grass Interactor Count", Float) = 0
         _InteractionBendParams ("Interaction Bend Params (MaxRad, Falloff, RootStiff, Compression)", Vector) = (1.309, 2.0, 0.8, 0.15)
+        _InteractionLodParams ("Interaction LOD Params (FullDist, TrailOnlyDist, MaxDist, FadeWidth)", Vector) = (35.0, 75.0, 110.0, 10.0)
         _GrassTrailMap ("Grass Trail Map (RGBAHalf)", 2D) = "black" {}
         _GrassTrailMapParams ("Grass Trail Map Params (OriginX, OriginZ, InvWorldSize, Strength)", Vector) = (0, 0, 0, 0)
         _EnableInteraction ("Enable Interaction", Float) = 1.0
@@ -150,6 +151,7 @@ Shader "Grass/IndirectURP"
             float _GrassInteractorCount;
             float _ChunkInteractorMask;
             float4 _InteractionBendParams;
+            float4 _InteractionLodParams;
             float4 _GrassTrailMapParams;
 
             float _HasTerrainColorMap;
@@ -584,13 +586,20 @@ Shader "Grass/IndirectURP"
             float interactionMask = 0.0;
 
             #ifdef _GRASS_INTERACTION_ON
-            if (metricDist < 110.0)
+            float interMaxDist = _InteractionLodParams.z > 1.0 ? _InteractionLodParams.z : 110.0;
+            if (metricDist < interMaxDist)
             {
+                float interFullDist = _InteractionLodParams.x > 1.0 ? _InteractionLodParams.x : 35.0;
+                float interFadeW = max(2.0, _InteractionLodParams.w > 0.5 ? _InteractionLodParams.w : 10.0);
+                // LOD de interação com transição suave C1 (evita popping entre contato 3D ao vivo, rastro e repouso)
+                float liveLodWeight = 1.0 - smoothstep(interFullDist - 4.0, interFullDist + 4.0, metricDist);
+                float trailLodWeight = 1.0 - smoothstep(interMaxDist - interFadeW, interMaxDist, metricDist);
+
                 float2 sumBendXZ = float2(0.0, 0.0);
                 float safeFalloff = clamp(_InteractionBendParams.y, 0.5, 5.0);
                 int interCount = min(16, (int)round(_GrassInteractorCount));
                 uint chunkMask = (uint)round(max(0.0, _ChunkInteractorMask));
-                bool skipLiveLoop = (chunkMask == 1048576u); // bit 20: bucket apenas com rastro persistente
+                bool skipLiveLoop = (chunkMask == 1048576u) || (liveLodWeight <= 0.001); // bit 20 ou fora da faixa de contato ao vivo
 
                 if (interCount > 0 && !skipLiveLoop)
                 {
@@ -667,8 +676,10 @@ Shader "Grass/IndirectURP"
                     }
                 }
 
-                // Sprint 12: amostra mapa de rastros persistentes na GPU e aplica recuperação elástica por espécie
-                if (_GrassTrailMapParams.w > 0.001 && _GrassTrailMapParams.z > 1e-6)
+                sumBendXZ *= liveLodWeight;
+
+                // Sprint 12 + 13: amostra mapa de rastros particionado na GPU com LOD suave e recuperação elástica por espécie
+                if (trailLodWeight > 0.001 && _GrassTrailMapParams.w > 0.001 && _GrassTrailMapParams.z > 1e-6)
                 {
                     float2 trailUV = (bladeRootWS.xz - _GrassTrailMapParams.xy) * _GrassTrailMapParams.z;
                     float edgeDist = min(min(trailUV.x, 1.0 - trailUV.x), min(trailUV.y, 1.0 - trailUV.y));
@@ -704,7 +715,7 @@ Shader "Grass/IndirectURP"
 
                             if (abs(totalFactor) >= 0.002)
                             {
-                                float2 trailBendXZ = peakBend * (totalFactor * edgeFade * _GrassTrailMapParams.w);
+                                float2 trailBendXZ = peakBend * (totalFactor * edgeFade * _GrassTrailMapParams.w * trailLodWeight);
                                 // Combina contato ao vivo + rastro elástico sem cancelar a direção ativa
                                 float liveLen = length(sumBendXZ);
                                 float trailLen = length(trailBendXZ);

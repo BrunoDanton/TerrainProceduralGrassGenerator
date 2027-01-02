@@ -148,6 +148,11 @@ public class GrassGenerationController : MonoBehaviour
     [Range(0.3f, 2.5f)] [SerializeField] private float _trailMaxDeformation = GrassTrailMapSystem.DefaultMaxTrailMagnitude;
     [Range(0f, 2.5f)] [SerializeField] private float _trailTrampleRate = GrassTrailMapSystem.DefaultTrampleAccumRate;
 
+    [Header("LOD de Interação (Sprint 13)")]
+    [Range(10f, 100f)] [SerializeField] private float _interactionLodFullDistance = 35f;
+    [Range(20f, 150f)] [SerializeField] private float _interactionLodTrailOnlyDistance = 75f;
+    [Range(30f, 200f)] [SerializeField] private float _interactionLodMaxDistance = 110f;
+
     [Header("Distribuição e Ruído")]
     [SerializeField] private GrassNoiseSpaceMode _noiseSpaceMode = GrassNoiseSpaceMode.NormalizedLegacy;
     [SerializeField] private float _perlinNoiseScale = 0.1f;
@@ -175,6 +180,7 @@ public class GrassGenerationController : MonoBehaviour
     private static readonly int _grassInteractorVelStrengthId = Shader.PropertyToID("_GrassInteractorVelStrength");
     private static readonly int _grassInteractorShapeParamsId = Shader.PropertyToID("_GrassInteractorShapeParams");
     private static readonly int _interactionBendParamsId = Shader.PropertyToID("_InteractionBendParams");
+    private static readonly int _interactionLodParamsId = Shader.PropertyToID("_InteractionLodParams");
     private static readonly int _grassTrailMapId = Shader.PropertyToID("_GrassTrailMap");
     private static readonly int _grassTrailMapParamsId = Shader.PropertyToID("_GrassTrailMapParams");
     private static readonly int _speciesTrailParamsId = Shader.PropertyToID("_GrassSpeciesTrailParams");
@@ -317,6 +323,12 @@ public class GrassGenerationController : MonoBehaviour
     private readonly Vector4[] _speciesTrailParamsBuffer = new Vector4[GrassPaletteLutBuilder.MaxSupportedSpecies];
     private readonly Vector4[] _interactorPrevPosBuffer = new Vector4[GrassInteractionManager.MaxGpuInteractors];
     private readonly GrassInteractor[] _selectedInteractorsBuffer = new GrassInteractor[GrassInteractionManager.MaxGpuInteractors];
+    // Buffers pré-alocados para até 128 interatores no Compute Shader particionado em tiles (0 B GC/frame)
+    private readonly Vector4[] _computePosRadiusBuffer = new Vector4[GrassInteractionManager.MaxComputeInteractors];
+    private readonly Vector4[] _computeVelStrengthBuffer = new Vector4[GrassInteractionManager.MaxComputeInteractors];
+    private readonly Vector4[] _computeShapeParamsBuffer = new Vector4[GrassInteractionManager.MaxComputeInteractors];
+    private readonly Vector4[] _computePrevPosBuffer = new Vector4[GrassInteractionManager.MaxComputeInteractors];
+    private readonly GrassInteractor[] _computeSelectedInteractorsBuffer = new GrassInteractor[GrassInteractionManager.MaxComputeInteractors];
     private bool _hasLegacyMeshesWithoutUV1;
     private int _generationCounter;
     private bool _isIndirectActive;
@@ -389,6 +401,19 @@ public class GrassGenerationController : MonoBehaviour
     public float TrailMapWorldSize => _trailMapWorldSize;
     public float TrailMaxDeformation => _trailMaxDeformation;
     public float TrailTrampleRate => _trailTrampleRate;
+    public float InteractionLodFullDistance => Mathf.Clamp(_interactionLodFullDistance, 10f, 100f);
+    public float InteractionLodTrailOnlyDistance => Mathf.Clamp(_interactionLodTrailOnlyDistance, InteractionLodFullDistance + 5f, 150f);
+    public float InteractionLodMaxDistance => Mathf.Clamp(_interactionLodMaxDistance, InteractionLodTrailOnlyDistance + 5f, 200f);
+    public int ActiveComputeInteractorCount { get; private set; }
+
+    public Vector4 GetInteractionLodParamsVector()
+    {
+        float fullD = InteractionLodFullDistance;
+        float trailD = InteractionLodTrailOnlyDistance;
+        float maxD = InteractionLodMaxDistance;
+        float fadeW = Mathf.Clamp((maxD - trailD) * 0.35f, 4f, 16f);
+        return new Vector4(fullD, trailD, maxD, fadeW);
+    }
 
     public void SetInteractionTrailsEnabled(bool enabled, float trailStrength = -1f)
     {
@@ -2632,8 +2657,9 @@ public class GrassGenerationController : MonoBehaviour
     private void ClearInteractionOnActiveMaterials()
     {
         ActiveInteractorCount = 0;
+        ActiveComputeInteractorCount = 0;
         _indirectRenderer?.SetActiveInteractors(0, null, null);
-        _indirectRenderer?.SetTrailMapState(false, default);
+        _indirectRenderer?.SetTrailMapState(false, default, null, InteractionLodMaxDistance);
         SetVectorOnActiveMaterials(_interactionPosId, DisabledInteractionPos);
         SetFloatOnActiveMaterials(_interactionRadiusId, 0f);
         SetFloatOnActiveMaterials(_grassInteractorCountId, 0f);
@@ -2711,7 +2737,7 @@ public class GrassGenerationController : MonoBehaviour
             SetFloatOnActiveMaterials(_interactionRadiusId, 0f);
         }
 
-        // Atualiza buffer multi-interator (até 16 interatores com formato, velocidade e direção; 0 GC/frame)
+        // Atualiza buffer multi-interator: top-16 para contato 3D imediato no vertex shader + até 128 no Compute particionado (0 GC/frame)
         Camera refCam = GetActiveReferenceCamera();
         Vector3 refPos = refCam != null ? refCam.transform.position : (_playerTransform != null ? _playerTransform.position : transform.position);
         int count = GrassInteractionManager.FillGpuInteractorBuffers(
@@ -2728,7 +2754,20 @@ public class GrassGenerationController : MonoBehaviour
         ActiveInteractorCount = count;
         _indirectRenderer?.SetActiveInteractors(count, _interactorPosRadiusBuffer, _interactorShapeParamsBuffer);
 
-        // Sprint 12.1: atualiza mapa GPU de rastros persistentes com contato vertical 3D e sweep de alta velocidade (0 GC/frame)
+        int computeCount = GrassInteractionManager.FillComputeInteractorBuffers(
+            refPos,
+            _computePosRadiusBuffer,
+            _computeVelStrengthBuffer,
+            _computeShapeParamsBuffer,
+            legacyFallbackTransform: _playerTransform,
+            legacyEnabled: _canInteract,
+            legacyRadius: _interactionRadius,
+            legacyStrength: _interactionStrength,
+            prevPosDest: _computePrevPosBuffer,
+            selectedInteractorsDest: _computeSelectedInteractorsBuffer);
+        ActiveComputeInteractorCount = computeCount;
+
+        // Sprint 13: atualiza mapa GPU particionado em 16×16 tiles para até 128 interatores simultâneos (0 GC/frame)
         if (_enableInteractionTrails)
         {
             float maxRecSec = GetMaxSpeciesRecoveryTimeSeconds();
@@ -2744,24 +2783,26 @@ public class GrassGenerationController : MonoBehaviour
             if (_trailMapSystem.IsInitialized)
             {
                 _trailMapSystem.SetTerrainHeightmap(TerrainInstance, CalculateMaxBladeHeight(), forceRebuild: false, heightmapVersion: _streamingManager.CurrentSnapshotVersion);
-                _trailMapSystem.StepSimulation(refPos, dt, count, _interactorPosRadiusBuffer, _interactorVelStrengthBuffer, _interactorShapeParamsBuffer, _interactorPrevPosBuffer, _selectedInteractorsBuffer);
-                _indirectRenderer?.SetTrailMapState(_trailMapSystem.HasActiveTrails, _trailMapSystem.ActiveTrailWorldBounds);
+                _trailMapSystem.StepSimulation(refPos, dt, computeCount, _computePosRadiusBuffer, _computeVelStrengthBuffer, _computeShapeParamsBuffer, _computePrevPosBuffer, _computeSelectedInteractorsBuffer);
+                _indirectRenderer?.SetTrailMapState(_trailMapSystem.HasActiveTrails, _trailMapSystem.ActiveTrailWorldBounds, _trailMapSystem, InteractionLodMaxDistance);
             }
             else
             {
-                _indirectRenderer?.SetTrailMapState(false, default);
+                _indirectRenderer?.SetTrailMapState(false, default, null, InteractionLodMaxDistance);
             }
         }
         else
         {
-            _indirectRenderer?.SetTrailMapState(false, default);
+            _indirectRenderer?.SetTrailMapState(false, default, null, InteractionLodMaxDistance);
         }
 
         Vector4 bendParams = GetInteractionBendParamsVector();
+        Vector4 lodParams = GetInteractionLodParamsVector();
         Material indMat = _indirectRenderer != null ? _indirectRenderer.IndirectMaterial : null;
         if (indMat != null)
         {
             indMat.SetVector(_interactionBendParamsId, bendParams);
+            indMat.SetVector(_interactionLodParamsId, lodParams);
             indMat.SetFloat(_grassInteractorCountId, count);
             indMat.SetVectorArray(_grassInteractorPosRadiusId, _interactorPosRadiusBuffer);
             indMat.SetVectorArray(_grassInteractorVelStrengthId, _interactorVelStrengthBuffer);
@@ -2771,6 +2812,7 @@ public class GrassGenerationController : MonoBehaviour
         if (indInterMat != null)
         {
             indInterMat.SetVector(_interactionBendParamsId, bendParams);
+            indInterMat.SetVector(_interactionLodParamsId, lodParams);
             indInterMat.SetFloat(_grassInteractorCountId, count);
             indInterMat.SetVectorArray(_grassInteractorPosRadiusId, _interactorPosRadiusBuffer);
             indInterMat.SetVectorArray(_grassInteractorVelStrengthId, _interactorVelStrengthBuffer);

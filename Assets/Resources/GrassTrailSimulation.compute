@@ -1,5 +1,14 @@
 #pragma kernel ClearTrailMap
-#pragma kernel StepTrailMap
+#pragma kernel ScrollTrailMap
+#pragma kernel StepActiveTilesInPlace
+
+struct GrassGpuInteractorData
+{
+    float4 posRadius;    // xyz = worldCenter, w = radius
+    float4 velStrength;  // xyz = velPushDir * speedNorm * inf, w = effectiveStrength
+    float4 shapeParams;  // x = shapeType(0=Sphere,1=Capsule,2=Box), yzw = halfHeight/extents
+    float4 prevPos;      // xyz = prevWorldCenter, w = hasValidPrev
+};
 
 Texture2D<float4> _PrevTrailMap;
 RWTexture2D<float4> _CurrTrailMap;
@@ -7,18 +16,21 @@ RWTexture2D<float4> _CurrTrailMap;
 Texture2D<float> _TerrainHeightmap;
 SamplerState sampler_TerrainHeightmap;
 
+StructuredBuffer<GrassGpuInteractorData> _InteractorsBuffer;
+StructuredBuffer<uint> _ActiveTileIndices;     // lista compacta dos tiles ativos [0..activeTileCount)
+StructuredBuffer<uint2> _TileInteractorSpans;  // (startOffset, count) por tile [0..255]
+StructuredBuffer<uint> _TileInteractorIndices; // índices no _InteractorsBuffer
+
 int2 _Resolution;
 int2 _ScrollTexels;
-float4 _MapWorldParams;     // x=originX, y=originZ, z=worldSize, w=texelWorldSize
-float4 _SimParams;          // x=dt, y=maxTrailMagnitude, z=trampleAccumRate, w=maxExpirySeconds
-float4 _TerrainHeightParams;// x=terrainOriginX, y=terrainOriginZ, z=invTerrainSizeX, w=invTerrainSizeZ
-float4 _TerrainYParams;     // x=terrainOriginY, y=terrainSizeY, z=maxGrassHeight, w=hasHeightmap
+int _TileGridSize;     // ex.: 16 (16x16 tiles)
+int _TileSizeTexels;   // ex.: 32 (32x32 texels por tile)
+int _ActiveTileCount;
 
-int _InteractorCount;
-float4 _InteractorPosRadius[16];
-float4 _InteractorVelStrength[16];
-float4 _InteractorShapeParams[16];
-float4 _InteractorPrevPos[16]; // xyz=prevWorldCenter, w=hasValidPrev
+float4 _MapWorldParams;      // x=originX, y=originZ, z=worldSize, w=texelWorldSize
+float4 _SimParams;           // x=dt, y=maxTrailMagnitude, z=trampleAccumRate, w=maxExpirySeconds
+float4 _TerrainHeightParams; // x=terrainOriginX, y=terrainOriginZ, z=invTerrainSizeX, w=invTerrainSizeZ
+float4 _TerrainYParams;      // x=terrainOriginY, y=terrainSizeY, z=maxGrassHeight, w=hasHeightmap
 
 [numthreads(8, 8, 1)]
 void ClearTrailMap(uint3 id : SV_DispatchThreadID)
@@ -29,25 +41,40 @@ void ClearTrailMap(uint3 id : SV_DispatchThreadID)
 }
 
 [numthreads(8, 8, 1)]
-void StepTrailMap(uint3 id : SV_DispatchThreadID)
+void ScrollTrailMap(uint3 id : SV_DispatchThreadID)
 {
     if ((int)id.x >= _Resolution.x || (int)id.y >= _Resolution.y)
         return;
 
     int2 srcCoord = int2(id.xy) + _ScrollTexels;
-    float4 prev = float4(0.0, 0.0, 0.0, 0.0);
     if (srcCoord.x >= 0 && srcCoord.x < _Resolution.x && srcCoord.y >= 0 && srcCoord.y < _Resolution.y)
-    {
-        prev = _PrevTrailMap[srcCoord];
-    }
+        _CurrTrailMap[id.xy] = _PrevTrailMap[srcCoord];
+    else
+        _CurrTrailMap[id.xy] = float4(0.0, 0.0, 0.0, 0.0);
+}
+
+// Dispatch(tileSizeTexels / 8, tileSizeTexels / 8, activeTileCount)
+// Atualiza APENAS os tiles com interatores ativos ou em recuperação, diretamente in-place (zero custo em tiles ociosos).
+[numthreads(8, 8, 1)]
+void StepActiveTilesInPlace(uint3 id : SV_DispatchThreadID)
+{
+    int listIdx = (int)id.z;
+    if (listIdx >= _ActiveTileCount)
+        return;
+
+    uint tileIdx = _ActiveTileIndices[listIdx];
+    int tileX = (int)(tileIdx % (uint)_TileGridSize);
+    int tileY = (int)(tileIdx / (uint)_TileGridSize);
+
+    int2 px = int2(tileX * _TileSizeTexels + (int)id.x, tileY * _TileSizeTexels + (int)id.y);
+    if (px.x >= _Resolution.x || px.y >= _Resolution.y)
+        return;
 
     float dt = max(0.0, _SimParams.x);
     if (dt <= 1e-6)
-    {
-        // Simulação pausada: preserva estado exatamente sem acumular impactos nem avançar tempo
-        _CurrTrailMap[id.xy] = prev;
         return;
-    }
+
+    float4 prev = _CurrTrailMap[px];
 
     float maxMag = max(0.1, _SimParams.y);
     float trampleRate = max(0.0, _SimParams.z);
@@ -74,105 +101,100 @@ void StepTrailMap(uint3 id : SV_DispatchThreadID)
         age = 0.0;
     }
 
-    float2 worldXZ = _MapWorldParams.xy + (float2(id.xy) + 0.5) * _MapWorldParams.w;
-
-    bool hasHeightmap = _TerrainYParams.w > 0.5;
-    float maxGrassH = max(0.1, _TerrainYParams.z);
-    float groundY = 0.0;
-    if (hasHeightmap)
-    {
-        float2 hUV = saturate((worldXZ - _TerrainHeightParams.xy) * _TerrainHeightParams.zw);
-        float hNorm = _TerrainHeightmap.SampleLevel(sampler_TerrainHeightmap, hUV, 0);
-        groundY = _TerrainYParams.x + hNorm * _TerrainYParams.y;
-    }
+    uint2 span = _TileInteractorSpans[tileIdx];
+    uint spanStart = span.x;
+    uint spanCount = span.y;
 
     float2 sumImpactXZ = float2(0.0, 0.0);
-    int count = min(16, max(0, _InteractorCount));
-
-    [loop]
-    for (int k = 0; k < count; k++)
+    if (spanCount > 0u)
     {
-        float4 pr = _InteractorPosRadius[k];
-        float radius = pr.w;
-        float4 vs = _InteractorVelStrength[k];
-        float strength = vs.w;
-        if (radius <= 0.0001 || strength <= 0.0001)
-            continue;
+        float2 worldXZ = _MapWorldParams.xy + (float2(px) + 0.5) * _MapWorldParams.w;
 
-        float3 currCenter = pr.xyz;
-        float3 evalCenter = currCenter;
-
-        // Varredura contínua prevPos -> currPos (evita rastros descontínuos em alta velocidade; ignora teletransportes > 15 m)
-        float4 prevP = _InteractorPrevPos[k];
-        if (prevP.w > 0.5)
+        bool hasHeightmap = _TerrainYParams.w > 0.5;
+        float maxGrassH = max(0.1, _TerrainYParams.z);
+        float groundY = 0.0;
+        if (hasHeightmap)
         {
-            float3 seg = currCenter - prevP.xyz;
-            float segLenSq = dot(seg, seg);
-            if (segLenSq > 0.0025 && segLenSq <= 225.0)
+            float2 hUV = saturate((worldXZ - _TerrainHeightParams.xy) * _TerrainHeightParams.zw);
+            float hNorm = _TerrainHeightmap.SampleLevel(sampler_TerrainHeightmap, hUV, 0);
+            groundY = _TerrainYParams.x + hNorm * _TerrainYParams.y;
+        }
+
+        [loop]
+        for (uint i = 0u; i < spanCount; i++)
+        {
+            uint interIdx = _TileInteractorIndices[spanStart + i];
+            GrassGpuInteractorData d = _InteractorsBuffer[interIdx];
+            float radius = d.posRadius.w;
+            float strength = d.velStrength.w;
+            if (radius <= 0.0001 || strength <= 0.0001)
+                continue;
+
+            float3 currCenter = d.posRadius.xyz;
+            float3 evalCenter = currCenter;
+
+            // Varredura contínua prevPos -> currPos (ignora teletransportes > 15 m)
+            if (d.prevPos.w > 0.5)
             {
-                float refY = hasHeightmap ? (groundY + maxGrassH * 0.5) : currCenter.y;
-                float3 queryPt = float3(worldXZ.x, refY, worldXZ.y);
-                float tSeg = saturate(dot(queryPt - prevP.xyz, seg) / segLenSq);
-                evalCenter = prevP.xyz + seg * tSeg;
+                float3 seg = currCenter - d.prevPos.xyz;
+                float segLenSq = dot(seg, seg);
+                if (segLenSq > 0.0025 && segLenSq <= 225.0)
+                {
+                    float refY = hasHeightmap ? (groundY + maxGrassH * 0.5) : currCenter.y;
+                    float3 queryPt = float3(worldXZ.x, refY, worldXZ.y);
+                    float tSeg = saturate(dot(queryPt - d.prevPos.xyz, seg) / segLenSq);
+                    evalCenter = d.prevPos.xyz + seg * tSeg;
+                }
             }
+
+            float grassY = hasHeightmap ? clamp(evalCenter.y, groundY, groundY + maxGrassH) : evalCenter.y;
+            float3 grassPos = float3(worldXZ.x, grassY, worldXZ.y);
+            float3 diff3D = grassPos - evalCenter;
+
+            float shapeType = d.shapeParams.x;
+            float dist3D;
+            if (shapeType > 0.5 && shapeType < 1.5)
+            {
+                float halfH = max(0.0, d.shapeParams.y);
+                float clampedY = clamp(diff3D.y, -halfH, halfH);
+                float3 closest = float3(evalCenter.x, evalCenter.y + clampedY, evalCenter.z);
+                dist3D = length(grassPos - closest);
+            }
+            else if (shapeType >= 1.5)
+            {
+                float3 ext = max(float3(0.1, 0.1, 0.1), d.shapeParams.yzw);
+                float3 q = max(float3(0.0, 0.0, 0.0), abs(diff3D) - ext);
+                dist3D = length(q);
+            }
+            else
+            {
+                dist3D = length(diff3D);
+            }
+
+            if (dist3D >= radius)
+                continue;
+
+            float normDist = saturate((radius - dist3D) / radius);
+            float weight = normDist * normDist * strength;
+
+            float2 diffXZ = worldXZ - evalCenter.xz;
+            float lenXZ = length(diffXZ);
+            float2 radialDir = lenXZ > 0.0001 ? (diffXZ / lenXZ) : float2(1.0, 0.0);
+            float2 velDirXZ = d.velStrength.xz;
+            float2 combDir = radialDir + velDirXZ;
+            float combLen = length(combDir);
+            float2 pushDir = combLen > 0.0001 ? (combDir / combLen) : radialDir;
+
+            sumImpactXZ += pushDir * weight;
         }
-
-        // Altura do ponto mais próximo da folha [groundY, groundY + maxGrassH] para contato vertical 3D exato
-        float grassY = hasHeightmap ? clamp(evalCenter.y, groundY, groundY + maxGrassH) : evalCenter.y;
-        float3 grassPos = float3(worldXZ.x, grassY, worldXZ.y);
-        float3 diff3D = grassPos - evalCenter;
-
-        float4 sp = _InteractorShapeParams[k];
-        float shapeType = sp.x;
-
-        float dist3D;
-        if (shapeType > 0.5 && shapeType < 1.5)
-        {
-            // Capsule vertical
-            float halfH = max(0.0, sp.y);
-            float clampedY = clamp(diff3D.y, -halfH, halfH);
-            float3 closest = float3(evalCenter.x, evalCenter.y + clampedY, evalCenter.z);
-            dist3D = length(grassPos - closest);
-        }
-        else if (shapeType >= 1.5)
-        {
-            // Box 3D
-            float3 ext = max(float3(0.1, 0.1, 0.1), sp.yzw);
-            float3 q = max(float3(0.0, 0.0, 0.0), abs(diff3D) - ext);
-            dist3D = length(q);
-        }
-        else
-        {
-            // Sphere 3D
-            dist3D = length(diff3D);
-        }
-
-        if (dist3D >= radius)
-            continue;
-
-        float normDist = saturate((radius - dist3D) / radius);
-        float weight = normDist * normDist * strength;
-
-        float2 diffXZ = worldXZ - evalCenter.xz;
-        float lenXZ = length(diffXZ);
-        float2 radialDir = lenXZ > 0.0001 ? (diffXZ / lenXZ) : float2(1.0, 0.0);
-        float2 velDirXZ = vs.xz;
-        float2 combDir = radialDir + velDirXZ;
-        float combLen = length(combDir);
-        float2 pushDir = combLen > 0.0001 ? (combDir / combLen) : radialDir;
-
-        sumImpactXZ += pushDir * weight;
     }
 
     float impactMag = length(sumImpactXZ);
     if (impactMag > 1e-4)
     {
-        // Preserva parcela ainda ativa do rastro anterior antes de integrar o novo impacto
         float refDecay = hasPrev ? exp(-age / max(1.0, maxExpiry * 0.25)) : 0.0;
         float2 baseBend = bend * refDecay;
 
-        // Integração analítica de 1ª ordem (invariante a FPS): a borda traseira fraca de um objeto
-        // saindo não "desdobra" a vegetação já mais inclinada na mesma direção.
         float targetMag = maxMag * (1.0 - exp(-impactMag / maxMag));
         float2 targetBend = (sumImpactXZ / impactMag) * targetMag;
         float baseMag = length(baseBend);
@@ -180,20 +202,17 @@ void StepTrailMap(uint3 id : SV_DispatchThreadID)
         float bendAlpha = 1.0 - exp(-dt * 10.0);
         bend = baseBend + (desiredBend - baseBend) * bendAlpha;
 
-        // Pulso discreto independente de dt para novo impacto sobre região já em recuperação
         if (hasPrev && age > 0.15)
         {
             float pulse = saturate(impactMag) * 0.15 * saturate(trampleRate);
             trample = trample + (1.0 - trample) * pulse;
         }
 
-        // Acúmulo contínuo de amassamento via ODE exata: 1 - (1 - trample) * exp(-dt * rate * mag)
         float trampleAlpha = 1.0 - exp(-dt * trampleRate * saturate(impactMag));
         trample = saturate(trample + (1.0 - trample) * trampleAlpha);
 
-        // Reinicia o relógio de recuperação a partir do novo estado acumulado
         age = 0.0;
     }
 
-    _CurrTrailMap[id.xy] = float4(bend.x, bend.y, trample, age);
+    _CurrTrailMap[px] = float4(bend.x, bend.y, trample, age);
 }

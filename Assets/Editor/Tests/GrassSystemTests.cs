@@ -7876,7 +7876,8 @@ public class GrassSystemTests
         {
             using var trail = new GrassTrailMapSystem();
             Assert.IsTrue(trail.Initialize(resolutions[i], 128f, 1.25f, 0.65f, 3f));
-            Assert.AreEqual(expectedBytes[i], trail.EstimatedGpuMemoryBytes);
+            Assert.AreEqual(expectedBytes[i], trail.EstimatedTrailMapTexturesBytes);
+            Assert.Greater(trail.EstimatedGpuBuffersBytes, 0L);
             trail.StepSimulation(new Vector3(32f, 0f, 32f), 0.05f, 1, pr, vs, sp);
             Assert.IsTrue(trail.HasActiveTrails);
             Assert.Greater(trail.ActiveTrailAreaM2, 0f);
@@ -8013,6 +8014,98 @@ public class GrassSystemTests
 
             Color afterEdit = trail.ReadTrailPixelForTesting(samplePt);
             Assert.Greater(new Vector2(afterEdit.r, afterEdit.g).magnitude, 0.1f, "Após edição do relevo e invalidação do heightmap, a esfera passa a tocar o solo e gerar rastro.");
+        }
+        finally
+        {
+            CleanupTestTerrain(terrainGo, td, l0, l1);
+        }
+    }
+
+    [Test]
+    public void Sprint13_TilePartitioning_128SimultaneousInteractors_ActiveTilesOnlyAndBufferReuse()
+    {
+        if (!GrassTrailMapSystem.IsPlatformSupported())
+            Assert.Ignore("ComputeShader / R16G16B16A16_SFloat indisponível nesta plataforma.");
+
+        GrassInteractionManager.ClearAllForTesting();
+        GrassInteractionManager.GlobalInteractionEnabled = true;
+
+        List<GameObject> spawned = new List<GameObject>(128);
+        using var trail = new GrassTrailMapSystem();
+
+        try
+        {
+            Assert.IsTrue(trail.Initialize(512, 128f, 1.25f, 0.65f, 6f));
+            Vector3 center = new Vector3(64f, 0f, 64f);
+
+            // 1. Spawna 128 interatores simultâneos distribuídos em uma grade 16×8 na janela [24..104] × [32..96]
+            for (int i = 0; i < 128; i++)
+            {
+                int gx = i % 16;
+                int gz = i / 16;
+                GameObject go = new GameObject($"Sprint13_Inter_{i}");
+                go.transform.position = new Vector3(26f + gx * 5.0f, 0f, 36f + gz * 7.5f);
+                var inter = go.AddComponent<GrassInteractor>();
+                inter.Shape = (GrassInteractorShape)(i % 3);
+                inter.Radius = 1.6f;
+                inter.Strength = 1.8f;
+                inter.SetExternalVelocity(new Vector3(3f, 0f, 1f));
+                spawned.Add(go);
+            }
+
+            Vector4[] pr = new Vector4[GrassInteractionManager.MaxComputeInteractors];
+            Vector4[] vs = new Vector4[GrassInteractionManager.MaxComputeInteractors];
+            Vector4[] sp = new Vector4[GrassInteractionManager.MaxComputeInteractors];
+            Vector4[] prev = new Vector4[GrassInteractionManager.MaxComputeInteractors];
+            GrassInteractor[] sel = new GrassInteractor[GrassInteractionManager.MaxComputeInteractors];
+
+            int count = GrassInteractionManager.FillComputeInteractorBuffers(center, pr, vs, sp, null, false, 0f, 0f, prev, sel);
+            Assert.AreEqual(128, count, "FillComputeInteractorBuffers deve suportar todos os 128 interatores simultâneos.");
+
+            trail.StepSimulation(center, 0.05f, count, pr, vs, sp, prev, sel);
+            Assert.IsTrue(trail.HasActiveTrails);
+            Assert.Greater(trail.ActiveTileCount, 0);
+            Assert.Less(trail.ActiveTileCount, GrassTrailMapSystem.TotalTileCount, "Particionamento em tiles deve ativar apenas os tiles intersectados, não o mapa inteiro.");
+
+            // Confirma que tanto o 1º quanto o 128º interator efetivamente gravaram no mapa GPU!
+            Color firstPx = trail.ReadTrailPixelForTesting(spawned[0].transform.position + new Vector3(0.5f, 0f, 0f));
+            Color lastPx = trail.ReadTrailPixelForTesting(spawned[127].transform.position + new Vector3(0.5f, 0f, 0f));
+            Assert.Greater(new Vector2(firstPx.r, firstPx.g).magnitude, 0.05f, "Primeiro interator deve gravar rastro.");
+            Assert.Greater(new Vector2(lastPx.r, lastPx.g).magnitude, 0.05f, "128º interator também deve gravar rastro simultaneamente.");
+
+            // Consulta espacial por tile rejeita chunk vazio fora da região dos 128 interatores (ex.: canto (4, 4))
+            Bounds emptyCornerChunk = new Bounds(new Vector3(4f, 0f, 4f), new Vector3(6f, 20f, 6f));
+            Assert.IsFalse(trail.IntersectsAnyActiveTile(in emptyCornerChunk), "Consulta por tile deve descartar chunks sem rastros ativos.");
+            Bounds activeChunk = new Bounds(spawned[64].transform.position, new Vector3(8f, 20f, 8f));
+            Assert.IsTrue(trail.IntersectsAnyActiveTile(in activeChunk), "Consulta por tile deve identificar chunks sobre tiles ativos.");
+
+            // Reutilização de buffers: múltiplos passos consecutivos preservam exatamente a mesma memória GPU sem realocar
+            long memBefore = trail.EstimatedGpuMemoryBytes;
+            for (int f = 0; f < 10; f++)
+                trail.StepSimulation(center, 1f / 60f, count, pr, vs, sp, prev, sel);
+            Assert.AreEqual(memBefore, trail.EstimatedGpuMemoryBytes, "Memória dos buffers GPU deve permanecer constante em regime estável.");
+        }
+        finally
+        {
+            for (int i = 0; i < spawned.Count; i++)
+                if (spawned[i] != null) Object.DestroyImmediate(spawned[i]);
+            GrassInteractionManager.ClearAllForTesting();
+        }
+    }
+
+    [Test]
+    public void Sprint13_InteractionLod_ParametersAndDistanceCutoff()
+    {
+        CreateTestTerrain(Vector3.zero, new Vector3(128f, 15f, 128f), out var terrainGo, out _, out var td, out var l0, out var l1);
+        try
+        {
+            GrassGenerationController ctrl = terrainGo.AddComponent<GrassGenerationController>();
+            ctrl.InjectDefaultTestData();
+            Vector4 lodParams = ctrl.GetInteractionLodParamsVector();
+            Assert.Greater(lodParams.x, 0f, "FullDist deve ser > 0.");
+            Assert.Greater(lodParams.y, lodParams.x, "TrailOnlyDist deve ser > FullDist.");
+            Assert.Greater(lodParams.z, lodParams.y, "MaxDist deve ser > TrailOnlyDist.");
+            Assert.GreaterOrEqual(lodParams.w, 4f, "FadeWidth deve garantir transição suave.");
         }
         finally
         {

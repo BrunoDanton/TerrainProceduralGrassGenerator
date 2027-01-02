@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Text;
+using Unity.Profiling;
 using UnityEngine;
 
 /// <summary>
@@ -69,6 +70,9 @@ public class GrassValidationCourse : MonoBehaviour
         public float TrailMapMemoryMiB;
         public float TrailActiveAreaM2;
         public bool TrailRecoveryActive;
+        public int ComputeInteractors;
+        public int ActiveTrailTiles;
+        public long GcAllocBytesFrame;
     }
 
     public struct PercentileSummary
@@ -138,7 +142,8 @@ public class GrassValidationCourse : MonoBehaviour
     private bool _trailsRecoveryCleaned = false;
     private int _benchmarkInteractorCount = 0;
     private bool _freezeCamera = false;
-    private readonly List<GameObject> _benchmarkInteractors = new List<GameObject>(16);
+    private readonly List<GameObject> _benchmarkInteractors = new List<GameObject>(128);
+    private ProfilerRecorder _gcAllocRecorder;
 
     public bool IsRunning => _isRunning;
     public bool IsCompleted => !_isRunning && _samples.Count > 0;
@@ -285,7 +290,7 @@ public class GrassValidationCourse : MonoBehaviour
         course._asyncStreamingOverride = asyncStreamingOverride;
         course._trailsOverride = trailsOverride;
         course._trailsRecoveryOnly = trailsRecoveryOnly;
-        course._benchmarkInteractorCount = Mathf.Clamp(benchmarkInteractors, 0, GrassInteractionManager.MaxGpuInteractors);
+        course._benchmarkInteractorCount = Mathf.Clamp(benchmarkInteractors, 0, GrassInteractionManager.MaxComputeInteractors);
         course._freezeCamera = freezeCamera;
         course.Configure(null, null, warmupFrames: warmup, framesPerSegment: framesPerSeg, outputSubfolder: "devbuild-course", maxInitialSettleFrames: settleCap);
         // A demonstração troca de cena após o bootstrap. Vincule a câmera só na cena solicitada.
@@ -458,8 +463,12 @@ public class GrassValidationCourse : MonoBehaviour
         for (int i = 0; i < _benchmarkInteractors.Count; i++)
         {
             if (_benchmarkInteractors[i] == null) continue;
-            float ringDist = 6f + (i / 4) * 5f;
-            float lateral = ((i % 4) - 1.5f) * 3.5f;
+            // Distribui até 128 interatores em anéis no campo de visão (6 m .. 66 m) para testar contato 3D + tiles + LOD de interação
+            int perRing = _benchmarkInteractors.Count > 16 ? 16 : 4;
+            int ringIdx = i / perRing;
+            int slotInRing = i % perRing;
+            float ringDist = 6f + ringIdx * 7.5f;
+            float lateral = (slotInRing - (perRing - 1) * 0.5f) * 3.8f;
             Vector3 p = camPos + fwd * ringDist + right * lateral;
             float y = _terrain != null ? _terrain.GetPosition().y + _terrain.SampleHeight(p) : 0f;
             _benchmarkInteractors[i].transform.position = new Vector3(p.x, y + 0.5f, p.z);
@@ -476,8 +485,16 @@ public class GrassValidationCourse : MonoBehaviour
         _benchmarkInteractors.Clear();
     }
 
+    private void OnEnable()
+    {
+        if (!_gcAllocRecorder.Valid)
+            _gcAllocRecorder = ProfilerRecorder.StartNew(ProfilerCategory.Memory, "GC Allocated In Frame");
+    }
+
     private void OnDestroy()
     {
+        if (_gcAllocRecorder.Valid)
+            _gcAllocRecorder.Dispose();
         CleanupBenchmarkInteractors();
     }
 
@@ -577,7 +594,10 @@ public class GrassValidationCourse : MonoBehaviour
                 TrailMapResolution = tm != null && tm.IsInitialized ? tm.Resolution : 0,
                 TrailMapMemoryMiB = tm != null && tm.IsInitialized ? (tm.EstimatedGpuMemoryBytes / (1024f * 1024f)) : 0f,
                 TrailActiveAreaM2 = tm != null ? tm.ActiveTrailAreaM2 : 0f,
-                TrailRecoveryActive = tm != null && tm.IsRecoveryOnlyActive
+                TrailRecoveryActive = tm != null && tm.IsRecoveryOnlyActive,
+                ComputeInteractors = _controller != null ? _controller.ActiveComputeInteractorCount : 0,
+                ActiveTrailTiles = tm != null ? tm.ActiveTileCount : 0,
+                GcAllocBytesFrame = _gcAllocRecorder.Valid ? _gcAllocRecorder.LastValue : -1L
             });
         }
 
@@ -661,14 +681,21 @@ public class GrassValidationCourse : MonoBehaviour
 
         CultureInfo inv = CultureInfo.InvariantCulture;
         StringBuilder csv = new StringBuilder(16384);
-        csv.AppendLine("frame,segment,cam_x,cam_y,cam_z,cpu_ms,cpu_valid,gpu_ms,gpu_valid,wall_ms,resident_chunks,visible_chunks,drawn_blades,est_triangles,draw_calls,own_mib,pending_requests,active_interactors,affected_chunks,affected_slices,interaction_buckets,interaction_veg_pct,avg_interactors_per_bucket,trails_enabled,trail_simulation_active,trail_dispatch_count,trail_map_resolution,trail_map_memory_mib,trail_active_area,trail_recovery_active");
+        csv.AppendLine("frame,segment,cam_x,cam_y,cam_z,cpu_ms,cpu_valid,gpu_ms,gpu_valid,wall_ms,resident_chunks,visible_chunks,drawn_blades,est_triangles,draw_calls,own_mib,pending_requests,active_interactors,affected_chunks,affected_slices,interaction_buckets,interaction_veg_pct,avg_interactors_per_bucket,trails_enabled,trail_simulation_active,trail_dispatch_count,trail_map_resolution,trail_map_memory_mib,trail_active_area,trail_recovery_active,compute_interactors,active_trail_tiles,gc_alloc_bytes_frame");
         int maxObservedInteractors = 0;
+        int maxObservedComputeInteractors = 0;
+        int maxActiveTrailTiles = 0;
         int totalTrailDispatches = 0;
         int totalTrailRecoveryFrames = 0;
+        long gcAllocSum = 0L;
+        int gcAllocValidCount = 0;
         for (int i = 0; i < _samples.Count; i++)
         {
             FrameSample s = _samples[i];
             if (s.ActiveInteractors > maxObservedInteractors) maxObservedInteractors = s.ActiveInteractors;
+            if (s.ComputeInteractors > maxObservedComputeInteractors) maxObservedComputeInteractors = s.ComputeInteractors;
+            if (s.ActiveTrailTiles > maxActiveTrailTiles) maxActiveTrailTiles = s.ActiveTrailTiles;
+            if (s.GcAllocBytesFrame >= 0L) { gcAllocSum += s.GcAllocBytesFrame; gcAllocValidCount++; }
             totalTrailDispatches += s.TrailDispatchCount;
             if (s.TrailRecoveryActive) totalTrailRecoveryFrames++;
             string cpuStr = s.HasValidCpuTiming ? s.CpuFrameMs.ToString("F3", inv) : "";
@@ -676,7 +703,7 @@ public class GrassValidationCourse : MonoBehaviour
             string affectedChunksStr = s.AffectedChunksValid ? s.AffectedChunks.ToString(inv) : "N/A";
             csv.AppendFormat(
                 inv,
-                "{0},{1},{2:F3},{3:F3},{4:F3},{5},{6},{7},{8},{9:F3},{10},{11},{12},{13},{14},{15:F3},{16},{17},{18},{19},{20},{21:F2},{22:F2},{23},{24},{25},{26},{27:F2},{28:F1},{29}\n",
+                "{0},{1},{2:F3},{3:F3},{4:F3},{5},{6},{7},{8},{9:F3},{10},{11},{12},{13},{14},{15:F3},{16},{17},{18},{19},{20},{21:F2},{22:F2},{23},{24},{25},{26},{27:F2},{28:F1},{29},{30},{31},{32}\n",
                 s.FrameIndex, s.Segment,
                 s.CameraPosition.x, s.CameraPosition.y, s.CameraPosition.z,
                 cpuStr, s.HasValidCpuTiming ? 1 : 0,
@@ -684,17 +711,19 @@ public class GrassValidationCourse : MonoBehaviour
                 s.WallFrameMs,
                 s.ResidentChunks, s.VisibleChunks, s.DrawnBlades, s.EstimatedTriangles, s.DrawCalls, s.OwnMemoryMiB, s.PendingRequests,
                 s.ActiveInteractors, affectedChunksStr, s.AffectedSlices, s.InteractionBuckets, s.InteractionVegPct, s.AvgInteractorsPerBucket,
-                s.TrailsEnabled ? 1 : 0, s.TrailSimulationActive ? 1 : 0, s.TrailDispatchCount, s.TrailMapResolution, s.TrailMapMemoryMiB, s.TrailActiveAreaM2, s.TrailRecoveryActive ? 1 : 0
+                s.TrailsEnabled ? 1 : 0, s.TrailSimulationActive ? 1 : 0, s.TrailDispatchCount, s.TrailMapResolution, s.TrailMapMemoryMiB, s.TrailActiveAreaM2, s.TrailRecoveryActive ? 1 : 0,
+                s.ComputeInteractors, s.ActiveTrailTiles, s.GcAllocBytesFrame
             );
         }
         File.WriteAllText(Path.Combine(dir, "course-frames.csv"), csv.ToString(), Encoding.UTF8);
 
+        int expectedLive = Mathf.Min(_benchmarkInteractorCount, GrassInteractionManager.MaxGpuInteractors);
         bool interactorCheckValid = _trailsRecoveryOnly
             ? totalTrailRecoveryFrames > 0
-            : (_benchmarkInteractorCount <= 0 || maxObservedInteractors >= _benchmarkInteractorCount);
+            : (_benchmarkInteractorCount <= 0 || (maxObservedInteractors >= expectedLive && maxObservedComputeInteractors >= _benchmarkInteractorCount));
         if (!interactorCheckValid)
         {
-            UnityEngine.Debug.LogError($"[GrassValidationCourse] Benchmark INVÁLIDO: esperado interactors={_benchmarkInteractorCount} (recoveryOnly={_trailsRecoveryOnly}), observado maxInteractors={maxObservedInteractors}, recoveryFrames={totalTrailRecoveryFrames}.");
+            UnityEngine.Debug.LogError($"[GrassValidationCourse] Benchmark INVÁLIDO: esperado interactors={_benchmarkInteractorCount} (recoveryOnly={_trailsRecoveryOnly}), observado live={maxObservedInteractors}, compute={maxObservedComputeInteractors}, recoveryFrames={totalTrailRecoveryFrames}.");
         }
 
         PercentileSummary stats = ComputePercentiles(_samples, _warmupFrames, _settleFramesUsed, _queueAtMeasurementStart, _settleDurationMs);
@@ -711,7 +740,8 @@ public class GrassValidationCourse : MonoBehaviour
             : $"- GPU FrameTiming: `Indisponível (0/{stats.TotalMeasuredSamples} amostras válidas)`");
         summary.AppendLine($"- Frame Wall p50 / p95: `{stats.WallP50:F2} / {stats.WallP95:F2} ms`");
         summary.AppendLine($"- Folhas desenhadas p50: `{stats.DrawnBladesP50:N0}` | Quadros com 0 folhas: `{stats.ZeroBladeFrames}` | Triângulos estimados p50: `{stats.EstimatedTrianglesP50:N0}` | Draw Calls p50: `{stats.DrawCallsP50}` | Pico próprio: `{stats.PeakOwnMiB:F2} MiB` | Fila mín./máx.: `{stats.MinPendingRequests} / {stats.MaxPendingRequests}`");
-        summary.AppendLine($"- Interação & Rastros: max_interactors=`{maxObservedInteractors}` | trail_dispatches=`{totalTrailDispatches}/{_samples.Count}` | trail_recovery_frames=`{totalTrailRecoveryFrames}` | validação=`{(interactorCheckValid ? "VÁLIDA" : "INVÁLIDA")}`");
+        string gcAvgStr = gcAllocValidCount > 0 ? $"{(gcAllocSum / (double)gcAllocValidCount):F0} B/frame" : "N/A";
+        summary.AppendLine($"- Interação & Rastros: max_live=`{maxObservedInteractors}` | max_compute=`{maxObservedComputeInteractors}` | max_active_tiles=`{maxActiveTrailTiles}/{GrassTrailMapSystem.TotalTileCount}` | trail_dispatches=`{totalTrailDispatches}/{_samples.Count}` | trail_recovery_frames=`{totalTrailRecoveryFrames}` | GC_frame_avg=`{gcAvgStr}` | validação=`{(interactorCheckValid ? "VÁLIDA" : "INVÁLIDA")}`");
 
         summary.AppendLine();
         summary.AppendLine("## Quebra por trecho");

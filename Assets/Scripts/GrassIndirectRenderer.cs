@@ -203,6 +203,8 @@ public class GrassIndirectRenderer : IDisposable
     private Vector4[] _activeInteractorShapeParams;
     private bool _hasActiveTrails;
     private Bounds _activeTrailWorldBounds;
+    private GrassTrailMapSystem _trailMapSystem;
+    private float _interactionLodMaxDistance = 110f;
     private const uint TrailOnlyChunkMaskFlag = 1u << 20;
     public int LastInteractionAffectedChunkCount { get; private set; }
     public bool LastInteractionAffectedChunkCountValid { get; private set; }
@@ -228,10 +230,12 @@ public class GrassIndirectRenderer : IDisposable
         _activeInteractorShapeParams = shapeParams;
     }
 
-    public void SetTrailMapState(bool hasActiveTrails, Bounds activeTrailWorldBounds)
+    public void SetTrailMapState(bool hasActiveTrails, Bounds activeTrailWorldBounds, GrassTrailMapSystem trailSystem = null, float interactionLodMaxDistance = 110f)
     {
         _hasActiveTrails = hasActiveTrails;
         _activeTrailWorldBounds = activeTrailWorldBounds;
+        _trailMapSystem = trailSystem;
+        _interactionLodMaxDistance = Mathf.Max(10f, interactionLodMaxDistance);
     }
 
     private GrassInstanceData[] _staging32;
@@ -1167,10 +1171,15 @@ public class GrassIndirectRenderer : IDisposable
 
             int layerOffset = h.IsEnrichmentLayer ? layerStride : 0;
             GpuInstanceBlock blk = _blocks[h.BlockIndex];
-            uint chunkInterMask = _activeInteractorCount > 0
+            float interMaxDistSqr = _interactionLodMaxDistance * _interactionLodMaxDistance;
+            bool withinInterLod = sqrDist <= interMaxDistSqr;
+            uint chunkInterMask = (withinInterLod && _activeInteractorCount > 0)
                 ? GrassInteractionManager.ComputeChunkInteractorMask(h.WorldBounds, _activeInteractorCount, _activeInteractorPosRadius, _activeInteractorShapeParams)
                 : 0u;
-            bool chunkHasTrail = _hasActiveTrails && h.WorldBounds.Intersects(_activeTrailWorldBounds);
+            bool chunkHasTrail = withinInterLod && _hasActiveTrails &&
+                (_trailMapSystem != null
+                    ? _trailMapSystem.IntersectsAnyActiveTile(in h.WorldBounds)
+                    : h.WorldBounds.Intersects(_activeTrailWorldBounds));
             if (chunkInterMask != 0u || chunkHasTrail)
                 LastInteractionAffectedChunkCount++;
 

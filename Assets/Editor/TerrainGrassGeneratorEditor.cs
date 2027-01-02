@@ -35,6 +35,7 @@ public class TerrainGrassGeneratorEditor : Editor
         "_canInteract", "_playerTransform", "_interactionRadius", "_interactionStrength",
         "_interactionMaxBendAngle", "_interactionFalloff", "_interactionRootStiffness", "_interactionCompression",
         "_enableInteractionTrails", "_trailStrength", "_trailMapResolution", "_trailMapWorldSize", "_trailMaxDeformation", "_trailTrampleRate",
+        "_interactionLodFullDistance", "_interactionLodTrailOnlyDistance", "_interactionLodMaxDistance",
         // Distância e qualidade
         "_shouldUseDistanceCulling", "_maxRenderDistance", "_shouldUseFrustumCulling", "_frustumPadding", "_distanceMetric",
         "_useGpuComputeCulling", "_useGpuTerrainOcclusion",
@@ -919,6 +920,11 @@ public class TerrainGrassGeneratorEditor : Editor
                 }
                 EditorGUI.indentLevel--;
             }
+            EditorGUILayout.Space(4);
+            EditorGUILayout.LabelField("LOD de interação (distâncias em metros)", EditorStyles.miniBoldLabel);
+            EditorGUILayout.Slider(serializedObject.FindProperty("_interactionLodFullDistance"), 10f, 100f, new GUIContent("Contato 3D completo até (m)"));
+            EditorGUILayout.Slider(serializedObject.FindProperty("_interactionLodTrailOnlyDistance"), 20f, 150f, new GUIContent("Somente rastros até (m)"));
+            EditorGUILayout.Slider(serializedObject.FindProperty("_interactionLodMaxDistance"), 30f, 200f, new GUIContent("Alcance máximo de interação (m)"));
             EditorGUI.indentLevel--;
         }
     }
@@ -1311,6 +1317,43 @@ public class TerrainGrassGeneratorEditor : Editor
             string report = _controller.BuildDiagnosticReport();
             EditorGUIUtility.systemCopyBuffer = report;
             Debug.Log(report);
+        }
+
+        // Sprint 13: diagnóstico ao vivo de interação, regiões (tiles) afetadas e preview do mapa GPU
+        EditorGUILayout.Space(4);
+        using (new EditorGUILayout.VerticalScope(EditorStyles.helpBox))
+        {
+            EditorGUILayout.LabelField("Diagnóstico de Interação e Rastros (GPU)", EditorStyles.miniBoldLabel);
+            GrassTrailMapSystem tm = _controller.TrailMapSystem;
+            GrassIndirectRenderer ir = _controller.IndirectRenderer;
+            EditorGUILayout.LabelField(
+                $"Objetos: {GrassInteractionManager.RegisteredCount} registrados · {_controller.ActiveComputeInteractorCount} compute (≤128) · {_controller.ActiveInteractorCount} contato 3D (≤16)",
+                EditorStyles.miniLabel);
+            if (ir != null && _controller.IsIndirectActive)
+            {
+                string chkStr = ir.LastInteractionAffectedChunkCountValid ? ir.LastInteractionAffectedChunkCount.ToString() : "N/A";
+                EditorGUILayout.LabelField(
+                    $"Regiões render: {chkStr} chunks · {ir.LastInteractionAffectedSliceCount} slices · {ir.LastInteractionBucketCount}/{ir.LastTotalActiveBucketCount} buckets ({ir.LastInteractionVegetationPercent:F1}% veg.)",
+                    EditorStyles.miniLabel);
+            }
+            if (tm != null && tm.IsInitialized)
+            {
+                EditorGUILayout.LabelField(
+                    $"Tiles GPU: {tm.ActiveTileCount}/{GrassTrailMapSystem.TotalTileCount} ativos ({tm.ActiveContactTileCount} contato · {tm.ActiveRecoveryTileCount} recup.) · Área: {tm.ActiveTrailAreaM2:F0} m²",
+                    EditorStyles.miniLabel);
+                EditorGUILayout.LabelField(
+                    $"Mapa GPU: {tm.Resolution}×{tm.Resolution} ({tm.WorldSizeMeters:F0} m) · Texturas: {tm.EstimatedTrailMapTexturesBytes / (1024f * 1024f):F2} MiB · Buffers: {tm.EstimatedGpuBuffersBytes / 1024f:F1} KiB · Passos: {tm.StepCount}",
+                    EditorStyles.miniLabel);
+                if (tm.CurrentTrailTexture != null)
+                {
+                    Rect previewRect = GUILayoutUtility.GetRect(128f, 128f, GUILayout.ExpandWidth(false));
+                    EditorGUI.DrawPreviewTexture(previewRect, tm.CurrentTrailTexture, null, ScaleMode.ScaleToFit);
+                }
+            }
+            else
+            {
+                EditorGUILayout.LabelField("Mapa de interação GPU: inativo (aguardando Play Mode ou interação).", EditorStyles.miniLabel);
+            }
         }
     }
 

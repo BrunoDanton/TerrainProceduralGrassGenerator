@@ -118,7 +118,7 @@ A sprint 09 depende do amostrador das sprints 03 e 04 e pode começar mesmo se o
 
 ## Módulo 6 · Interação física e dinâmica
 
-O épico [#17](https://github.com/BrunoDanton/TerrainProceduralGrassGenerator/issues/17) começa com a Sprint 11 após a 07.1. A Sprint 12 depende das Sprints 10 e 11. A Sprint 13 mede o custo do conjunto.
+O épico [#17](https://github.com/BrunoDanton/TerrainProceduralGrassGenerator/issues/17) começa com a Sprint 11 após a 07.1. A Sprint 12 depende das Sprints 10 e 11. A Sprint 13 consolida a continuidade dos rastros entre terrenos, otimiza as interações e mede o custo do conjunto.
 
 ### Sprint 11 · Implementar colisão e deformação dinâmica da grama · [#18](https://github.com/BrunoDanton/TerrainProceduralGrassGenerator/issues/18)
 
@@ -138,14 +138,31 @@ O épico [#17](https://github.com/BrunoDanton/TerrainProceduralGrassGenerator/is
 - [x] Anexar testes e capturas com passagem da esfera, impactos repetidos, retirada do objeto e retorno à posição de repouso.
 - **Aceite** — concluído em [docs/validacao/sprint-12/README.md](validacao/sprint-12/README.md) e consolidado na Sprint 12.1 ([docs/validacao/sprint-12-1/README.md](validacao/sprint-12-1/README.md)): **102/102 Edit Mode** e **22/22 Play Mode** aprovados (**`124/124`**), mapa ping-pong GPU `R16G16B16A16_SFloat` (`GrassTrailSimulation.compute` + `GrassTrailMapSystem`, `4,00 MiB`, passo fixo `60 Hz` independente de FPS 30–240, pausa com `0` alteração, contato vertical 3D via heightmap do terreno e varredura contínua `prevPos → currPos`), recuperação elástica amortecida por espécie (`_GrassSpeciesTrailParams[16]`), sequência visual no `CampoMultibioma` (`3,251%` → `3,688%` → `1,798%` → `0,0000%`) e matriz Full HD **A–H** (`1920 × 1080`, `790.896` folhas idênticas): custo ocioso `+0,01 ms`, custo incremental de 1 interator + rastros **`+0,06 ms`** sobre colisão pura (`GPU p50 5,62 ms`, `Wall p95 5,97 ms`), 16 interatores + rastros `Wall p95 7,83 ms` (`0/800` quadros > `16,67 ms`).
 
-### Sprint 13 · Otimizar e validar interações na GPU · [#20](https://github.com/BrunoDanton/TerrainProceduralGrassGenerator/issues/20)
+### Sprint 13 · Continuidade, otimização e escalabilidade das interações na GPU · [#20](https://github.com/BrunoDanton/TerrainProceduralGrassGenerator/issues/20)
 
-- [ ] Processar interações com Compute Shaders e particionamento espacial, limitando o trabalho às regiões afetadas e em recuperação.
-- [ ] Aplicar LOD de interação e verificar continuidade visual nas transições.
-- [ ] Reutilizar buffers e verificar ausência de alocações gerenciadas por quadro em regime estável.
-- [ ] Expor no Inspector diagnóstico de objetos ativos, regiões afetadas e mapa de interação.
-- [ ] Comparar 1, 8, 32, 64 e 128 objetos simultâneos em Development Build Full HD no mesmo percurso, com referência sem interação.
-- [ ] Anexar CSV, CPU/GPU p50 e p95, memória, GC por quadro e capturas com condições de reprodução.
+Repetir a [matriz A–H da Sprint 12.1](validacao/sprint-12-1/README.md) com as últimas correções de trajetória antes de otimizar. Usar essa execução como referência para as etapas abaixo.
+
+#### 1. Continuidade dos rastros e contato com o terreno
+
+- [ ] Manter o histórico da última posição simulada por interator e por mapa. Cruzar a fronteira de dois terrenos nas duas direções e inverter a ordem de atualização dos controladores. Verificar continuidade sem duplicar impactos.
+- [ ] Reiniciar o histórico ao limpar ou desativar rastros e quando um objeto sair da seleção. Deslocar a esfera 8 m enquanto estiver inativa e confirmar que a reativação deixa intacto o trecho percorrido sem contato.
+- [ ] Vincular a textura de alturas a `HeightVersion` e à identidade do `TerrainData`. Atualizar a região afetada por escultura e verificar que pinturas de densidade ou textura não recriam o heightmap.
+- [ ] Testar a esfera jogável em percurso em L. Medir o rastro nos dois segmentos e confirmar ausência de deformação na diagonal, fora do raio de contato. Incluir 90 e 165 FPS e intervalos variáveis no teste de trajetória da Sprint 12.1.
+
+#### 2. Seleção espacial e custo de simulação
+
+- [ ] Aplicar máscaras individuais por chunk nos caminhos de culling por CPU e GPU, incluindo `GrassGpuCulling.compute`. Comparar os interatores selecionados por chunk com uma referência sem descarte espacial.
+- [x] Dividir o mapa em tiles com expiração independente. Limitar os despachos de `GrassTrailSimulation.compute` às regiões de contato e recuperação, preservando os dados válidos ao deslocar a janela. Confirmar zero despachos após a expiração total.
+- [x] Aplicar LOD de interação e verificar continuidade visual nas transições de distância, nas bordas dos tiles e após descarregar e recarregar chunks.
+- [x] Reutilizar buffers e acompanhar a memória ativa e reservada. Expor no Inspector objetos registrados e processados, chunks e tiles ativos, despachos e visualização dos canais de direção, amassamento e idade.
+
+#### 3. Benchmark e critérios de aceite
+
+- [ ] Comparar 0, 1, 4, 8, 16, 32, 64 e 128 objetos simultâneos em Development Build Full HD, com a mesma seed, câmera e percurso. Separar objetos registrados, selecionados e efetivamente processados. Acima do limite atual de 16, identificar explicitamente qualquer descarte ou processamento em lotes.
+- [ ] Comparar mapas de 256², 512² e 1024² texels com a mesma extensão mundial. Repetir com câmera fixa e com objetos móveis durante streaming, incluindo cruzamento de terrenos, teletransporte e recuperação sem contato.
+- [ ] Executar um teste prolongado com voltas repetidas após aquecimento. Verificar estabilização da memória e ausência de alocações gerenciadas por quadro atribuíveis às interações. Usar o Profiler ou um contador calibrado e registrar medições indisponíveis como `N/A`.
+- [ ] Publicar em `docs/validacao/sprint-13/` os CSVs, resultados EditMode e PlayMode, capturas comparáveis e condições de reprodução. Registrar CPU, GPU e Frame Wall p50/p95/p99, quadros acima de 16,67 ms, memória, GC por quadro e contadores de atividade. Invalidar execuções que não exercitem o cenário declarado.
+- **Aceite** — reproduzir a trajetória sem lacunas, diagonais indevidas ou rastros retroativos. Manter a variação média de deformação e amassamento em até 5% frente a 60 FPS. Demonstrar equivalência entre os caminhos de culling, estabilidade de memória e custo incremental de colisão, rastros e recuperação frente à referência.
 
 ## Módulo 7 · Realismo visual e direção artística
 
