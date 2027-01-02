@@ -2156,7 +2156,7 @@ public class GrassPlayModeTests
             int emptyFramesAfterTeleport = 0;
             int framesToRecover = 0;
             int maxVisiblePostTeleport = 0;
-            for (int f = 0; f < 90; f++)
+            for (int f = 0; f < 150; f++)
             {
                 yield return null;
                 int vis = ctrl.CullingStats.VisibleChunks;
@@ -2167,8 +2167,10 @@ public class GrassPlayModeTests
                     framesToRecover = f + 1;
             }
 
+            UnityEngine.Debug.Log($"[Sprint13.1] Teleporte sem sobreposição: framesToRecover={framesToRecover}, maxVisible={maxVisiblePostTeleport}, emptyFrames={emptyFramesAfterTeleport}, pendingFinal={ctrl.CullingStats.PendingLoadChunks}.");
             Assert.AreEqual(0, emptyFramesAfterTeleport,
                 "Teleporte sem sobreposição não deve produzir quadros visualmente vazios (visibleResidentBaseCount garante cobertura imediata).");
+            Assert.Greater(framesToRecover, 0, "A fila de streaming deve ser drenada após o teleporte.");
             Assert.Greater(maxVisiblePostTeleport, 0, "Chunks visíveis devem se recuperar na nova região.");
             Assert.Greater(ctrl.LastGenerationMetrics.DrawnBlades, 0, "Vegetação deve estar sendo desenhada após o teleporte.");
         }

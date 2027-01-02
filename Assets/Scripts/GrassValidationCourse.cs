@@ -207,6 +207,14 @@ public class GrassValidationCourse : MonoBehaviour
     private int _trailResolutionOverride = -1;
     private float _durationTargetSeconds = 0f;
     private readonly Stopwatch _durationTimer = new Stopwatch();
+    private int _drainMaxFrames = 0;
+    private bool _isDrainingAfterCourse = false;
+    private int _drainFramesElapsed = 0;
+    private int _drainInitialQueue = 0;
+    private int _drainFinalQueue = 0;
+    private float _drainDurationMs = 0f;
+    private bool _drainCompleted = false;
+    private readonly Stopwatch _drainTimer = new Stopwatch();
     private bool _trailsRecoveryOnly = false;
     private bool _trailsRecoveryCleaned = false;
     private int _benchmarkInteractorCount = 0;
@@ -306,6 +314,7 @@ public class GrassValidationCourse : MonoBehaviour
         int trailsOverride = -1;
         int trailResOverride = -1;
         float durationTargetSec = 0f;
+        int drainMaxFrames = 0;
         bool trailsRecoveryOnly = false;
         int benchmarkInteractors = 0;
         bool freezeCamera = false;
@@ -344,6 +353,8 @@ public class GrassValidationCourse : MonoBehaviour
                 int.TryParse(args[++i], out trailResOverride);
             else if (string.Equals(args[i], "-courseDurationSeconds", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
                 float.TryParse(args[++i], NumberStyles.Float, CultureInfo.InvariantCulture, out durationTargetSec);
+            else if (string.Equals(args[i], "-courseDrainFrames", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+                int.TryParse(args[++i], out drainMaxFrames);
             else if (string.Equals(args[i], "-trailsRecoveryOnly", StringComparison.OrdinalIgnoreCase))
                 trailsRecoveryOnly = true;
             else if (string.Equals(args[i], "-courseFreezeCamera", StringComparison.OrdinalIgnoreCase))
@@ -366,6 +377,7 @@ public class GrassValidationCourse : MonoBehaviour
         course._trailsOverride = trailsOverride;
         course._trailResolutionOverride = trailResOverride;
         course._durationTargetSeconds = Mathf.Max(0f, durationTargetSec);
+        course._drainMaxFrames = Mathf.Max(0, drainMaxFrames);
         course._trailsRecoveryOnly = trailsRecoveryOnly;
         course._benchmarkInteractorCount = Mathf.Clamp(benchmarkInteractors, 0, GrassInteractionManager.MaxComputeInteractors);
         course._freezeCamera = freezeCamera;
@@ -609,6 +621,34 @@ public class GrassValidationCourse : MonoBehaviour
             return;
         }
 
+        if (_isDrainingAfterCourse)
+        {
+            _drainFramesElapsed++;
+            int pendingNow = _controller != null ? _controller.CullingStats.PendingLoadChunks : 0;
+            int inFlightNow = (_controller != null && _controller.StreamingManager != null)
+                ? _controller.StreamingManager.InFlightAsyncJobCount
+                : 0;
+            if ((pendingNow <= 0 && inFlightNow <= 0) || _drainFramesElapsed >= _drainMaxFrames)
+            {
+                _drainTimer.Stop();
+                _drainFinalQueue = pendingNow;
+                _drainDurationMs = (float)_drainTimer.Elapsed.TotalMilliseconds;
+                _drainCompleted = pendingNow <= 0 && inFlightNow <= 0;
+                _isDrainingAfterCourse = false;
+                _isRunning = false;
+
+                if (!string.IsNullOrEmpty(_cliExportDirectory) || _quitOnComplete)
+                {
+                    ExportCsvAndSummary(_cliExportDirectory);
+                    if (_quitOnComplete)
+                    {
+                        Application.Quit(0);
+                    }
+                }
+            }
+            return;
+        }
+
         if (_stepIndex == 0 && _samples.Count == 0 && _controller != null)
         {
             _queueAtMeasurementStart = _controller.CullingStats.PendingLoadChunks;
@@ -714,10 +754,21 @@ public class GrassValidationCourse : MonoBehaviour
             : (_stepIndex >= _totalSteps);
         if (finished)
         {
-            _isRunning = false;
             _wallTimer.Stop();
             _durationTimer.Stop();
 
+            if (_drainMaxFrames > 0)
+            {
+                _isDrainingAfterCourse = true;
+                _drainFramesElapsed = 0;
+                _drainInitialQueue = _controller != null ? _controller.CullingStats.PendingLoadChunks : 0;
+                _drainFinalQueue = _drainInitialQueue;
+                _drainCompleted = false;
+                _drainTimer.Restart();
+                return;
+            }
+
+            _isRunning = false;
             if (!string.IsNullOrEmpty(_cliExportDirectory) || _quitOnComplete)
             {
                 ExportCsvAndSummary(_cliExportDirectory);
@@ -865,6 +916,10 @@ public class GrassValidationCourse : MonoBehaviour
         summary.AppendLine($"- Folhas desenhadas p50: `{stats.DrawnBladesP50:N0}` | Quadros com 0 folhas: `{stats.ZeroBladeFrames}` | Triângulos estimados p50: `{stats.EstimatedTrianglesP50:N0}` | Draw Calls p50: `{stats.DrawCallsP50}` | Pico próprio: `{stats.PeakOwnMiB:F2} MiB` | Fila mín./máx.: `{stats.MinPendingRequests} / {stats.MaxPendingRequests}`");
         string gcAvgStr = gcAllocValidCount > 0 ? $"{(gcAllocSum / (double)gcAllocValidCount):F0} B/frame" : "N/A";
         summary.AppendLine($"- Interação & Rastros: max_live=`{maxObservedInteractors}` | max_compute=`{maxObservedComputeInteractors}` | max_unique_proc=`{maxUniqueProcessed}` | max_per_tile=`{maxPerTile}` | overflow_tiles=`{maxOverflowTiles}` | discarded_refs=`{maxDiscardedRefs}` | max_active_tiles=`{maxActiveTrailTiles}/{GrassTrailMapSystem.TotalTileCount}` | trail_dispatches=`{totalTrailDispatches}/{_samples.Count}` | GC_frame_avg=`{gcAvgStr}` | validação=`{(interactorCheckValid ? "VÁLIDA" : "INVÁLIDA")}`");
+        if (_drainMaxFrames > 0)
+        {
+            summary.AppendLine($"- Drenagem estacionária pós-percurso: fila_inicial=`{_drainInitialQueue}` -> fila_final=`{_drainFinalQueue}` | quadros=`{_drainFramesElapsed}/{_drainMaxFrames}` | tempo=`{_drainDurationMs:F1} ms` | concluída=`{(_drainCompleted ? "SIM" : "NÃO")}`");
+        }
 
         summary.AppendLine();
         summary.AppendLine("## Quebra por trecho");

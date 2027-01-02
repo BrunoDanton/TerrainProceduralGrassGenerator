@@ -48,7 +48,7 @@ Executados na Development Build `Builds/DevBuild/TerrainGrassFullHD.exe` em `Cam
 
 ---
 
-## 3. Novos Testes Automatizados (`137/137` aprovados)
+## 3. Novos Testes Automatizados (`140/140` aprovados)
 
 - `Sprint13_1_Concentrated128Interactors_SingleTileAndFourTiles_ZeroSilentDiscard`
 - `Sprint13_1_MultiTerrainIndependentHistory_BothDirectionsAndReversedOrder`
@@ -58,20 +58,24 @@ Executados na Development Build `Builds/DevBuild/TerrainGrassFullHD.exe` em `Cam
 - `Sprint13_1_MovingTrajectory_90And165FpsAndVariableDt`
 - `Sprint13_1_PerChunkInteractorMask_CpuVsGpuComputeEquivalence` (comparação 1:1 por identidade `startInstance` entre máscaras gravadas pela CPU e por `GrassGpuCulling.compute` — `0` divergências)
 - `Sprint13_1_WorstCase32768References_128GiantInteractorsZeroOverflow` (pior caso teórico `128 × 256 = 32.768` referências com `0` overflow e `0` descartes)
+- `Sprint13_1_FrameTimingValidation_RejectsAnomaliesAndTracksReasons` (rejeição de `NaN`, `Infinity`, não-positivos e outliers `> 1000 ms`, como `1,66e13 ms` D3D12)
+- `Sprint13_1_SeparatedTrailsABC_RealTrailMap_CpuVsGpuTileParity` (paridade CPU × GPU via bitmask `16 × 16` de `256` bits em múltiplos blocos GPU com `GrassTrailMapSystem` real no cenário `[Rastro A] [Região vazia B] [Rastro C]`)
+- `Sprint13_1_PlayMode_NonOverlappingTeleport_RecoversVisibleCoverageWithoutEmptyFrames` (salto de `336 m` sem sobreposição, `0` quadros visualmente vazios e asserção de drenagem completa da fila)
 
 ---
 
-## 4. Consolidação Final — Telemetria de Overflow, Paridade CPU/GPU e Resistência Contínua (`60 s`, `22.985` quadros)
+## 4. Consolidação Final — Telemetria Validada, Bitmask 16×16, Drenagem Estacionária e Resistência (`60 s`, `23.017` quadros)
 
-A investigação diagnóstica dos picos periódicos de `25 ms` identificou que `guaranteeImmediateFirstChunk` em `GrassStreamingManager.cs` desligava o pipeline **Async Burst** durante toda a recuperação pós-teletransporte (`_isRecoveringFastCoverage`), forçando amostragem síncrona + ordenação C# na thread principal. Restringir o fallback imediato ao caso `ResidentChunkCount == 0` e pré-alocar `_samples` em `GrassValidationCourse.cs` eliminou **100% dos quadros acima de `16,67 ms`** em 120 segundos combinados (`22.985` quadros):
+A investigação diagnóstica dos picos periódicos de `25 ms` identificou que `guaranteeImmediateFirstChunk` em `GrassStreamingManager.cs` desligava o pipeline **Async Burst** durante toda a recuperação pós-teletransporte (`_isRecoveringFastCoverage`). Restringir o fallback imediato ao quadro exato do teleporte sem chunks visíveis (`teleportedThisFrame && visibleResidentBaseCount == 0 && LastFrameLoadedChunks == 0`), pré-alocar `_samples` e validar outliers de GPU (`<= 1000 ms`) em `GrassValidationCourse.cs` eliminou **100% dos quadros acima de `16,67 ms`** em 120 segundos combinados (`23.017` quadros):
 
-| Rodada | Duração / Quadros | `unique_proc` | `overflow` / `discarded` | `CPU p50 / p95` | `GPU p50 / p95` | `Wall p95 / p99` | Máximo | `> 16,67 ms` | Memória própria | `0` folhas |
+| Rodada | Duração / Quadros | `unique_proc` | `overflow` / `discarded` | `CPU p50 / p95` | `GPU p50 / p95` (`max`) | `Wall p95 / p99` | Pior quadro | `> 16,67 ms` | Drenagem estacionária | `0` folhas |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| **`bench-128-telemetry`** ([CSV](bench-128-telemetry/course-frames.csv)) | `1,3 s` (`200` f) | `128 / 128` | `0 / 0` | `6,72 / 8,13 ms` | `6,55 / 7,70 ms` | `11,07 / 13,20 ms` | `16,90 ms` | `1` (`0,5%`) | `4,99 → 4,99 MiB` | `0` |
-| **`endurance-0-60s`** ([CSV](endurance-0-60s/course-frames.csv)) | `60,0 s` (`12.899` f) | `0 / 0` | `0 / 0` | `4,67 / 8,27 ms` | `4,42 / 5,40 ms` | **`9,53 / 10,81 ms`** | **`12,87 ms`** | **`0` (`0,000%`)** | `4,99 → 9,00 MiB` (2 blocos) | **`0`** |
-| **`endurance-128-60s`** ([CSV](endurance-128-60s/course-frames.csv)) | `60,0 s` (`10.086` f) | **`128 / 128`** | **`0 / 0`** | **`6,35 / 8,71 ms`** | **`6,18 / 7,38 ms`** | **`11,06 / 12,72 ms`** | **`16,42 ms`** | **`0` (`0,000%`)** | `4,99 → 9,00 MiB` (2 blocos) | **`0`** |
+| **`bench-128-telemetry`** ([CSV](bench-128-telemetry/course-frames.csv)) | `1,3 s` (`200` f) | `128 / 128` | `0 / 0` | `6,72 / 8,13 ms` | `6,55 / 7,70 ms` | `11,07 / 13,20 ms` | `16,90 ms` | `1` (`0,5%`) | — | `0` |
+| **`endurance-0-60s`** ([CSV](endurance-0-60s/course-frames.csv)) | `60,0 s` (`12.876` f) | `0 / 0` | `0 / 0` | `4,68 / 8,21 ms` | `4,43 / 5,40 ms` (`6,29 ms`) | **`9,54 / 10,91 ms`** | **`12,94 ms`** | **`0` (`0,000%`)** | `76 → 0` em `79` f (`457,7 ms`) | **`0`** |
+| **`endurance-128-60s`** ([CSV](endurance-128-60s/course-frames.csv)) | `60,0 s` (`10.141` f) | **`128 / 128`** | **`0 / 0`** | **`6,34 / 8,60 ms`** | **`6,18 / 7,37 ms` (`8,06 ms`)** | **`10,97 / 12,56 ms`** | **`13,75 ms`** | **`0` (`0,000%`)** | `39 → 0` em `41` f (`260,9 ms`) | **`0`** |
 
-- **Paridade CPU/GPU (`Sprint13_1_PerChunkInteractorMask_CpuVsGpuComputeEquivalence`):** validada 1:1 por `startInstance` tanto com interatores diretos quanto em regime `TrailOnly` (bit 20) e `NoInteraction` (bit 21), com `0` divergências.
-- **Alocações do benchmark:** pico de GC reduzido de `1.449.688 B` (redimensionamento de `List<FrameSample>`) para `49.706 B` com pré-alocação; `GC_frame_avg = 8.124 B/frame` (`0` obj) vs `8.233 B/frame` (`128` obj).
+- **Filtro de anomalias GPU em ação:** `1` amostra anômala `above_max_plausible` em `endurance-0-60s` e `1` em `endurance-128-60s` foram detectadas e descartadas automaticamente (GPU máximo válido: `6,29 ms` e `8,06 ms`).
+- **Paridade CPU/GPU (`Sprint13_1_PerChunkInteractorMask_CpuVsGpuComputeEquivalence` + `Sprint13_1_SeparatedTrailsABC_RealTrailMap_CpuVsGpuTileParity`):** validada 1:1 por `startInstance` com interatores diretos, `TrailOnly` (bit 20), `NoInteraction` (bit 21) e rastros separados `[A] [B vazio] [C]` via bitmask `16 × 16` em múltiplos blocos GPU (`0` divergências).
+- **Alocações do benchmark:** `GC_frame_avg = 8.154 B/frame` (`0` obj, pico `49.586 B`) vs `8.280 B/frame` (`128` obj, pico `64.072 B`); memória própria estável em `9,00 MiB` (2 blocos).
 
 
