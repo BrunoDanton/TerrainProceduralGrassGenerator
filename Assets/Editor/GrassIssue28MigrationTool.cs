@@ -33,7 +33,8 @@ public static class GrassIssue28MigrationTool
         string outDir = Path.GetFullPath(Path.Combine(Application.dataPath, "..", OutputDirRel));
         Directory.CreateDirectory(outDir);
 
-        Scene scene = EditorSceneManager.OpenScene(SampleScenePath, OpenSceneMode.Single);
+        string sourcePath = SampleScenePath;
+        Scene scene = EditorSceneManager.OpenScene(sourcePath, OpenSceneMode.Single);
         if (!scene.IsValid())
         {
             Debug.LogError("[Issue28] Falha ao abrir SampleScene.unity.");
@@ -42,6 +43,14 @@ public static class GrassIssue28MigrationTool
         }
 
         GrassGenerationController ctrl = UnityEngine.Object.FindFirstObjectByType<GrassGenerationController>();
+        if (ctrl != null && ctrl.RenderingMode != GrassRenderingMode.ChunkMeshes && File.Exists(Path.GetFullPath(CompatScenePath)))
+        {
+            // SampleScene já foi migrada: usa ChunkMeshesCompatibility.unity como referência legada
+            sourcePath = CompatScenePath;
+            scene = EditorSceneManager.OpenScene(sourcePath, OpenSceneMode.Single);
+            ctrl = UnityEngine.Object.FindFirstObjectByType<GrassGenerationController>();
+            Debug.Log($"[Issue28] SampleScene já migrada; usando {CompatScenePath} como referência ChunkMeshes.");
+        }
         Terrain terrain = UnityEngine.Object.FindFirstObjectByType<Terrain>();
         Camera cam = Camera.main;
         if (ctrl == null || terrain == null || cam == null)
@@ -100,6 +109,15 @@ public static class GrassIssue28MigrationTool
         }
     }
 
+    /// <summary>
+    /// Proteção de idempotência: só permite criar a cópia de compatibilidade se o arquivo ainda não existir
+    /// e a cena de origem ainda estiver no modo legado ChunkMeshes.
+    /// </summary>
+    public static bool CanCreateCompatibilityCopy(bool compatSceneAlreadyExists, GrassRenderingMode sourceRenderingMode)
+    {
+        return !compatSceneAlreadyExists && sourceRenderingMode == GrassRenderingMode.ChunkMeshes;
+    }
+
     [MenuItem("Tools/Grass Validation/Issue #28 - 2. Create Compatibility Scene & Migrate SampleScene")]
     public static void CreateCompatibilitySceneAndMigrateSampleScene()
     {
@@ -119,18 +137,38 @@ public static class GrassIssue28MigrationTool
             return;
         }
 
-        // 1. Garante cena limpa (sem malhas serializadas) e salva cópia legada em Assets/Scenes/Tests/ChunkMeshesCompatibility.unity
+        // 1. Garante cena limpa (sem malhas serializadas) e só salva ChunkMeshesCompatibility.unity
+        //    se ela ainda não existir E a cena de origem ainda estiver em ChunkMeshes (nunca sobrescreve a referência legada!)
         ctrl.ClearOldGrass();
-        string compatDir = Path.GetDirectoryName(Path.GetFullPath(CompatScenePath));
-        if (!string.IsNullOrEmpty(compatDir)) Directory.CreateDirectory(compatDir);
-
-        if (!EditorSceneManager.SaveScene(scene, CompatScenePath, saveAsCopy: true))
+        string fullCompatPath = Path.GetFullPath(CompatScenePath);
+        bool compatExists = File.Exists(fullCompatPath);
+        if (CanCreateCompatibilityCopy(compatExists, ctrl.RenderingMode))
         {
-            Debug.LogError("[Issue28] Falha ao salvar ChunkMeshesCompatibility.unity.");
-            if (Application.isBatchMode) EditorApplication.Exit(1);
+            string compatDir = Path.GetDirectoryName(fullCompatPath);
+            if (!string.IsNullOrEmpty(compatDir)) Directory.CreateDirectory(compatDir);
+
+            if (!EditorSceneManager.SaveScene(scene, CompatScenePath, saveAsCopy: true))
+            {
+                Debug.LogError("[Issue28] Falha ao salvar ChunkMeshesCompatibility.unity.");
+                if (Application.isBatchMode) EditorApplication.Exit(1);
+                return;
+            }
+            AssetDatabase.ImportAsset(CompatScenePath);
+        }
+        else if (compatExists)
+        {
+            Debug.Log($"[Issue28] {CompatScenePath} já existe; referência legada preservada sem sobrescrita.");
+        }
+        else
+        {
+            Debug.LogWarning($"[Issue28] SampleScene já está em {ctrl.RenderingMode} (não ChunkMeshes); cópia de compatibilidade não foi gerada para evitar sobrescrever referência inválida.");
+        }
+
+        if (ctrl.RenderingMode == GrassRenderingMode.IndirectInstanced && ctrl.EnableProximityStreaming)
+        {
+            Debug.Log("[Issue28] SampleScene já está migrada para IndirectInstanced + Streaming; nenhuma alteração destrutiva aplicada.");
             return;
         }
-        AssetDatabase.ImportAsset(CompatScenePath);
 
         // 2. Migra SampleScene.unity para IndirectInstanced + Compact16Bytes + ProgressiveV2 + Streaming Async Burst
         //    preservando câmera, terreno, luz, seed (1337), espécie, paleta, alcances (95m / fade 50-90m) e material compatível M_Grass!
@@ -178,7 +216,8 @@ public static class GrassIssue28MigrationTool
         string outDir = Path.GetFullPath(Path.Combine(Application.dataPath, "..", OutputDirRel));
         Directory.CreateDirectory(outDir);
 
-        Scene scene = EditorSceneManager.OpenScene(SampleScenePath, OpenSceneMode.Single);
+        string sourcePath = SampleScenePath;
+        Scene scene = EditorSceneManager.OpenScene(sourcePath, OpenSceneMode.Single);
         if (!scene.IsValid())
         {
             Debug.LogError("[Issue28] Falha ao abrir SampleScene.unity.");
@@ -187,6 +226,14 @@ public static class GrassIssue28MigrationTool
         }
 
         GrassGenerationController ctrl = UnityEngine.Object.FindFirstObjectByType<GrassGenerationController>();
+        if (ctrl != null && ctrl.RenderingMode != GrassRenderingMode.ChunkMeshes && File.Exists(Path.GetFullPath(CompatScenePath)))
+        {
+            // SampleScene já foi migrada: usa ChunkMeshesCompatibility.unity como referência legada
+            sourcePath = CompatScenePath;
+            scene = EditorSceneManager.OpenScene(sourcePath, OpenSceneMode.Single);
+            ctrl = UnityEngine.Object.FindFirstObjectByType<GrassGenerationController>();
+            Debug.Log($"[Issue28] SampleScene já migrada; usando {CompatScenePath} como referência ChunkMeshes.");
+        }
         Terrain terrain = UnityEngine.Object.FindFirstObjectByType<Terrain>();
         Camera cam = Camera.main;
         if (ctrl == null || terrain == null || cam == null)

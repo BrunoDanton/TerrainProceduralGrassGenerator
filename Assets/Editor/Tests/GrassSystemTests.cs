@@ -8827,6 +8827,8 @@ public class GrassSystemTests
             Assert.IsNotNull(ctrl.GrassMaterial, "Alternativa compatível (M_Grass / ChunkMeshes) deve permanecer atribuída.");
             Assert.IsNotNull(ctrl.TerrainColorMap, "TerrainColorMap deve permanecer atribuído.");
             Assert.IsNotNull(ctrl.TerrainNormalMap, "TerrainNormalMap deve permanecer atribuído.");
+            Assert.IsNotNull(ctrl.GrassCoverageMap, "GrassCoverageMap deve estar presente e resolvido em disco.");
+            Assert.IsNotNull(ctrl.GrassMeanColorMap, "GrassMeanColorMap deve estar presente e resolvido em disco.");
             Assert.AreEqual(95f, ctrl.MaxRenderDistance, 0.5f, "Alcance visual autoral (95 m) deve ser preservado.");
         }
         finally
@@ -8834,5 +8836,23 @@ public class GrassSystemTests
             if (scene.IsValid())
                 UnityEditor.SceneManagement.EditorSceneManager.CloseScene(scene, true);
         }
+    }
+
+    [Test]
+    public void Issue28_MigrationTool_IdempotencyGuardNeverOverwritesLegacyReference()
+    {
+        Assert.IsTrue(GrassIssue28MigrationTool.CanCreateCompatibilityCopy(false, GrassRenderingMode.ChunkMeshes),
+            "Deve permitir criar cópia apenas quando ainda não existe e a origem é ChunkMeshes.");
+        Assert.IsFalse(GrassIssue28MigrationTool.CanCreateCompatibilityCopy(true, GrassRenderingMode.ChunkMeshes),
+            "Nunca deve sobrescrever ChunkMeshesCompatibility.unity já existente.");
+        Assert.IsFalse(GrassIssue28MigrationTool.CanCreateCompatibilityCopy(false, GrassRenderingMode.IndirectInstanced),
+            "Nunca deve gerar cópia de compatibilidade a partir de uma cena já migrada.");
+        Assert.IsFalse(GrassIssue28MigrationTool.CanCreateCompatibilityCopy(true, GrassRenderingMode.IndirectInstanced),
+            "Reexecução após migração não deve sobrescrever a referência legada.");
+
+        Assert.IsTrue(System.IO.File.Exists(System.IO.Path.GetFullPath("Assets/Generated/GrassMaps/Terrain_GrassCoverageMap.png")),
+            "Terrain_GrassCoverageMap.png deve existir para versionamento limpo.");
+        Assert.IsTrue(System.IO.File.Exists(System.IO.Path.GetFullPath("Assets/Generated/GrassMaps/Terrain_GrassMeanColorMap.png")),
+            "Terrain_GrassMeanColorMap.png deve existir para versionamento limpo.");
     }
 }
