@@ -1537,7 +1537,8 @@ public class GrassIndirectRenderer : IDisposable
                 interactorShapeParams: _activeInteractorShapeParams,
                 interactionMaxDistance: _interactionLodMaxDistance,
                 hasActiveTrails: _hasActiveTrails,
-                activeTrailBounds: _activeTrailWorldBounds);
+                activeTrailBounds: _activeTrailWorldBounds,
+                trailMapSystem: _trailMapSystem);
 
             block.CommandCount = state.TotalCommandSlots;
             LastSubmittedCommandCount += state.TotalCommandSlots;

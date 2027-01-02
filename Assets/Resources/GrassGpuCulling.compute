@@ -72,6 +72,9 @@ float _InteractionMaxDistSqr;
 uint _HasActiveTrails;
 float4 _ActiveTrailBoundsMin;
 float4 _ActiveTrailBoundsMax;
+float4 _TrailTileGridParams; // x = winMinX, y = winMinZ, z = invTileWorldSize, w = useTileMask (> 0.5)
+uint4 _ActiveTrailTileMask0; // bits 0..127 (tiles 0..127)
+uint4 _ActiveTrailTileMask1; // bits 128..255 (tiles 128..255)
 float4 _InteractorPosRadius[16];
 float4 _InteractorShapeParams[16];
 
@@ -133,11 +136,54 @@ uint ComputeChunkInteractorMaskGPU(float3 center, float3 extents, float sqrDist)
 
     if (_HasActiveTrails != 0u)
     {
-        bool intersectsTrail =
-            bMax.x >= _ActiveTrailBoundsMin.x && bMin.x <= _ActiveTrailBoundsMax.x &&
-            bMax.z >= _ActiveTrailBoundsMin.z && bMin.z <= _ActiveTrailBoundsMax.z;
-        if (intersectsTrail)
-            return 1048576u; // bit 20: somente rastros
+        if (_TrailTileGridParams.w > 0.5)
+        {
+            float winMinX = _TrailTileGridParams.x;
+            float winMinZ = _TrailTileGridParams.y;
+            float invTile = _TrailTileGridParams.z;
+            float winSize = 16.0 / max(1e-4, invTile);
+            if (bMax.x >= winMinX && bMin.x <= winMinX + winSize &&
+                bMax.z >= winMinZ && bMin.z <= winMinZ + winSize)
+            {
+                int minTX = clamp((int)floor((bMin.x - winMinX) * invTile), 0, 15);
+                int maxTX = clamp((int)floor((bMax.x - winMinX) * invTile), 0, 15);
+                int minTZ = clamp((int)floor((bMin.z - winMinZ) * invTile), 0, 15);
+                int maxTZ = clamp((int)floor((bMax.z - winMinZ) * invTile), 0, 15);
+
+                [loop]
+                for (int tz = minTZ; tz <= maxTZ; tz++)
+                {
+                    int row = tz * 16;
+                    [loop]
+                    for (int tx = minTX; tx <= maxTX; tx++)
+                    {
+                        uint bitIdx = (uint)(row + tx);
+                        uint wordIdx = bitIdx >> 5u;
+                        uint bitMask = 1u << (bitIdx & 31u);
+                        uint word = 0u;
+                        if (wordIdx == 0u) word = _ActiveTrailTileMask0.x;
+                        else if (wordIdx == 1u) word = _ActiveTrailTileMask0.y;
+                        else if (wordIdx == 2u) word = _ActiveTrailTileMask0.z;
+                        else if (wordIdx == 3u) word = _ActiveTrailTileMask0.w;
+                        else if (wordIdx == 4u) word = _ActiveTrailTileMask1.x;
+                        else if (wordIdx == 5u) word = _ActiveTrailTileMask1.y;
+                        else if (wordIdx == 6u) word = _ActiveTrailTileMask1.z;
+                        else word = _ActiveTrailTileMask1.w;
+
+                        if ((word & bitMask) != 0u)
+                            return 1048576u; // bit 20: somente rastros (tile ativo)
+                    }
+                }
+            }
+        }
+        else
+        {
+            bool intersectsTrail =
+                bMax.x >= _ActiveTrailBoundsMin.x && bMin.x <= _ActiveTrailBoundsMax.x &&
+                bMax.z >= _ActiveTrailBoundsMin.z && bMin.z <= _ActiveTrailBoundsMax.z;
+            if (intersectsTrail)
+                return 1048576u; // bit 20: somente rastros (fallback AABB)
+        }
     }
 
     return 2097152u; // bit 21: sem interação nem rastro

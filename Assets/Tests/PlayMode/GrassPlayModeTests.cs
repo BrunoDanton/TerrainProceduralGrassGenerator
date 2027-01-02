@@ -2108,4 +2108,74 @@ public class GrassPlayModeTests
             GrassInteractionManager.ClearAllForTesting();
         }
     }
+
+    [UnityTest]
+    public IEnumerator Sprint13_1_PlayMode_NonOverlappingTeleport_RecoversVisibleCoverageWithoutEmptyFrames()
+    {
+        CreateSlopedDisplacedTerrain(
+            Vector3.zero,
+            new Vector3(512f, 20f, 512f),
+            out var terrainGo, out var terrain, out var td, out var layers, out var texs);
+
+        GameObject camGo = new GameObject("Sprint13_1_TeleportCam");
+        try
+        {
+            Camera cam = camGo.AddComponent<Camera>();
+            float gy1 = terrain.SampleHeight(new Vector3(80f, 0f, 80f));
+            cam.transform.position = new Vector3(80f, gy1 + 10f, 64f);
+            cam.transform.LookAt(new Vector3(80f, gy1, 96f));
+
+            GrassGenerationController ctrl = terrainGo.AddComponent<GrassGenerationController>();
+            ctrl.InjectDefaultTestData();
+            ctrl.SetReferenceCamera(cam);
+
+            var ctrlType = typeof(GrassGenerationController);
+            const System.Reflection.BindingFlags bf = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
+            ctrlType.GetField("_renderingMode", bf)?.SetValue(ctrl, GrassRenderingMode.IndirectInstanced);
+            ctrlType.GetField("_enableProximityStreaming", bf)?.SetValue(ctrl, true);
+            ctrlType.GetField("_enableAsyncBurstStreaming", bf)?.SetValue(ctrl, true);
+            ctrlType.GetField("_maxRenderDistance", bf)?.SetValue(ctrl, 90f);
+            ctrl.GenerateGrass();
+
+            // 1. Estabiliza cobertura na origem (80, 64)
+            int settle = 0;
+            while (settle < 120 && (ctrl.CullingStats.VisibleChunks == 0 || ctrl.CullingStats.PendingLoadChunks > 0))
+            {
+                yield return null;
+                settle++;
+            }
+            Assert.Greater(ctrl.CullingStats.VisibleChunks, 0, "Deve haver chunks visíveis antes do teleporte.");
+            Assert.Greater(ctrl.LastGenerationMetrics.DrawnBlades, 0, "Deve haver folhas desenhadas antes do teleporte.");
+
+            // 2. Teleporte de ~336 m em Z para região gramada totalmente SEM sobreposição com os chunks residentes anteriores
+            //    (CreateSlopedDisplacedTerrain tem camada 0 de grama em X < 192 m ao longo de todo Z [0..512])
+            float gy2 = terrain.SampleHeight(new Vector3(80f, 0f, 400f));
+            cam.transform.position = new Vector3(80f, gy2 + 10f, 400f);
+            cam.transform.LookAt(new Vector3(80f, gy2, 432f));
+
+            int emptyFramesAfterTeleport = 0;
+            int framesToRecover = 0;
+            int maxVisiblePostTeleport = 0;
+            for (int f = 0; f < 90; f++)
+            {
+                yield return null;
+                int vis = ctrl.CullingStats.VisibleChunks;
+                int drawn = ctrl.LastGenerationMetrics.DrawnBlades;
+                if (vis > maxVisiblePostTeleport) maxVisiblePostTeleport = vis;
+                if (vis == 0 || drawn == 0) emptyFramesAfterTeleport++;
+                if (ctrl.CullingStats.PendingLoadChunks == 0 && vis > 0 && framesToRecover == 0)
+                    framesToRecover = f + 1;
+            }
+
+            Assert.AreEqual(0, emptyFramesAfterTeleport,
+                "Teleporte sem sobreposição não deve produzir quadros visualmente vazios (visibleResidentBaseCount garante cobertura imediata).");
+            Assert.Greater(maxVisiblePostTeleport, 0, "Chunks visíveis devem se recuperar na nova região.");
+            Assert.Greater(ctrl.LastGenerationMetrics.DrawnBlades, 0, "Vegetação deve estar sendo desenhada após o teleporte.");
+        }
+        finally
+        {
+            Object.Destroy(camGo);
+            DestroyTerrainBundle(terrainGo, td, layers, texs);
+        }
+    }
 }

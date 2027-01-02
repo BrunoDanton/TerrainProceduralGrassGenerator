@@ -8594,4 +8594,167 @@ public class GrassSystemTests
         Assert.AreEqual(128, trail.UniqueProcessedInteractorCount);
         Assert.AreEqual(32768, trail.TotalTileReferences);
     }
+
+    [Test]
+    public void Sprint13_1_FrameTimingValidation_RejectsAnomaliesAndTracksReasons()
+    {
+        // Simula o wraparound D3D12 observado no benchmark (16.647.890.000.000 ms), NaN, Infinity, zero e negativo
+        Assert.IsFalse(GrassValidationCourse.TryValidateFrameTimingMs(false, 4.0, out float v0, out string r0));
+        Assert.AreEqual(GrassValidationCourse.TimingRejectNoSample, r0);
+        Assert.Less(v0, 0f);
+
+        Assert.IsFalse(GrassValidationCourse.TryValidateFrameTimingMs(true, double.NaN, out _, out string r1));
+        Assert.AreEqual(GrassValidationCourse.TimingRejectNonFinite, r1);
+
+        Assert.IsFalse(GrassValidationCourse.TryValidateFrameTimingMs(true, double.PositiveInfinity, out _, out string r2));
+        Assert.AreEqual(GrassValidationCourse.TimingRejectNonFinite, r2);
+
+        Assert.IsFalse(GrassValidationCourse.TryValidateFrameTimingMs(true, 0.0, out _, out string r3));
+        Assert.AreEqual(GrassValidationCourse.TimingRejectNonPositive, r3);
+
+        Assert.IsFalse(GrassValidationCourse.TryValidateFrameTimingMs(true, -2.5, out _, out string r4));
+        Assert.AreEqual(GrassValidationCourse.TimingRejectNonPositive, r4);
+
+        Assert.IsFalse(GrassValidationCourse.TryValidateFrameTimingMs(true, 16647890000000.0, out _, out string r5));
+        Assert.AreEqual(GrassValidationCourse.TimingRejectAboveMaxPlausible, r5);
+
+        Assert.IsTrue(GrassValidationCourse.TryValidateFrameTimingMs(true, 5.42, out float vOk, out string rOk));
+        Assert.AreEqual(GrassValidationCourse.TimingRejectNone, rOk);
+        Assert.AreEqual(5.42f, vOk, 1e-4f);
+
+        // ComputePercentiles também deve blindar contra amostras absurdas mesmo se marcadas como HasValidGpuTiming = true
+        var samples = new List<GrassValidationCourse.FrameSample>
+        {
+            new GrassValidationCourse.FrameSample { HasValidGpuTiming = true, GpuFrameMs = 4.0f, WallFrameMs = 5.0f, DrawnBlades = 100 },
+            new GrassValidationCourse.FrameSample { HasValidGpuTiming = true, GpuFrameMs = 6.0f, WallFrameMs = 7.0f, DrawnBlades = 100 },
+            new GrassValidationCourse.FrameSample { HasValidGpuTiming = true, GpuFrameMs = 1.66e13f, WallFrameMs = 6.0f, DrawnBlades = 100, GpuTimingRejectReason = GrassValidationCourse.TimingRejectAboveMaxPlausible },
+            new GrassValidationCourse.FrameSample { HasValidGpuTiming = false, GpuFrameMs = -1f, WallFrameMs = 6.0f, DrawnBlades = 100, GpuTimingRejectReason = GrassValidationCourse.TimingRejectNoSample }
+        };
+        var summary = GrassValidationCourse.ComputePercentiles(samples);
+        Assert.AreEqual(2, summary.ValidGpuSamples);
+        Assert.AreEqual(2, summary.RejectedGpuSamples);
+        Assert.AreEqual(1, summary.RejectedGpuAboveMaxPlausible);
+        Assert.AreEqual(1, summary.RejectedGpuNoSample);
+        Assert.LessOrEqual(summary.GpuP95, 6.1f, "Outlier > 1000 ms não pode contaminar os percentis.");
+    }
+
+    [Test]
+    public void Sprint13_1_SeparatedTrailsABC_RealTrailMap_CpuVsGpuTileParity()
+    {
+        if (!GrassGpuCullingSystem.IsPlatformSupported() || !GrassTrailMapSystem.IsPlatformSupported())
+            Assert.Ignore("ComputeShader ou GrassTrailMapSystem indisponível.");
+
+        CreateTestTerrain(Vector3.zero, new Vector3(128f, 15f, 128f), out var terrainGo, out var terrain, out var td, out var l0, out var l1);
+        GameObject camGo = new GameObject("SepTrailCam");
+        GrassIndirectRenderer renderer = new GrassIndirectRenderer();
+        using var trail = new GrassTrailMapSystem();
+        try
+        {
+            Assert.IsTrue(trail.Initialize(256, 128f, 1.25f, 0.65f, 6f));
+
+            // Câmera elevada vendo toda a faixa [0..128] × [0..128]
+            Camera cam = camGo.AddComponent<Camera>();
+            cam.transform.position = new Vector3(64f, 60f, -20f);
+            cam.transform.LookAt(new Vector3(64f, 0f, 64f));
+
+            var proc = new TerrainDataProcessor();
+            Assert.IsTrue(proc.TryInitialize(terrain));
+            var layers = new List<GrassLayerConfig> { new GrassLayerConfig(0, true) };
+            var species = new List<BladeType> { new BladeType("SepSp", new Vector2(0.05f, 0.5f), 4f, null) };
+            var settings = new GrassDistributionSettings
+            {
+                ChunkSize = 32, GrassDensity = 2, TargetBladesPerSquareMeter = 4f,
+                DistributionMode = GrassDistributionMode.Clumps, DistributionVersion = GrassDistributionVersion.ProgressiveV2,
+                LeafDispersion = 0.2f, MinTextureWeight = 0.1f, NoiseSpaceMode = GrassNoiseSpaceMode.WorldMeters,
+                PerlinWorldScaleMeters = 24f, ClumpingWorldScaleMeters = 12f, MinimumAcceptableNoise = 0f,
+                TerrainNormalBlend = 0.7f, MinScaleMultiplier = 1f, MaxScaleMultiplier = 1f,
+                HasTerrainColorMap = true, Seed = 1319
+            };
+            var lod = new GrassLodSettings();
+            lod.Enabled = true;
+            lod.ApplyPreset(GrassLodPreset.LushField9Bands, 220f, 1f);
+            var sampler = new GrassDistributionSampler(proc, layers, species, settings);
+
+            // Bloco pequeno (2048 instâncias) para forçar múltiplos blocos GPU no mesmo terreno
+            Assert.IsTrue(renderer.Initialize(species, null, 32L * 1024L * 1024L, 2048, GrassInstanceFormat.Compact16Bytes,
+                false, GrassDistributionMode.Clumps, 1f, 1f, 1319, lod));
+
+            var batch = new List<GrassBladeSample>();
+            for (int cx = 0; cx < 4; cx++)
+            {
+                for (int cz = 0; cz < 4; cz++)
+                {
+                    batch.Clear();
+                    sampler.SampleChunkProgressive(cx, cz, 32, 0f, 1f, batch, out Bounds b, out _);
+                    if (batch.Count > 0)
+                        renderer.TryAllocateAndUploadChunk(batch, b, Vector3.zero, 0.7f, false, out _, 0);
+                }
+            }
+            Assert.GreaterOrEqual(renderer.BlockCount, 2, "Teste deve exercitar múltiplos blocos GPU.");
+
+            // Cenário [Rastro ativo A] [Região vazia B] [Rastro ativo C]
+            // A em x=16, z=64 (chunk cx=0, cz=2), C em x=112, z=64 (chunk cx=3, cz=2), região B em x=[32..96] vazia!
+            Vector4[] pr = new Vector4[16], vs = new Vector4[16], sp = new Vector4[16];
+            pr[0] = new Vector4(16f, 0f, 64f, 3.0f);
+            vs[0] = new Vector4(0.5f, 0f, 0f, 1.0f);
+            pr[1] = new Vector4(112f, 0f, 64f, 3.0f);
+            vs[1] = new Vector4(-0.5f, 0f, 0f, 1.0f);
+            trail.StepSimulation(new Vector3(64f, 0f, 64f), 0.05f, 2, pr, vs, sp);
+
+            Assert.IsTrue(trail.HasActiveTrails);
+            // Confirma que a região B está DENTRO da AABB agregada dos rastros, mas NÃO intersecta nenhum tile ativo!
+            Bounds emptyMiddleB = new Bounds(new Vector3(64f, 0f, 64f), new Vector3(24f, 20f, 24f));
+            Assert.IsTrue(trail.ActiveTrailWorldBounds.Intersects(emptyMiddleB), "Região B deve estar dentro da AABB agregada A..C.");
+            Assert.IsFalse(trail.IntersectsAnyActiveTile(in emptyMiddleB), "Região B não deve intersectar nenhum tile ativo.");
+
+            // Sem interatores diretos (somente rastros residuais do GrassTrailMapSystem real!)
+            renderer.SetActiveInteractors(0, pr, sp);
+            renderer.SetTrailMapState(true, trail.ActiveTrailWorldBounds, trail, 220f);
+
+            Bounds worldB = new Bounds(new Vector3(64f, 0f, 64f), new Vector3(140f, 40f, 140f));
+            GrassCullingStats stats = default;
+
+            // CPU Culling
+            renderer.RenderVisibleChunks(cam, true, 220f, true, 2f, worldB, ref stats, lod, false, GrassDistanceMetric.Distance3D, false, false, terrain);
+            var cpuAll = new Dictionary<(int block, uint start), uint>();
+            for (int blk = 0; blk < renderer.BlockCount; blk++)
+            {
+                int n = renderer.ReadActiveCommandsAndMasksForValidation(blk, out var cmds, out var masks);
+                for (int i = 0; i < n; i++)
+                    if (cmds[i].instanceCount > 0)
+                        cpuAll[(blk, cmds[i].startInstance)] = masks[i];
+            }
+
+            // GPU Compute Culling com bitmask 16x16 de tiles reais
+            renderer.RenderVisibleChunks(cam, true, 220f, true, 2f, worldB, ref stats, lod, false, GrassDistanceMetric.Distance3D, true, false, terrain);
+            Assert.IsTrue(renderer.LastFrameUsedGpuCulling);
+            var gpuAll = new Dictionary<(int block, uint start), uint>();
+            for (int blk = 0; blk < renderer.BlockCount; blk++)
+            {
+                int n = renderer.ReadActiveCommandsAndMasksForValidation(blk, out var cmds, out var masks);
+                for (int i = 0; i < n; i++)
+                    if (cmds[i].instanceCount > 0)
+                        gpuAll[(blk, cmds[i].startInstance)] = masks[i];
+            }
+
+            Assert.AreEqual(cpuAll.Count, gpuAll.Count, "Mesmo número de comandos ativos entre CPU e GPU em múltiplos blocos.");
+            int trailOnlyCount = 0, noInterCount = 0;
+            foreach (var kv in cpuAll)
+            {
+                Assert.IsTrue(gpuAll.TryGetValue(kv.Key, out uint gm), $"Faltou comando {kv.Key} na GPU.");
+                Assert.AreEqual(kv.Value, gm, $"Divergência CPU ({kv.Value}) vs GPU ({gm}) em {kv.Key} no cenário A-B-C.");
+                if (kv.Value == (1u << 20)) trailOnlyCount++;
+                else if (kv.Value == (1u << 21)) noInterCount++;
+            }
+
+            Assert.GreaterOrEqual(trailOnlyCount, 2, "Pelo menos os chunks em A e C devem receber TrailOnly (bit 20).");
+            Assert.GreaterOrEqual(noInterCount, 4, "Chunks na região vazia B (dentro da AABB A..C) devem receber NoInteraction (bit 21) em CPU e GPU.");
+        }
+        finally
+        {
+            renderer.ReleaseAllResources();
+            Object.DestroyImmediate(camGo);
+            CleanupTestTerrain(terrainGo, td, l0, l1);
+        }
+    }
 }

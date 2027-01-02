@@ -92,6 +92,47 @@ public class GrassValidationCourse : MonoBehaviour
         public int ChunksUnloaded;
         public int GcGen0Count;
         public int BenchmarkBufferCapacity;
+        public string CpuTimingRejectReason;
+        public string GpuTimingRejectReason;
+    }
+
+    public const double MinPlausibleTimingMs = 0.0001d;
+    public const double MaxPlausibleTimingMs = 1000.0d;
+    public const string TimingRejectNone = "none";
+    public const string TimingRejectNoSample = "no_sample";
+    public const string TimingRejectNonFinite = "non_finite";
+    public const string TimingRejectNonPositive = "non_positive";
+    public const string TimingRejectAboveMaxPlausible = "above_max_plausible";
+
+    public static bool TryValidateFrameTimingMs(bool hasSample, double rawMs, out float validMs, out string rejectReason)
+    {
+        if (!hasSample)
+        {
+            validMs = -1f;
+            rejectReason = TimingRejectNoSample;
+            return false;
+        }
+        if (double.IsNaN(rawMs) || double.IsInfinity(rawMs))
+        {
+            validMs = -1f;
+            rejectReason = TimingRejectNonFinite;
+            return false;
+        }
+        if (rawMs <= MinPlausibleTimingMs)
+        {
+            validMs = -1f;
+            rejectReason = TimingRejectNonPositive;
+            return false;
+        }
+        if (rawMs > MaxPlausibleTimingMs)
+        {
+            validMs = -1f;
+            rejectReason = TimingRejectAboveMaxPlausible;
+            return false;
+        }
+        validMs = (float)rawMs;
+        rejectReason = TimingRejectNone;
+        return true;
     }
 
     public struct PercentileSummary
@@ -105,7 +146,13 @@ public class GrassValidationCourse : MonoBehaviour
         public int MaxPendingRequests;
         public int ZeroBladeFrames;
         public int ValidCpuSamples;
+        public int RejectedCpuSamples;
         public int ValidGpuSamples;
+        public int RejectedGpuSamples;
+        public int RejectedGpuNoSample;
+        public int RejectedGpuNonFinite;
+        public int RejectedGpuNonPositive;
+        public int RejectedGpuAboveMaxPlausible;
         public float CpuP50;
         public float CpuP95;
         public float GpuP50;
@@ -585,11 +632,8 @@ public class GrassValidationCourse : MonoBehaviour
             if (!_trailsRecoveryOnly)
                 UpdateBenchmarkInteractorPositions();
             uint count = FrameTimingManager.GetLatestTimings(1, _frameTimings);
-            bool validCpu = count > 0 && _frameTimings[0].cpuFrameTime > 0.0001d;
-            bool validGpu = count > 0 && _frameTimings[0].gpuFrameTime > 0.0001d;
-
-            float cpuMs = validCpu ? (float)_frameTimings[0].cpuFrameTime : -1f;
-            float gpuMs = validGpu ? (float)_frameTimings[0].gpuFrameTime : -1f;
+            bool validCpu = TryValidateFrameTimingMs(count > 0, count > 0 ? _frameTimings[0].cpuFrameTime : 0d, out float cpuMs, out string cpuRejectReason);
+            bool validGpu = TryValidateFrameTimingMs(count > 0, count > 0 ? _frameTimings[0].gpuFrameTime : 0d, out float gpuMs, out string gpuRejectReason);
 
             CourseSegment seg = (CourseSegment)Mathf.Clamp((_stepIndex % Math.Max(1, _totalSteps)) / Math.Max(1, _framesPerSegment), 0, 4);
             GrassGenerationMetrics m = _controller != null ? _controller.LastGenerationMetrics : default;
@@ -658,7 +702,9 @@ public class GrassValidationCourse : MonoBehaviour
                 ChunksLoaded = sm != null ? sm.LastFrameLoadedChunks : 0,
                 ChunksUnloaded = sm != null ? sm.LastFrameUnloadedChunks : 0,
                 GcGen0Count = GC.CollectionCount(0),
-                BenchmarkBufferCapacity = _samples.Capacity
+                BenchmarkBufferCapacity = _samples.Capacity,
+                CpuTimingRejectReason = cpuRejectReason,
+                GpuTimingRejectReason = gpuRejectReason
             });
         }
 
@@ -746,7 +792,7 @@ public class GrassValidationCourse : MonoBehaviour
 
         CultureInfo inv = CultureInfo.InvariantCulture;
         StringBuilder csv = new StringBuilder(16384);
-        csv.AppendLine("frame,segment,cam_x,cam_y,cam_z,cpu_ms,cpu_valid,gpu_ms,gpu_valid,wall_ms,resident_chunks,visible_chunks,drawn_blades,est_triangles,draw_calls,own_mib,pending_requests,active_interactors,affected_chunks,affected_slices,interaction_buckets,interaction_veg_pct,avg_interactors_per_bucket,trails_enabled,trail_simulation_active,trail_dispatch_count,trail_map_resolution,trail_map_memory_mib,trail_active_area,trail_recovery_active,compute_interactors,active_trail_tiles,gc_alloc_bytes_frame,unique_processed_interactors,overflow_tiles,discarded_tile_references,max_interactors_per_tile,avg_interactors_per_tile,total_tile_references,application_focused,streaming_total_ms,streaming_sampling_ms,streaming_packing_ms,streaming_upload_ms,jobs_in_flight,jobs_completed,jobs_cancelled,uploaded_bytes,chunks_loaded,chunks_unloaded,gc_gen0_count,benchmark_buffer_capacity");
+        csv.AppendLine("frame,segment,cam_x,cam_y,cam_z,cpu_ms,cpu_valid,gpu_ms,gpu_valid,wall_ms,resident_chunks,visible_chunks,drawn_blades,est_triangles,draw_calls,own_mib,pending_requests,active_interactors,affected_chunks,affected_slices,interaction_buckets,interaction_veg_pct,avg_interactors_per_bucket,trails_enabled,trail_simulation_active,trail_dispatch_count,trail_map_resolution,trail_map_memory_mib,trail_active_area,trail_recovery_active,compute_interactors,active_trail_tiles,gc_alloc_bytes_frame,unique_processed_interactors,overflow_tiles,discarded_tile_references,max_interactors_per_tile,avg_interactors_per_tile,total_tile_references,application_focused,streaming_total_ms,streaming_sampling_ms,streaming_packing_ms,streaming_upload_ms,jobs_in_flight,jobs_completed,jobs_cancelled,uploaded_bytes,chunks_loaded,chunks_unloaded,gc_gen0_count,benchmark_buffer_capacity,gpu_reject_reason");
         int maxObservedInteractors = 0;
         int maxObservedComputeInteractors = 0;
         int maxActiveTrailTiles = 0;
@@ -776,7 +822,7 @@ public class GrassValidationCourse : MonoBehaviour
             string affectedChunksStr = s.AffectedChunksValid ? s.AffectedChunks.ToString(inv) : "N/A";
             csv.AppendFormat(
                 inv,
-                "{0},{1},{2:F3},{3:F3},{4:F3},{5},{6},{7},{8},{9:F3},{10},{11},{12},{13},{14},{15:F3},{16},{17},{18},{19},{20},{21:F2},{22:F2},{23},{24},{25},{26},{27:F2},{28:F1},{29},{30},{31},{32},{33},{34},{35},{36},{37:F2},{38},{39},{40:F3},{41:F3},{42:F3},{43:F3},{44},{45},{46},{47},{48},{49},{50},{51}\n",
+                "{0},{1},{2:F3},{3:F3},{4:F3},{5},{6},{7},{8},{9:F3},{10},{11},{12},{13},{14},{15:F3},{16},{17},{18},{19},{20},{21:F2},{22:F2},{23},{24},{25},{26},{27:F2},{28:F1},{29},{30},{31},{32},{33},{34},{35},{36},{37:F2},{38},{39},{40:F3},{41:F3},{42:F3},{43:F3},{44},{45},{46},{47},{48},{49},{50},{51},{52}\n",
                 s.FrameIndex, s.Segment,
                 s.CameraPosition.x, s.CameraPosition.y, s.CameraPosition.z,
                 cpuStr, s.HasValidCpuTiming ? 1 : 0,
@@ -788,7 +834,8 @@ public class GrassValidationCourse : MonoBehaviour
                 s.ComputeInteractors, s.ActiveTrailTiles, s.GcAllocBytesFrame,
                 s.UniqueProcessedInteractors, s.OverflowTiles, s.DiscardedTileReferences, s.MaxInteractorsPerTile, s.AvgInteractorsPerTile, s.TotalTileReferences,
                 s.ApplicationFocused ? 1 : 0, s.StreamingTotalMs, s.StreamingSamplingMs, s.StreamingPackingMs, s.StreamingUploadMs,
-                s.JobsInFlight, s.JobsCompleted, s.JobsCancelled, s.UploadedBytes, s.ChunksLoaded, s.ChunksUnloaded, s.GcGen0Count, s.BenchmarkBufferCapacity
+                s.JobsInFlight, s.JobsCompleted, s.JobsCancelled, s.UploadedBytes, s.ChunksLoaded, s.ChunksUnloaded, s.GcGen0Count, s.BenchmarkBufferCapacity,
+                string.IsNullOrEmpty(s.GpuTimingRejectReason) ? TimingRejectNone : s.GpuTimingRejectReason
             );
         }
         File.WriteAllText(Path.Combine(dir, "course-frames.csv"), csv.ToString(), Encoding.UTF8);
@@ -812,8 +859,8 @@ public class GrassValidationCourse : MonoBehaviour
             ? $"- CPU FrameTiming p50 / p95: `{stats.CpuP50:F2} / {stats.CpuP95:F2} ms` (`{stats.ValidCpuSamples}/{stats.TotalMeasuredSamples}` amostras válidas)"
             : $"- CPU FrameTiming: `Indisponível (0/{stats.TotalMeasuredSamples} amostras válidas)`");
         summary.AppendLine(stats.ValidGpuSamples > 0
-            ? $"- GPU FrameTiming p50 / p95 (sem ReadPixels): `{stats.GpuP50:F2} / {stats.GpuP95:F2} ms` (`{stats.ValidGpuSamples}/{stats.TotalMeasuredSamples}` amostras válidas)"
-            : $"- GPU FrameTiming: `Indisponível (0/{stats.TotalMeasuredSamples} amostras válidas)`");
+            ? $"- GPU FrameTiming p50 / p95 (sem ReadPixels): `{stats.GpuP50:F2} / {stats.GpuP95:F2} ms` (`{stats.ValidGpuSamples}/{stats.TotalMeasuredSamples}` válidas; rejeitadas=`{stats.RejectedGpuSamples}` [no_sample=`{stats.RejectedGpuNoSample}`, non_finite=`{stats.RejectedGpuNonFinite}`, non_positive=`{stats.RejectedGpuNonPositive}`, above_max=`{stats.RejectedGpuAboveMaxPlausible}`])"
+            : $"- GPU FrameTiming: `Indisponível (0/{stats.TotalMeasuredSamples} válidas; rejeitadas={stats.RejectedGpuSamples})`");
         summary.AppendLine($"- Frame Wall p50 / p95: `{stats.WallP50:F2} / {stats.WallP95:F2} ms`");
         summary.AppendLine($"- Folhas desenhadas p50: `{stats.DrawnBladesP50:N0}` | Quadros com 0 folhas: `{stats.ZeroBladeFrames}` | Triângulos estimados p50: `{stats.EstimatedTrianglesP50:N0}` | Draw Calls p50: `{stats.DrawCallsP50}` | Pico próprio: `{stats.PeakOwnMiB:F2} MiB` | Fila mín./máx.: `{stats.MinPendingRequests} / {stats.MaxPendingRequests}`");
         string gcAvgStr = gcAllocValidCount > 0 ? $"{(gcAllocSum / (double)gcAllocValidCount):F0} B/frame" : "N/A";
@@ -878,10 +925,29 @@ public class GrassValidationCourse : MonoBehaviour
         for (int i = 0; i < n; i++)
         {
             FrameSample s = samples[i];
-            if (s.HasValidCpuTiming && s.CpuFrameMs > 0f)
+            if (s.HasValidCpuTiming && !float.IsNaN(s.CpuFrameMs) && !float.IsInfinity(s.CpuFrameMs) &&
+                s.CpuFrameMs > (float)MinPlausibleTimingMs && s.CpuFrameMs <= (float)MaxPlausibleTimingMs)
+            {
                 validCpu.Add(s.CpuFrameMs);
-            if (s.HasValidGpuTiming && s.GpuFrameMs > 0f)
+            }
+            else
+            {
+                res.RejectedCpuSamples++;
+            }
+
+            if (s.HasValidGpuTiming && !float.IsNaN(s.GpuFrameMs) && !float.IsInfinity(s.GpuFrameMs) &&
+                s.GpuFrameMs > (float)MinPlausibleTimingMs && s.GpuFrameMs <= (float)MaxPlausibleTimingMs)
+            {
                 validGpu.Add(s.GpuFrameMs);
+            }
+            else
+            {
+                res.RejectedGpuSamples++;
+                if (s.GpuTimingRejectReason == TimingRejectNoSample) res.RejectedGpuNoSample++;
+                else if (s.GpuTimingRejectReason == TimingRejectNonFinite || float.IsNaN(s.GpuFrameMs) || float.IsInfinity(s.GpuFrameMs)) res.RejectedGpuNonFinite++;
+                else if (s.GpuTimingRejectReason == TimingRejectAboveMaxPlausible || s.GpuFrameMs > (float)MaxPlausibleTimingMs) res.RejectedGpuAboveMaxPlausible++;
+                else res.RejectedGpuNonPositive++;
+            }
 
             wall[i] = s.WallFrameMs;
             blades[i] = s.DrawnBlades;

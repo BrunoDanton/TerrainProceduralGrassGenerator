@@ -115,6 +115,7 @@ public sealed class GrassTrailMapSystem : IDisposable
     private readonly bool[] _interactorProcessedFlag = new bool[MaxComputeInteractors];
 
     private readonly bool[] _localTileHasRecovery = new bool[TotalTileCount];
+    private readonly uint[] _activeTileBitmask = new uint[8]; // 256 bits (16x16 tiles locais) compartilhado CPU <-> GPU Culling
     private readonly uint[] _activeTileIndicesStaging = new uint[TotalTileCount];
     private readonly TileSpanGpu[] _tileSpansStaging = new TileSpanGpu[TotalTileCount];
     private readonly uint[] _tileInteractorIndicesStaging = new uint[TileIndexBufferCapacity];
@@ -368,8 +369,10 @@ public sealed class GrassTrailMapSystem : IDisposable
 
         _worldTileExpiries.Clear();
         _perMapHistory.Clear();
+        Array.Clear(_activeTileBitmask, 0, 8);
         _historyGeneration++;
         Array.Clear(_localTileHasRecovery, 0, TotalTileCount);
+        Array.Clear(_activeTileBitmask, 0, 8);
         _hasActiveTrails = false;
         _hasActiveTrailBounds = false;
         _secondsSinceLastStamp = 0f;
@@ -387,25 +390,56 @@ public sealed class GrassTrailMapSystem : IDisposable
     }
 
     /// <summary>
-    /// Consulta espacial O(1) por grade de tiles em coordenadas mundiais:
-    /// retorna true somente se worldBounds intersectar ao menos um tile mundial com rastro ativo.
+    /// Copia o bitmask 16x16 (256 bits) de tiles ativos na janela corrente para o GPU Compute Culling
+    /// (zero alocação GC, garante paridade exata por tile entre CPU e GPU inclusive em rastros separados).
+    /// </summary>
+    public void CopyActiveTileMaskForGpu(int[] mask0, int[] mask1, out Vector4 tileGridParams)
+    {
+        if (!_isInitialized || !_hasActiveTrails || _activeTileCount <= 0)
+        {
+            for (int i = 0; i < 4; i++) { mask0[i] = 0; mask1[i] = 0; }
+            tileGridParams = Vector4.zero;
+            return;
+        }
+        for (int i = 0; i < 4; i++)
+        {
+            mask0[i] = unchecked((int)_activeTileBitmask[i]);
+            mask1[i] = unchecked((int)_activeTileBitmask[i + 4]);
+        }
+        tileGridParams = new Vector4(_worldOriginXZ.x, _worldOriginXZ.y, 1f / Mathf.Max(0.01f, _tileWorldSize), 1f);
+    }
+
+    /// <summary>
+    /// Consulta espacial O(1) pelo bitmask 16x16 de tiles ativos na janela corrente:
+    /// retorna true somente se worldBounds intersectar ao menos um tile com rastro ativo.
+    /// Usa exatamente a mesma aritmética que GrassGpuCulling.compute (paridade CPU/GPU 100%).
     /// </summary>
     public bool IntersectsAnyActiveTile(in Bounds worldBounds)
     {
-        if (!_isInitialized || !_hasActiveTrails || _worldTileExpiries.Count == 0)
+        if (!_isInitialized || !_hasActiveTrails || _activeTileCount <= 0)
+            return false;
+
+        float winMinX = _worldOriginXZ.x;
+        float winMinZ = _worldOriginXZ.y;
+        float winMaxX = winMinX + _worldSizeMeters;
+        float winMaxZ = winMinZ + _worldSizeMeters;
+        if (worldBounds.max.x < winMinX || worldBounds.min.x > winMaxX ||
+            worldBounds.max.z < winMinZ || worldBounds.min.z > winMaxZ)
             return false;
 
         float invTile = 1f / Mathf.Max(0.01f, _tileWorldSize);
-        int minTX = Mathf.FloorToInt(worldBounds.min.x * invTile);
-        int maxTX = Mathf.FloorToInt(worldBounds.max.x * invTile);
-        int minTZ = Mathf.FloorToInt(worldBounds.min.z * invTile);
-        int maxTZ = Mathf.FloorToInt(worldBounds.max.z * invTile);
+        int minTX = Mathf.Clamp(Mathf.FloorToInt((worldBounds.min.x - winMinX) * invTile), 0, TileGridSize - 1);
+        int maxTX = Mathf.Clamp(Mathf.FloorToInt((worldBounds.max.x - winMinX) * invTile), 0, TileGridSize - 1);
+        int minTZ = Mathf.Clamp(Mathf.FloorToInt((worldBounds.min.z - winMinZ) * invTile), 0, TileGridSize - 1);
+        int maxTZ = Mathf.Clamp(Mathf.FloorToInt((worldBounds.max.z - winMinZ) * invTile), 0, TileGridSize - 1);
 
         for (int tz = minTZ; tz <= maxTZ; tz++)
         {
+            int row = tz * TileGridSize;
             for (int tx = minTX; tx <= maxTX; tx++)
             {
-                if (_worldTileExpiries.ContainsKey(new WorldTileKey { TX = tx, TZ = tz }))
+                int bitIdx = row + tx;
+                if ((_activeTileBitmask[bitIdx >> 5] & (1u << (bitIdx & 31))) != 0u)
                     return true;
             }
         }
@@ -690,6 +724,7 @@ public sealed class GrassTrailMapSystem : IDisposable
             int recoveryTiles = 0;
             bool hasBounds = false;
             Bounds tightBounds = default;
+            Array.Clear(_activeTileBitmask, 0, 8);
 
             for (int t = 0; t < TotalTileCount; t++)
             {
@@ -715,6 +750,7 @@ public sealed class GrassTrailMapSystem : IDisposable
 
                 if (granted > 0 || _localTileHasRecovery[t])
                 {
+                    _activeTileBitmask[t >> 5] |= (1u << (t & 31));
                     _activeTileIndicesStaging[activeCount++] = (uint)t;
                     if (granted > 0) contactTiles++;
                     else recoveryTiles++;
@@ -939,6 +975,7 @@ public sealed class GrassTrailMapSystem : IDisposable
         ReleaseHeightmapTexture();
         _worldTileExpiries.Clear();
         _perMapHistory.Clear();
+        Array.Clear(_activeTileBitmask, 0, 8);
         _cachedTerrain = null;
         _cachedTerrainData = null;
         _cachedHeightmapVersion = 0u;

@@ -712,6 +712,7 @@ public class GrassStreamingManager
         _pendingRequests.Clear();
         int currentToken = _generationToken;
         bool anyVisibleBaseUnloaded = false;
+        int visibleResidentBaseCount = 0;
 
         for (int cx = minCX; cx <= maxCX; cx++)
         {
@@ -733,6 +734,11 @@ public class GrassStreamingManager
                     continue;
 
                 bool isPreloadZone = sqrDist > drawSqr;
+                if (!isPreloadZone && state == ChunkResidencyState.Resident &&
+                    (!hasFrustum || GeometryUtility.TestPlanesAABB(frustumPlanes, _gridSlots[slotIdx].PermanentCellBounds)))
+                {
+                    visibleResidentBaseCount++;
+                }
                 int targetLod;
                 if (!useResidentLod)
                 {
@@ -872,9 +878,10 @@ public class GrassStreamingManager
         int rowsPerSlice = ComputeAdaptiveRowsPerSlice();
         int nextPendingIndex = 0;
 
-        // No frame de teleporte sem nenhum chunk residente, garante ao menos 1 chunk base leve imediato
-        // sem jamais desligar o pipeline Async Burst durante toda a recuperação (_isRecoveringFastCoverage)!
-        bool guaranteeImmediateFirstChunk = (teleportedThisFrame || _isRecoveringFastCoverage) && ResidentChunkCount == 0 && LastFrameLoadedChunks == 0;
+        // No frame exato de teleporte sem nenhum chunk residente visível no frustum/alcance atual
+        // (inclusive quando há chunks antigos residentes fora da visão), garante 1 chunk base leve imediato
+        // sem jamais desligar o pipeline Async Burst nos quadros seguintes de recuperação!
+        bool guaranteeImmediateFirstChunk = teleportedThisFrame && visibleResidentBaseCount == 0 && LastFrameLoadedChunks == 0;
         bool asyncBurstActive = IsAsyncBurstEnabled && isProgressiveV2;
 
         // 4a. Gerencia jobs assíncronos em voo: descarta apenas por token global, ProfileVersion global ou saída de alcance

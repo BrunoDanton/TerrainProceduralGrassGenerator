@@ -125,6 +125,9 @@ public sealed class GrassGpuCullingSystem : IDisposable
     private static readonly int _hasActiveTrailsId = Shader.PropertyToID("_HasActiveTrails");
     private static readonly int _activeTrailBoundsMinId = Shader.PropertyToID("_ActiveTrailBoundsMin");
     private static readonly int _activeTrailBoundsMaxId = Shader.PropertyToID("_ActiveTrailBoundsMax");
+    private static readonly int _trailTileGridParamsId = Shader.PropertyToID("_TrailTileGridParams");
+    private static readonly int _activeTrailTileMask0Id = Shader.PropertyToID("_ActiveTrailTileMask0");
+    private static readonly int _activeTrailTileMask1Id = Shader.PropertyToID("_ActiveTrailTileMask1");
     private static readonly int _interactorPosRadiusId = Shader.PropertyToID("_InteractorPosRadius");
     private static readonly int _interactorShapeParamsId = Shader.PropertyToID("_InteractorShapeParams");
     private static readonly int _bucketWriteCountersId = Shader.PropertyToID("_BucketWriteCounters");
@@ -157,6 +160,8 @@ public sealed class GrassGpuCullingSystem : IDisposable
     private readonly List<BlockGpuState> _blockStates = new List<BlockGpuState>(16);
     private readonly Vector4[] _frustumPlanesVec = new Vector4[6];
     private readonly Vector4[] _lodBandParamsVec = new Vector4[GrassLodSettings.MaxSupportedBands];
+    private readonly int[] _trailTileMask0 = new int[4];
+    private readonly int[] _trailTileMask1 = new int[4];
     private Texture2D _terrainHeightTex;
     private Terrain _cachedOcclusionTerrain;
     private Vector3 _terrainWorldPos;
@@ -509,7 +514,8 @@ public sealed class GrassGpuCullingSystem : IDisposable
         Vector4[] interactorShapeParams = null,
         float interactionMaxDistance = 110f,
         bool hasActiveTrails = false,
-        Bounds activeTrailBounds = default)
+        Bounds activeTrailBounds = default,
+        GrassTrailMapSystem trailMapSystem = null)
     {
         if (!IsReady || state == null || state.CandidateCount <= 0 || state.TotalCommandSlots <= 0)
             return;
@@ -579,6 +585,17 @@ public sealed class GrassGpuCullingSystem : IDisposable
         _computeShader.SetInt(_hasActiveTrailsId, hasActiveTrails ? 1 : 0);
         _computeShader.SetVector(_activeTrailBoundsMinId, hasActiveTrails ? (Vector4)activeTrailBounds.min : Vector4.zero);
         _computeShader.SetVector(_activeTrailBoundsMaxId, hasActiveTrails ? (Vector4)activeTrailBounds.max : Vector4.zero);
+        if (hasActiveTrails && trailMapSystem != null)
+        {
+            trailMapSystem.CopyActiveTileMaskForGpu(_trailTileMask0, _trailTileMask1, out Vector4 gridParams);
+            _computeShader.SetVector(_trailTileGridParamsId, gridParams);
+            _computeShader.SetInts(_activeTrailTileMask0Id, _trailTileMask0);
+            _computeShader.SetInts(_activeTrailTileMask1Id, _trailTileMask1);
+        }
+        else
+        {
+            _computeShader.SetVector(_trailTileGridParamsId, Vector4.zero);
+        }
         if (safeInterCount > 0)
         {
             _computeShader.SetVectorArray(_interactorPosRadiusId, interactorPosRadius);
