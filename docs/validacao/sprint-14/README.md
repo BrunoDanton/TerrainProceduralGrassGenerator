@@ -81,9 +81,10 @@ Para eliminar qualquer variação de streaming entre execuções (`0` divergênc
 |---|---:|---:|---:|---:|---:|---:|---:|
 | **Estacionário `OFF`** ([CSV](bench-static-off/course-frames.csv)) | 200 (`0` diffs) | `790.896` / `2.665.769` | `12,22 / 15,60 ms` | `12,22 / 15,45 ms` | `12,27 / 15,84 ms` | `4,99 MiB` | `0 / 0` |
 | **Estacionário `ON`** ([CSV](bench-static-on/course-frames.csv)) | 200 (`0` diffs) | `790.896` / `2.665.769` | `12,84 / 15,89 ms` | **`12,79 / 15,81 ms`** (`+0,57 / +0,36 ms`) | `12,90 / 15,96 ms` (`+0,12 ms` p95) | **`4,99 MiB`** | `0 / 0` |
-| **Resistência `60 s` `ON`** ([CSV](bench-endurance-60s/course-frames.csv)) | 6.289 (`0` vazios) | `585.875` / `2.108.736` | `10,52 / 14,44 ms` | `10,45 / 14,33 ms` (`0` outliers) | `10,28 / 16,69 ms` (`p99 = 19,07 ms`) | `9,00 MiB` (2 blocos) | `73 → 0` em `79` f (`433,1 ms`) |
+| **Resistência `60 s` `OFF`** ([CSV](bench-endurance-60s-off/course-frames.csv)) | 6.244 (`0` vazios) | `585.875` / `2.106.193` | `10,47 / 14,12 ms` | `10,36 / 14,00 ms` (`0` outliers) | `10,39 / 16,53 ms` (`p99 = 18,59 ms`, `280` > `16,67 ms` = `4,48%`) | `9,00 MiB` (2 blocos) | `6 → 0` em `98` f (`1.171,4 ms`) |
+| **Resistência `60 s` `ON`** ([CSV](bench-endurance-60s/course-frames.csv)) | 6.289 (`0` vazios) | `585.875` / `2.108.736` | `10,52 / 14,44 ms` | `10,45 / 14,33 ms` (`+0,09 / +0,33 ms`, `0` outliers) | `10,28 / 16,69 ms` (`p99 = 19,07 ms`, `321` > `16,67 ms` = `5,10%`) | `9,00 MiB` (2 blocos) | `73 → 0` em `79` f (`433,1 ms`) |
 
-> **Custo puro isolado do shader (estacionário com carga geométrica 100% idêntica):** `+0,57 ms` (`+4,7%`) no GPU p50 e `+0,36 ms` (`+2,3%`) no GPU p95 para `790.896` folhas visíveis (`2,67 M` triângulos) em Full HD, com `0 B` de memória adicional.
+> **Custo puro isolado do shader:** `+0,57 ms` (`+4,7%`) no GPU p50 e `+0,36 ms` (`+2,3%`) no GPU p95 no cenário estacionário (`790.896` folhas idênticas), e apenas **`+0,09 ms` GPU p50 / `+0,33 ms` GPU p95** na resistência dinâmica de 60 s (`6.244` vs `6.289` quadros), confirmando que a maior parte dos quadros acima de `16,67 ms` (`280` de `321`, especialmente no trecho `Retreat` com `676k` folhas) já ocorria com a iluminação desligada. Fica registrado o acompanhamento rigoroso da margem de `60 FPS` (e investigação do preenchimento em `Retreat`) ao longo das Sprints 15–18.
 
 ---
 
