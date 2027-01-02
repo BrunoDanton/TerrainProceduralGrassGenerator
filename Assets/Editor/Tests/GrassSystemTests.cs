@@ -8942,6 +8942,11 @@ public class GrassSystemTests
         Vector3 specDry = GrassLightingEvaluator.EvaluateAnisotropicSpecular(baseCol, normal, tangent, viewDir, lightDir, Vector3.one, 1f, 1f, 0f, 0f, dry.Roughness, dry.AnisotropicSpecStrength, 1f, 0.15f);
         Assert.Greater(specGreen.magnitude, specDry.magnitude * 2f, "Folha verde cerosa deve produzir brilho anisotrópico bem superior à folha seca fosca.");
 
+        // Robustez matemática em contraluz exato (L == -V -> H = 0): nunca deve produzir NaN/Infinity e deve atenuar para 0
+        Vector3 exactBacklitSpec = GrassLightingEvaluator.EvaluateAnisotropicSpecular(baseCol, normal, tangent, -Vector3.forward, Vector3.forward, Vector3.one, 1f, 1f, 0f, 0f, green.Roughness, green.AnisotropicSpecStrength, 1f, 0.15f);
+        Assert.IsFalse(float.IsNaN(exactBacklitSpec.x) || float.IsInfinity(exactBacklitSpec.x), "Vetor H nulo em contraluz exato não pode gerar NaN/Infinity.");
+        Assert.AreEqual(0f, exactBacklitSpec.magnitude, 1e-5f, "Quando L == -V, especular anisotrópico deve atenuar suavemente para 0.");
+
         // Valida sincronização de _GrassLightingParams no GrassGenerationController sem erro
         CreateTestTerrain(Vector3.zero, new Vector3(64f, 8f, 64f), out var terrainGo, out var terrain, out var td, out var l0, out var l1);
         try

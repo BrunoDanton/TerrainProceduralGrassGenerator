@@ -466,8 +466,10 @@ float3 EvaluateGrassTranslucency(
     if (strength <= 1e-4)
         return float3(0.0, 0.0, 0.0);
 
-    // Direcao de transmissao perturbada pela normal da folha
-    float3 transDir = normalize(lightDirWS + normalWS * 0.35);
+    // Direcao de transmissao perturbada pela normal da folha (com protecao contra vetor nulo)
+    float3 transSum = lightDirWS + normalWS * 0.35;
+    float transLenSq = dot(transSum, transSum);
+    float3 transDir = transLenSq > 1e-6 ? (transSum * rsqrt(transLenSq)) : lightDirWS;
     float backLobe = pow(saturate(dot(viewDirWS, -transDir)), max(1.0, power));
     // Difusao traseira suave para angulos rasantes/laterais
     float wrapBack = saturate((-dot(normalWS, lightDirWS) + 0.35) / 1.35) * 0.22;
@@ -499,11 +501,20 @@ float3 EvaluateGrassAnisotropicSpecular(
     if (strength <= 1e-4)
         return float3(0.0, 0.0, 0.0);
 
-    float3 T = normalize(tangentWS + normalWS * clamp(tangentShift, -0.5, 0.5));
-    float3 H = normalize(lightDirWS + viewDirWS);
+    // Protecao contra cancelamento exato em contraluz (L == -V -> H = 0 -> NaN em normalize)
+    float3 halfSum = lightDirWS + viewDirWS;
+    float halfLenSq = dot(halfSum, halfSum);
+    if (halfLenSq <= 1e-6)
+        return float3(0.0, 0.0, 0.0);
+    float halfAtten = smoothstep(0.001, 0.08, halfLenSq);
+    float3 H = halfSum * rsqrt(halfLenSq);
+
+    float3 tanSum = tangentWS + normalWS * clamp(tangentShift, -0.5, 0.5);
+    float tanLenSq = dot(tanSum, tanSum);
+    float3 T = tanLenSq > 1e-6 ? (tanSum * rsqrt(tanLenSq)) : tangentWS;
     float TdotH = dot(T, H);
     float sinTH = sqrt(max(0.0, 1.0 - TdotH * TdotH));
-    float dirAtten = smoothstep(-1.0, 0.0, TdotH);
+    float dirAtten = smoothstep(-1.0, 0.0, TdotH) * halfAtten;
 
     // Folhas verdes (baixa rugosidade) exibem destaque mais nitido; folhas secas (alta rugosidade) mais difuso e fraco
     float smoothness = saturate(1.0 - clamp(spRoughness, 0.05, 1.0));

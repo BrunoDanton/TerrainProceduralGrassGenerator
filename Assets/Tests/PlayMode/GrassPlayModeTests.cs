@@ -2377,6 +2377,100 @@ public class GrassPlayModeTests
         }
     }
 
+    [UnityTest]
+    public IEnumerator Sprint14_PlayMode_TemporalLodTransitionsAndSpecularStability()
+    {
+        CreateSlopedDisplacedTerrain(
+            Vector3.zero,
+            new Vector3(128f, 12f, 128f),
+            out var terrainGo, out var terrain, out var td, out var layers, out var texs);
+
+        GameObject camGo = new GameObject("Sprint14_TempLodCam");
+        GameObject lightGo = new GameObject("Sprint14_TempLodSun");
+        RenderTexture rt = new RenderTexture(160, 90, 24, RenderTextureFormat.ARGB32);
+        Texture2D texCur = new Texture2D(160, 90, TextureFormat.RGB24, false);
+
+        try
+        {
+            RenderSettings.ambientMode = UnityEngine.Rendering.AmbientMode.Flat;
+            RenderSettings.ambientLight = new Color(0.24f, 0.26f, 0.24f, 1f);
+
+            Light sun = lightGo.AddComponent<Light>();
+            sun.type = LightType.Directional;
+            sun.intensity = 1.6f;
+            lightGo.transform.rotation = Quaternion.Euler(22f, 165f, 0f);
+
+            Camera cam = camGo.AddComponent<Camera>();
+            cam.clearFlags = CameraClearFlags.SolidColor;
+            cam.backgroundColor = Color.black;
+
+            GrassGenerationController ctrl = terrainGo.AddComponent<GrassGenerationController>();
+            ctrl.InjectDefaultTestData();
+            ctrl.SetReferenceCamera(cam);
+            var bf = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
+            typeof(GrassGenerationController).GetField("_renderingMode", bf)?.SetValue(ctrl, GrassRenderingMode.IndirectInstanced);
+            typeof(GrassGenerationController).GetField("_instanceFormat", bf)?.SetValue(ctrl, GrassInstanceFormat.Compact16Bytes);
+            typeof(GrassGenerationController).GetField("_colorSourceMode", bf)?.SetValue(ctrl, GrassColorSourceMode.PalettePlusTerrain);
+            typeof(GrassGenerationController).GetField("_enableProximityStreaming", bf)?.SetValue(ctrl, false);
+            typeof(GrassGenerationController).GetField("_minimumAcceptableNoise", bf)?.SetValue(ctrl, 0f);
+            ctrl.SetWindRuntime(false, 0f);
+            ctrl.SetEnhancedLightingEnabled(true);
+            ctrl.GenerateGrass();
+            yield return null;
+
+            // Percorre faixas de LOD (aproximação, afastamento e oscilação na fronteira) medindo variação temporal de luminância
+            float[] zPositions = { 18f, 22f, 26f, 30f, 34f, 38f, 42f, 46f, 50f, 48f, 50f, 48f, 44f, 40f, 36f };
+            double prevMeanLuma = -1d;
+            double maxStepDelta = 0d;
+            int validFrames = 0;
+
+            for (int i = 0; i < zPositions.Length; i++)
+            {
+                float z = zPositions[i];
+                float gy = terrain.SampleHeight(new Vector3(32f, 0f, z));
+                float gyLook = terrain.SampleHeight(new Vector3(32f, 0f, Mathf.Min(120f, z + 24f)));
+                cam.transform.position = new Vector3(32f, gy + 4.5f, z);
+                cam.transform.LookAt(new Vector3(32f, gyLook + 0.3f, Mathf.Min(120f, z + 24f)));
+                yield return null;
+
+                CaptureCameraToTexture(cam, rt, texCur);
+                Color32[] px = texCur.GetPixels32();
+                double sum = 0d;
+                int nonBlack = 0;
+                for (int p = 0; p < px.Length; p++)
+                {
+                    if (px[p].r + px[p].g + px[p].b > 2)
+                    {
+                        nonBlack++;
+                        sum += (0.2126 * px[p].r + 0.7152 * px[p].g + 0.0722 * px[p].b) / 255.0;
+                    }
+                }
+                Assert.Greater(nonBlack, 200, $"Frame {i} (z={z}) deve conter vegetação visível.");
+                double meanLuma = sum / nonBlack;
+                Assert.IsFalse(double.IsNaN(meanLuma) || double.IsInfinity(meanLuma), "Luminância renderizada não pode conter NaN/Infinity.");
+                if (prevMeanLuma >= 0d)
+                {
+                    double delta = System.Math.Abs(meanLuma - prevMeanLuma);
+                    if (delta > maxStepDelta) maxStepDelta = delta;
+                }
+                prevMeanLuma = meanLuma;
+                validFrames++;
+            }
+
+            Assert.AreEqual(zPositions.Length, validFrames);
+            Assert.Less(maxStepDelta, 0.06,
+                $"Variação máxima de luminância entre quadros através das faixas de LOD deve permanecer suave sem cintilação especular (maxStepDelta={maxStepDelta:F4}).");
+        }
+        finally
+        {
+            Object.Destroy(rt);
+            Object.Destroy(texCur);
+            Object.Destroy(lightGo);
+            Object.Destroy(camGo);
+            DestroyTerrainBundle(terrainGo, td, layers, texs);
+        }
+    }
+
     private static void CaptureCameraToTexture(Camera cam, RenderTexture rt, Texture2D dst)
     {
         RenderTexture prevTarget = cam.targetTexture;

@@ -73,13 +73,26 @@ Mesma build, mesma cena (`CampoMultibioma`), mesma câmera, luz, seed e percurso
 | **Quadros com 0 folhas** *(medido)* | `0 / 200` | **`0 / 200`** | `0` |
 | **Drenagem estacionária** *(medido)* | `52 → 0` em `54` f (`178,7 ms`) | `52 → 0` em `54` f (`190,9 ms`) | Concluída (`SIM`) |
 
+### 4.1 Benchmarks Complementares (Shader Isolado Estacionário + Resistência 60 s)
+
+Para eliminar qualquer variação de streaming entre execuções (`0` divergências frame-a-frame de folhas e triângulos nos 200 quadros, fila `0 / 0`), executamos também o comparativo A/B com **câmera congelada e fila drenada** (`790.896` folhas, `2.665.769` triângulos) e uma rodada contínua de **60 segundos** com a iluminação calibrada da Sprint 14:
+
+| Cenário | Quadros | Folhas / Triângulos | `CPU p50 / p95` | `GPU p50 / p95` | `Wall p50 / p95` | Memória própria | Drenagem estacionária |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| **Estacionário `OFF`** ([CSV](bench-static-off/course-frames.csv)) | 200 (`0` diffs) | `790.896` / `2.665.769` | `12,22 / 15,60 ms` | `12,22 / 15,45 ms` | `12,27 / 15,84 ms` | `4,99 MiB` | `0 / 0` |
+| **Estacionário `ON`** ([CSV](bench-static-on/course-frames.csv)) | 200 (`0` diffs) | `790.896` / `2.665.769` | `12,84 / 15,89 ms` | **`12,79 / 15,81 ms`** (`+0,57 / +0,36 ms`) | `12,90 / 15,96 ms` (`+0,12 ms` p95) | **`4,99 MiB`** | `0 / 0` |
+| **Resistência `60 s` `ON`** ([CSV](bench-endurance-60s/course-frames.csv)) | 6.289 (`0` vazios) | `585.875` / `2.108.736` | `10,52 / 14,44 ms` | `10,45 / 14,33 ms` (`0` outliers) | `10,28 / 16,69 ms` (`p99 = 19,07 ms`) | `9,00 MiB` (2 blocos) | `73 → 0` em `79` f (`433,1 ms`) |
+
+> **Custo puro isolado do shader (estacionário com carga geométrica 100% idêntica):** `+0,57 ms` (`+4,7%`) no GPU p50 e `+0,36 ms` (`+2,3%`) no GPU p95 para `790.896` folhas visíveis (`2,67 M` triângulos) em Full HD, com `0 B` de memória adicional.
+
 ---
 
-## 5. Testes Automatizados (`148/148` aprovados)
+## 5. Testes Automatizados (`149/149` aprovados)
 
 - **Edit Mode (`122/122`):**
   - `Sprint14_EnhancedLighting_TranslucencyBacklitExceedsFrontLit_AndGreenExceedsDry`
   - `Sprint14_EnhancedAO_ModulatedByHeightAndClumpDensity_PreventsDoubleDarkeningAtRoot`
-  - `Sprint14_AnisotropicSpecular_DistinguishesGlossyGreenFromMatteDry_AndSyncsShaderBuffers`
-- **Play Mode (`26/26`):**
-  - `Sprint14_PlayMode_GpuBacklitTranslucencyAndAo_ModifiesLitPixelsWithoutBreakingLod` (renderização real na GPU em contraluz validando aumento mensurável de luminância).
+  - `Sprint14_AnisotropicSpecular_DistinguishesGlossyGreenFromMatteDry_AndSyncsShaderBuffers` (inclui robustez matemática em contraluz exato `L == -V → H = 0`, zero `NaN`/`Infinity`)
+- **Play Mode (`27/27`):**
+  - `Sprint14_PlayMode_GpuBacklitTranslucencyAndAo_ModifiesLitPixelsWithoutBreakingLod` (renderização real na GPU em contraluz validando aumento mensurável de luminância)
+  - `Sprint14_PlayMode_TemporalLodTransitionsAndSpecularStability` (aproximação, afastamento e oscilação nas fronteiras de LOD verificando suavidade temporal de luminância e ausência de cintilação especular).

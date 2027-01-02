@@ -1946,7 +1946,9 @@ public static class GrassLightingEvaluator
         float strength = Mathf.Max(0f, spTranslucency) * Mathf.Max(0f, globalIntensity);
         if (strength <= 1e-4f) return Vector3.zero;
 
-        Vector3 transDir = (lightDirWS + normalWS * 0.35f).normalized;
+        Vector3 transSum = lightDirWS + normalWS * 0.35f;
+        float transLenSq = transSum.sqrMagnitude;
+        Vector3 transDir = transLenSq > 1e-6f ? (transSum / Mathf.Sqrt(transLenSq)) : lightDirWS;
         float backLobe = Mathf.Pow(Mathf.Clamp01(Vector3.Dot(viewDirWS, -transDir)), Mathf.Max(1f, power));
         float wrapBack = Mathf.Clamp01((-Vector3.Dot(normalWS, lightDirWS) + 0.35f) / 1.35f) * 0.22f;
         float thickness = Mathf.Lerp(0.22f, 1f, SmoothStep(0.08f, 0.85f, Mathf.Clamp01(height01))) * (1f - Mathf.Clamp01(fillMask) * 0.65f);
@@ -1977,11 +1979,18 @@ public static class GrassLightingEvaluator
         float strength = Mathf.Max(0f, spAnisoStrength) * Mathf.Max(0f, globalIntensity);
         if (strength <= 1e-4f) return Vector3.zero;
 
-        Vector3 T = (tangentWS + normalWS * Mathf.Clamp(tangentShift, -0.5f, 0.5f)).normalized;
-        Vector3 H = (lightDirWS + viewDirWS).normalized;
+        Vector3 halfSum = lightDirWS + viewDirWS;
+        float halfLenSq = halfSum.sqrMagnitude;
+        if (halfLenSq <= 1e-6f) return Vector3.zero;
+        float halfAtten = SmoothStep(0.001f, 0.08f, halfLenSq);
+        Vector3 H = halfSum / Mathf.Sqrt(halfLenSq);
+
+        Vector3 tanSum = tangentWS + normalWS * Mathf.Clamp(tangentShift, -0.5f, 0.5f);
+        float tanLenSq = tanSum.sqrMagnitude;
+        Vector3 T = tanLenSq > 1e-6f ? (tanSum / Mathf.Sqrt(tanLenSq)) : tangentWS;
         float TdotH = Vector3.Dot(T, H);
         float sinTH = Mathf.Sqrt(Mathf.Max(0f, 1f - TdotH * TdotH));
-        float dirAtten = SmoothStep(-1f, 0f, TdotH);
+        float dirAtten = SmoothStep(-1f, 0f, TdotH) * halfAtten;
 
         float smoothness = Mathf.Clamp01(1f - Mathf.Clamp(spRoughness, 0.05f, 1f));
         float exponent = Mathf.Lerp(10f, 88f, smoothness * smoothness);
