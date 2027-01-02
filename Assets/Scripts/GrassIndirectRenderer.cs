@@ -1838,6 +1838,30 @@ public class GrassIndirectRenderer : IDisposable
         return toCopy;
     }
 
+    /// <summary>
+    /// Lê comandos ativos e suas máscaras individuais de interação diretamente da GPU (uso exclusivo em testes de paridade CPU/GPU).
+    /// </summary>
+    public int ReadActiveCommandsAndMasksForValidation(
+        int blockIndex,
+        out GraphicsBuffer.IndirectDrawIndexedArgs[] commands,
+        out uint[] masks)
+    {
+        commands = Array.Empty<GraphicsBuffer.IndirectDrawIndexedArgs>();
+        masks = Array.Empty<uint>();
+        if (blockIndex < 0 || blockIndex >= _blocks.Count)
+            return 0;
+        GpuInstanceBlock block = _blocks[blockIndex];
+        if (block == null || block.IsReleased || block.CommandCount <= 0 || block.CommandBuffer == null || block.ChunkInteractorMaskBuffer == null)
+            return 0;
+
+        int count = Mathf.Min(block.CommandCount, Mathf.Min(block.CommandBuffer.count, block.ChunkInteractorMaskBuffer.count));
+        commands = new GraphicsBuffer.IndirectDrawIndexedArgs[count];
+        masks = new uint[count];
+        block.CommandBuffer.GetData(commands, 0, 0, count);
+        block.ChunkInteractorMaskBuffer.GetData(masks, 0, 0, count);
+        return count;
+    }
+
     public int GetBlockFreeRangeCount(int blockIndex)
     {
         if (blockIndex < 0 || blockIndex >= _blocks.Count || _blocks[blockIndex] == null || _blocks[blockIndex].IsReleased)

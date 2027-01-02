@@ -1199,9 +1199,12 @@ public class GrassStreamingManager
             {
                 effectiveBounds.Expand(new Vector3(dispersionMargin * 2f, 0f, dispersionMargin * 2f));
             }
-            proc.RefreshAlphamapRegion(snapshotBounds);
-            proc.RefreshHeightmapRegion(snapshotBounds);
-            _sampler.RefreshDensityMapRegion(snapshotBounds);
+            if (kind == TerrainInvalidationKind.HeightSculpt)
+                proc.RefreshHeightmapRegion(snapshotBounds);
+            if (kind == TerrainInvalidationKind.AlphamapPaint)
+                proc.RefreshAlphamapRegion(snapshotBounds);
+            if (kind == TerrainInvalidationKind.DensityMaskEdit || kind == TerrainInvalidationKind.AlphamapPaint)
+                _sampler.RefreshDensityMapRegion(snapshotBounds);
 
             if (_nativeSnapshot != null && _nativeSnapshot.IsCreated)
             {

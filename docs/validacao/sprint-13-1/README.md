@@ -48,7 +48,7 @@ Executados na Development Build `Builds/DevBuild/TerrainGrassFullHD.exe` em `Cam
 
 ---
 
-## 3. Novos Testes Automatizados (`136/136` aprovados)
+## 3. Novos Testes Automatizados (`137/137` aprovados)
 
 - `Sprint13_1_Concentrated128Interactors_SingleTileAndFourTiles_ZeroSilentDiscard`
 - `Sprint13_1_MultiTerrainIndependentHistory_BothDirectionsAndReversedOrder`
@@ -56,4 +56,17 @@ Executados na Development Build `Builds/DevBuild/TerrainGrassFullHD.exe` em `Cam
 - `Sprint13_1_HeightVersionOnly_DensityAndAlphamapPaintDoNotRebuildHeightmap`
 - `Sprint13_1_SubTileCameraOscillation_NoArtificialTileExpansion`
 - `Sprint13_1_MovingTrajectory_90And165FpsAndVariableDt`
-- `Sprint13_1_PerChunkInteractorMask_CpuVsGpuComputeEquivalence`
+- `Sprint13_1_PerChunkInteractorMask_CpuVsGpuComputeEquivalence` (comparação 1:1 por identidade `startInstance` entre máscaras gravadas pela CPU e por `GrassGpuCulling.compute` — `0` divergências)
+- `Sprint13_1_WorstCase32768References_128GiantInteractorsZeroOverflow` (pior caso teórico `128 × 256 = 32.768` referências com `0` overflow e `0` descartes)
+
+---
+
+## 4. Consolidação Final — Telemetria de Overflow e Resistência Contínua (`60 s`, `6.871` quadros)
+
+| Rodada | Duração / Quadros | `unique_proc` | `max_per_tile` | `overflow_tiles` | `discarded_refs` | `GPU p50 / p95` | `Wall p50 / p95` | Memória própria | `0` folhas |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| **`bench-128-telemetry`** ([CSV](bench-128-telemetry/course-frames.csv)) | `1,3 s` (`200` f) | `128 / 128` | `17` | **`0`** | **`0`** | `6,55 / 7,70 ms` | `6,53 / 11,07 ms` | `4,99 → 4,99 MiB` | `0` |
+| **`endurance-128-60s`** ([CSV](endurance-128-60s/course-frames.csv)) | `60,0 s` (`6.871` f · ~34 voltas) | `128 / 128` | `17` | **`0`** | **`0`** | `5,92 / 7,03 ms` | `6,27 / 25,04 ms`* | **`4,99 → 4,98 MiB`** | **`0 / 6.871`** |
+
+*\*Nota sobre `endurance-128-60s`: `GPU p95` manteve-se em `7,03 ms` durante todos os 60 segundos; picos de `CPU/Wall p95` (`25 ms`) ocorreram durante os 34 teletransportes repetidos e períodos sem foco de janela no Windows. Memória própria (`4,99 → 4,98 MiB`), `GC_frame_avg` (`8.794 B/frame`), `overflow_tiles` (`0`) e `discarded_refs` (`0`) permaneceram completamente estáveis ao longo dos `6.871` quadros.*
+

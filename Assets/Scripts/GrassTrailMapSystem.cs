@@ -23,7 +23,7 @@ public sealed class GrassTrailMapSystem : IDisposable
 
     public const int TileGridSize = 16;
     public const int TotalTileCount = TileGridSize * TileGridSize;
-    public const int TileIndexBufferCapacity = 16384; // suporta 128 objetos concentrados sem overflow silencioso
+    public const int TileIndexBufferCapacity = MaxComputeInteractors * TotalTileCount; // 128 * 256 = 32.768 (128 KiB, acomoda pior caso teórico sem overflow)
     public const int MaxComputeInteractors = GrassInteractionManager.MaxComputeInteractors;
 
     [StructLayout(LayoutKind.Sequential)]
@@ -149,6 +149,7 @@ public sealed class GrassTrailMapSystem : IDisposable
     public int MaxInteractorsInSingleTile { get; private set; }
     public float AverageInteractorsPerActiveTile { get; private set; }
     public int UniqueProcessedInteractorCount { get; private set; }
+    public int TotalTileReferences { get; private set; }
     public int HeightmapRebuildCount { get; private set; }
 
     private Texture2D _terrainHeightTex;
@@ -382,6 +383,7 @@ public sealed class GrassTrailMapSystem : IDisposable
         MaxInteractorsInSingleTile = 0;
         AverageInteractorsPerActiveTile = 0f;
         UniqueProcessedInteractorCount = 0;
+        TotalTileReferences = 0;
     }
 
     /// <summary>
@@ -765,6 +767,7 @@ public sealed class GrassTrailMapSystem : IDisposable
             MaxInteractorsInSingleTile = maxInSingleTile;
             AverageInteractorsPerActiveTile = activeCount > 0 ? (totalRefsInActive / (float)activeCount) : 0f;
             UniqueProcessedInteractorCount = uniqueProcessed;
+            TotalTileReferences = runningOffset;
 
             _activeTileCount = activeCount;
             _activeContactTileCount = contactTiles;

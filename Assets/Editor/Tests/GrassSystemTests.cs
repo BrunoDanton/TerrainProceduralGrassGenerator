@@ -8509,9 +8509,33 @@ public class GrassSystemTests
             Assert.Greater(cpuAffected, 0, "Interatores devem afetar ao menos 1 chunk no CPU Culling.");
             Assert.Less(cpuAffected, renderer.ResidentChunkCount, "Máscara espacial não deve marcar todos os chunks.");
 
-            // Executa também no caminho GPU Compute Culling (deve compilar e executar sem erro com _OutputChunkInteractorMasks!)
+            int cpuCmdCount = renderer.ReadActiveCommandsAndMasksForValidation(0, out var cpuCmds, out var cpuMasks);
+            Assert.Greater(cpuCmdCount, 0);
+            var cpuMaskByStartInstance = new Dictionary<uint, uint>();
+            for (int i = 0; i < cpuCmdCount; i++)
+            {
+                if (cpuCmds[i].instanceCount > 0)
+                    cpuMaskByStartInstance[cpuCmds[i].startInstance] = cpuMasks[i];
+            }
+
+            // Executa também no caminho GPU Compute Culling e compara 1:1 por identidade (startInstance -> máscara)!
             renderer.RenderVisibleChunks(cam, true, 120f, true, 2f, worldB, ref stats, lod, false, GrassDistanceMetric.Distance3D, true, false, terrain);
             Assert.IsTrue(renderer.LastFrameUsedGpuCulling, "GPU Compute Culling com máscaras individuais por chunk deve executar sem fallback.");
+
+            int gpuCmdCount = renderer.ReadActiveCommandsAndMasksForValidation(0, out var gpuCmds, out var gpuMasks);
+            var gpuMaskByStartInstance = new Dictionary<uint, uint>();
+            for (int i = 0; i < gpuCmdCount; i++)
+            {
+                if (gpuCmds[i].instanceCount > 0)
+                    gpuMaskByStartInstance[gpuCmds[i].startInstance] = gpuMasks[i];
+            }
+
+            Assert.AreEqual(cpuMaskByStartInstance.Count, gpuMaskByStartInstance.Count, "Mesma quantidade de chunks/comandos ativos entre CPU e GPU Culling.");
+            foreach (var kv in cpuMaskByStartInstance)
+            {
+                Assert.IsTrue(gpuMaskByStartInstance.TryGetValue(kv.Key, out uint gpuMask), $"Chunk startInstance={kv.Key} presente na CPU deve estar presente na GPU.");
+                Assert.AreEqual(kv.Value, gpuMask, $"Máscara individual de interação deve ser idêntica entre CPU ({kv.Value}) e GPU ({gpuMask}) para startInstance={kv.Key}.");
+            }
         }
         finally
         {
@@ -8519,5 +8543,29 @@ public class GrassSystemTests
             Object.DestroyImmediate(camGo);
             CleanupTestTerrain(terrainGo, td, l0, l1);
         }
+    }
+
+    [Test]
+    public void Sprint13_1_WorstCase32768References_128GiantInteractorsZeroOverflow()
+    {
+        if (!GrassTrailMapSystem.IsPlatformSupported())
+            Assert.Ignore("ComputeShader / R16G16B16A16_SFloat indisponível nesta plataforma.");
+
+        using var trail = new GrassTrailMapSystem();
+        Assert.IsTrue(trail.Initialize(256, 128f, 1.25f, 0.65f, 6f));
+
+        Vector4[] pr = new Vector4[128], vs = new Vector4[128], sp = new Vector4[128];
+        for (int i = 0; i < 128; i++)
+        {
+            // Raio gigantesco (80 m) cobrindo todos os 256 tiles simultaneamente -> pior caso teórico 128 × 256 = 32.768 referências!
+            pr[i] = new Vector4(64f, 0f, 64f, 80f);
+            vs[i] = new Vector4(0.3f, 0f, 0.3f, 1.0f);
+        }
+        trail.StepSimulation(new Vector3(64f, 0f, 64f), 0.05f, 128, pr, vs, sp);
+
+        Assert.AreEqual(0, trail.OverflowTileCount, "Buffer de 32.768 slots deve acomodar o pior caso teórico sem overflow.");
+        Assert.AreEqual(0, trail.DiscardedTileInteractorReferences);
+        Assert.AreEqual(128, trail.UniqueProcessedInteractorCount);
+        Assert.AreEqual(32768, trail.TotalTileReferences);
     }
 }
