@@ -872,8 +872,9 @@ public class GrassStreamingManager
         int rowsPerSlice = ComputeAdaptiveRowsPerSlice();
         int nextPendingIndex = 0;
 
-        // No frame de teleporte (ou recuperação imediata sem cobertura), garante ao menos o 1º chunk base leve (5%) para evitar quadros com 0 folhas
-        bool guaranteeImmediateFirstChunk = (teleportedThisFrame || _isRecoveringFastCoverage) && LastFrameLoadedChunks == 0;
+        // No frame de teleporte sem nenhum chunk residente, garante ao menos 1 chunk base leve imediato
+        // sem jamais desligar o pipeline Async Burst durante toda a recuperação (_isRecoveringFastCoverage)!
+        bool guaranteeImmediateFirstChunk = (teleportedThisFrame || _isRecoveringFastCoverage) && ResidentChunkCount == 0 && LastFrameLoadedChunks == 0;
         bool asyncBurstActive = IsAsyncBurstEnabled && isProgressiveV2;
 
         // 4a. Gerencia jobs assíncronos em voo: descarta apenas por token global, ProfileVersion global ou saída de alcance

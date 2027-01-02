@@ -8536,6 +8536,32 @@ public class GrassSystemTests
                 Assert.IsTrue(gpuMaskByStartInstance.TryGetValue(kv.Key, out uint gpuMask), $"Chunk startInstance={kv.Key} presente na CPU deve estar presente na GPU.");
                 Assert.AreEqual(kv.Value, gpuMask, $"Máscara individual de interação deve ser idêntica entre CPU ({kv.Value}) e GPU ({gpuMask}) para startInstance={kv.Key}.");
             }
+
+            // 2. Também valida paridade no regime somente-rastros (TrailOnly = bit 20) e sem interação (NoInteraction = bit 21)
+            Bounds trailBounds = new Bounds(new Vector3(20f, 0f, 50f), new Vector3(12f, 40f, 12f));
+            renderer.SetActiveInteractors(0, pr, sp);
+            renderer.SetTrailMapState(true, trailBounds, null, 110f);
+            renderer.RenderVisibleChunks(cam, true, 120f, true, 2f, worldB, ref stats, lod, false, GrassDistanceMetric.Distance3D, false, false, terrain);
+            int cpuTrailCmdsN = renderer.ReadActiveCommandsAndMasksForValidation(0, out var cpuTCmds, out var cpuTMasks);
+            var cpuTrailMap = new Dictionary<uint, uint>();
+            for (int i = 0; i < cpuTrailCmdsN; i++) if (cpuTCmds[i].instanceCount > 0) cpuTrailMap[cpuTCmds[i].startInstance] = cpuTMasks[i];
+
+            renderer.RenderVisibleChunks(cam, true, 120f, true, 2f, worldB, ref stats, lod, false, GrassDistanceMetric.Distance3D, true, false, terrain);
+            int gpuTrailCmdsN = renderer.ReadActiveCommandsAndMasksForValidation(0, out var gpuTCmds, out var gpuTMasks);
+            var gpuTrailMap = new Dictionary<uint, uint>();
+            for (int i = 0; i < gpuTrailCmdsN; i++) if (gpuTCmds[i].instanceCount > 0) gpuTrailMap[gpuTCmds[i].startInstance] = gpuTMasks[i];
+
+            Assert.AreEqual(cpuTrailMap.Count, gpuTrailMap.Count);
+            bool sawTrailOnly = false, sawNoInteraction = false;
+            foreach (var kv in cpuTrailMap)
+            {
+                Assert.IsTrue(gpuTrailMap.TryGetValue(kv.Key, out uint gm));
+                Assert.AreEqual(kv.Value, gm, $"Paridade TrailOnly/NoInteraction divergente em startInstance={kv.Key}.");
+                if (kv.Value == (1u << 20)) sawTrailOnly = true;
+                if (kv.Value == (1u << 21)) sawNoInteraction = true;
+            }
+            Assert.IsTrue(sawTrailOnly, "Deve haver chunks marcados com TrailOnly (bit 20).");
+            Assert.IsTrue(sawNoInteraction, "Deve haver chunks marcados com NoInteraction (bit 21).");
         }
         finally
         {

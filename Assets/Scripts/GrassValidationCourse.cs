@@ -79,6 +79,19 @@ public class GrassValidationCourse : MonoBehaviour
         public int MaxInteractorsPerTile;
         public float AvgInteractorsPerTile;
         public int TotalTileReferences;
+        public bool ApplicationFocused;
+        public float StreamingTotalMs;
+        public float StreamingSamplingMs;
+        public float StreamingPackingMs;
+        public float StreamingUploadMs;
+        public int JobsInFlight;
+        public int JobsCompleted;
+        public int JobsCancelled;
+        public long UploadedBytes;
+        public int ChunksLoaded;
+        public int ChunksUnloaded;
+        public int GcGen0Count;
+        public int BenchmarkBufferCapacity;
     }
 
     public struct PercentileSummary
@@ -411,6 +424,11 @@ public class GrassValidationCourse : MonoBehaviour
         }
 
         _samples.Clear();
+        int expectedSamples = _durationTargetSeconds > 0f
+            ? Mathf.Max(2048, Mathf.CeilToInt(_durationTargetSeconds * 220f))
+            : Mathf.Max(256, _framesPerSegment * 5 + 16);
+        if (_samples.Capacity < expectedSamples)
+            _samples.Capacity = expectedSamples;
         _isSettlingInitialStreaming = _maxInitialSettleFrames > 0 && _controller != null && _controller.EnableProximityStreaming;
         _settleFramesRemaining = _maxInitialSettleFrames;
         _settleFramesUsed = 0;
@@ -585,6 +603,8 @@ public class GrassValidationCourse : MonoBehaviour
 
             GrassIndirectRenderer ir = _controller != null && _controller.IsIndirectActive ? _controller.IndirectRenderer : null;
             GrassTrailMapSystem tm = _controller != null ? _controller.TrailMapSystem : null;
+            GrassStreamingManager sm = _controller != null ? _controller.StreamingManager : null;
+            GrassStreamingTimingStats smTimings = sm != null ? sm.LastFrameTimings : default;
             _samples.Add(new FrameSample
             {
                 FrameIndex = _stepIndex,
@@ -625,7 +645,20 @@ public class GrassValidationCourse : MonoBehaviour
                 DiscardedTileReferences = tm != null ? tm.DiscardedTileInteractorReferences : 0,
                 MaxInteractorsPerTile = tm != null ? tm.MaxInteractorsInSingleTile : 0,
                 AvgInteractorsPerTile = tm != null ? tm.AverageInteractorsPerActiveTile : 0f,
-                TotalTileReferences = tm != null ? tm.TotalTileReferences : 0
+                TotalTileReferences = tm != null ? tm.TotalTileReferences : 0,
+                ApplicationFocused = Application.isFocused,
+                StreamingTotalMs = smTimings.TotalMs,
+                StreamingSamplingMs = smTimings.SamplingMs,
+                StreamingPackingMs = smTimings.PackingMs,
+                StreamingUploadMs = smTimings.GpuUploadMs,
+                JobsInFlight = sm != null ? sm.InFlightAsyncJobCount : 0,
+                JobsCompleted = sm != null ? sm.AsyncJobsCompletedTotal : 0,
+                JobsCancelled = sm != null ? sm.DiscardedStaleJobCount : 0,
+                UploadedBytes = sm != null ? sm.LastFrameUploadedBytes : 0L,
+                ChunksLoaded = sm != null ? sm.LastFrameLoadedChunks : 0,
+                ChunksUnloaded = sm != null ? sm.LastFrameUnloadedChunks : 0,
+                GcGen0Count = GC.CollectionCount(0),
+                BenchmarkBufferCapacity = _samples.Capacity
             });
         }
 
@@ -713,7 +746,7 @@ public class GrassValidationCourse : MonoBehaviour
 
         CultureInfo inv = CultureInfo.InvariantCulture;
         StringBuilder csv = new StringBuilder(16384);
-        csv.AppendLine("frame,segment,cam_x,cam_y,cam_z,cpu_ms,cpu_valid,gpu_ms,gpu_valid,wall_ms,resident_chunks,visible_chunks,drawn_blades,est_triangles,draw_calls,own_mib,pending_requests,active_interactors,affected_chunks,affected_slices,interaction_buckets,interaction_veg_pct,avg_interactors_per_bucket,trails_enabled,trail_simulation_active,trail_dispatch_count,trail_map_resolution,trail_map_memory_mib,trail_active_area,trail_recovery_active,compute_interactors,active_trail_tiles,gc_alloc_bytes_frame,unique_processed_interactors,overflow_tiles,discarded_tile_references,max_interactors_per_tile,avg_interactors_per_tile,total_tile_references");
+        csv.AppendLine("frame,segment,cam_x,cam_y,cam_z,cpu_ms,cpu_valid,gpu_ms,gpu_valid,wall_ms,resident_chunks,visible_chunks,drawn_blades,est_triangles,draw_calls,own_mib,pending_requests,active_interactors,affected_chunks,affected_slices,interaction_buckets,interaction_veg_pct,avg_interactors_per_bucket,trails_enabled,trail_simulation_active,trail_dispatch_count,trail_map_resolution,trail_map_memory_mib,trail_active_area,trail_recovery_active,compute_interactors,active_trail_tiles,gc_alloc_bytes_frame,unique_processed_interactors,overflow_tiles,discarded_tile_references,max_interactors_per_tile,avg_interactors_per_tile,total_tile_references,application_focused,streaming_total_ms,streaming_sampling_ms,streaming_packing_ms,streaming_upload_ms,jobs_in_flight,jobs_completed,jobs_cancelled,uploaded_bytes,chunks_loaded,chunks_unloaded,gc_gen0_count,benchmark_buffer_capacity");
         int maxObservedInteractors = 0;
         int maxObservedComputeInteractors = 0;
         int maxActiveTrailTiles = 0;
@@ -743,7 +776,7 @@ public class GrassValidationCourse : MonoBehaviour
             string affectedChunksStr = s.AffectedChunksValid ? s.AffectedChunks.ToString(inv) : "N/A";
             csv.AppendFormat(
                 inv,
-                "{0},{1},{2:F3},{3:F3},{4:F3},{5},{6},{7},{8},{9:F3},{10},{11},{12},{13},{14},{15:F3},{16},{17},{18},{19},{20},{21:F2},{22:F2},{23},{24},{25},{26},{27:F2},{28:F1},{29},{30},{31},{32},{33},{34},{35},{36},{37:F2},{38}\n",
+                "{0},{1},{2:F3},{3:F3},{4:F3},{5},{6},{7},{8},{9:F3},{10},{11},{12},{13},{14},{15:F3},{16},{17},{18},{19},{20},{21:F2},{22:F2},{23},{24},{25},{26},{27:F2},{28:F1},{29},{30},{31},{32},{33},{34},{35},{36},{37:F2},{38},{39},{40:F3},{41:F3},{42:F3},{43:F3},{44},{45},{46},{47},{48},{49},{50},{51}\n",
                 s.FrameIndex, s.Segment,
                 s.CameraPosition.x, s.CameraPosition.y, s.CameraPosition.z,
                 cpuStr, s.HasValidCpuTiming ? 1 : 0,
@@ -753,7 +786,9 @@ public class GrassValidationCourse : MonoBehaviour
                 s.ActiveInteractors, affectedChunksStr, s.AffectedSlices, s.InteractionBuckets, s.InteractionVegPct, s.AvgInteractorsPerBucket,
                 s.TrailsEnabled ? 1 : 0, s.TrailSimulationActive ? 1 : 0, s.TrailDispatchCount, s.TrailMapResolution, s.TrailMapMemoryMiB, s.TrailActiveAreaM2, s.TrailRecoveryActive ? 1 : 0,
                 s.ComputeInteractors, s.ActiveTrailTiles, s.GcAllocBytesFrame,
-                s.UniqueProcessedInteractors, s.OverflowTiles, s.DiscardedTileReferences, s.MaxInteractorsPerTile, s.AvgInteractorsPerTile, s.TotalTileReferences
+                s.UniqueProcessedInteractors, s.OverflowTiles, s.DiscardedTileReferences, s.MaxInteractorsPerTile, s.AvgInteractorsPerTile, s.TotalTileReferences,
+                s.ApplicationFocused ? 1 : 0, s.StreamingTotalMs, s.StreamingSamplingMs, s.StreamingPackingMs, s.StreamingUploadMs,
+                s.JobsInFlight, s.JobsCompleted, s.JobsCancelled, s.UploadedBytes, s.ChunksLoaded, s.ChunksUnloaded, s.GcGen0Count, s.BenchmarkBufferCapacity
             );
         }
         File.WriteAllText(Path.Combine(dir, "course-frames.csv"), csv.ToString(), Encoding.UTF8);

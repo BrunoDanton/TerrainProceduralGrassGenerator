@@ -61,12 +61,17 @@ Executados na Development Build `Builds/DevBuild/TerrainGrassFullHD.exe` em `Cam
 
 ---
 
-## 4. Consolidação Final — Telemetria de Overflow e Resistência Contínua (`60 s`, `6.871` quadros)
+## 4. Consolidação Final — Telemetria de Overflow, Paridade CPU/GPU e Resistência Contínua (`60 s`, `22.985` quadros)
 
-| Rodada | Duração / Quadros | `unique_proc` | `max_per_tile` | `overflow_tiles` | `discarded_refs` | `GPU p50 / p95` | `Wall p50 / p95` | Memória própria | `0` folhas |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| **`bench-128-telemetry`** ([CSV](bench-128-telemetry/course-frames.csv)) | `1,3 s` (`200` f) | `128 / 128` | `17` | **`0`** | **`0`** | `6,55 / 7,70 ms` | `6,53 / 11,07 ms` | `4,99 → 4,99 MiB` | `0` |
-| **`endurance-128-60s`** ([CSV](endurance-128-60s/course-frames.csv)) | `60,0 s` (`6.871` f · ~34 voltas) | `128 / 128` | `17` | **`0`** | **`0`** | `5,92 / 7,03 ms` | `6,27 / 25,04 ms`* | **`4,99 → 4,98 MiB`** | **`0 / 6.871`** |
+A investigação diagnóstica dos picos periódicos de `25 ms` identificou que `guaranteeImmediateFirstChunk` em `GrassStreamingManager.cs` desligava o pipeline **Async Burst** durante toda a recuperação pós-teletransporte (`_isRecoveringFastCoverage`), forçando amostragem síncrona + ordenação C# na thread principal. Restringir o fallback imediato ao caso `ResidentChunkCount == 0` e pré-alocar `_samples` em `GrassValidationCourse.cs` eliminou **100% dos quadros acima de `16,67 ms`** em 120 segundos combinados (`22.985` quadros):
 
-*\*Nota sobre `endurance-128-60s`: `GPU p95` manteve-se em `7,03 ms` durante todos os 60 segundos; picos de `CPU/Wall p95` (`25 ms`) ocorreram durante os 34 teletransportes repetidos e períodos sem foco de janela no Windows. Memória própria (`4,99 → 4,98 MiB`), `GC_frame_avg` (`8.794 B/frame`), `overflow_tiles` (`0`) e `discarded_refs` (`0`) permaneceram completamente estáveis ao longo dos `6.871` quadros.*
+| Rodada | Duração / Quadros | `unique_proc` | `overflow` / `discarded` | `CPU p50 / p95` | `GPU p50 / p95` | `Wall p95 / p99` | Máximo | `> 16,67 ms` | Memória própria | `0` folhas |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| **`bench-128-telemetry`** ([CSV](bench-128-telemetry/course-frames.csv)) | `1,3 s` (`200` f) | `128 / 128` | `0 / 0` | `6,72 / 8,13 ms` | `6,55 / 7,70 ms` | `11,07 / 13,20 ms` | `16,90 ms` | `1` (`0,5%`) | `4,99 → 4,99 MiB` | `0` |
+| **`endurance-0-60s`** ([CSV](endurance-0-60s/course-frames.csv)) | `60,0 s` (`12.899` f) | `0 / 0` | `0 / 0` | `4,67 / 8,27 ms` | `4,42 / 5,40 ms` | **`9,53 / 10,81 ms`** | **`12,87 ms`** | **`0` (`0,000%`)** | `4,99 → 9,00 MiB` (2 blocos) | **`0`** |
+| **`endurance-128-60s`** ([CSV](endurance-128-60s/course-frames.csv)) | `60,0 s` (`10.086` f) | **`128 / 128`** | **`0 / 0`** | **`6,35 / 8,71 ms`** | **`6,18 / 7,38 ms`** | **`11,06 / 12,72 ms`** | **`16,42 ms`** | **`0` (`0,000%`)** | `4,99 → 9,00 MiB` (2 blocos) | **`0`** |
+
+- **Paridade CPU/GPU (`Sprint13_1_PerChunkInteractorMask_CpuVsGpuComputeEquivalence`):** validada 1:1 por `startInstance` tanto com interatores diretos quanto em regime `TrailOnly` (bit 20) e `NoInteraction` (bit 21), com `0` divergências.
+- **Alocações do benchmark:** pico de GC reduzido de `1.449.688 B` (redimensionamento de `List<FrameSample>`) para `49.706 B` com pré-alocação; `GC_frame_avg = 8.124 B/frame` (`0` obj) vs `8.233 B/frame` (`128` obj).
+
 
