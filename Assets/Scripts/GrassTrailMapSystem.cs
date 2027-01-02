@@ -1,15 +1,17 @@
 using System;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using UnityEngine;
 using UnityEngine.Experimental.Rendering;
 
 /// <summary>
-/// Sistema de mapa de interação dinâmica na GPU com particionamento espacial em tiles (Sprint 12 + Sprint 13).
+/// Sistema de mapa de interação dinâmica na GPU com particionamento espacial em tiles (Sprint 12 + 13 + 13.1).
 /// - Ping-pong RenderTexture R16G16B16A16_SFloat em coordenadas mundiais com scroll exato por texel.
-/// - Grade de 16×16 (256) tiles com expiração individual e lista compacta de interatores por tile.
-/// - Suporta até 128 interatores simultâneos via GraphicsBuffer reutilizado (0 B de alocação GC por frame).
-/// - Despacha Compute Shader exclusivamente nos tiles afetados ou em recuperação (in-place quando sem scroll).
-/// - Fornece consulta espacial O(1) por tile (IntersectsAnyActiveTile) para o renderizador indireto.
+/// - Lista compacta dinâmica de interatores por tile (prefix sum 2-pass, 16.384 slots = 64 KiB): suporta até
+///   128 objetos concentrados em um único tile sem descarte silencioso, com telemetria explícita de saturação.
+/// - Histórico de posição independente POR MAPA (indexado por InstanceID), reiniciado ao limpar, desativar
+///   ou quando um interator sai da seleção (zero rastros retroativos e zero conflito entre múltiplos terrenos).
+/// - Expiração por coordenadas mundiais de tiles (WorldTileKey): elimina expansão artificial em oscilações sub-tile.
 /// </summary>
 public sealed class GrassTrailMapSystem : IDisposable
 {
@@ -21,7 +23,7 @@ public sealed class GrassTrailMapSystem : IDisposable
 
     public const int TileGridSize = 16;
     public const int TotalTileCount = TileGridSize * TileGridSize;
-    public const int MaxInteractorsPerTile = 16;
+    public const int TileIndexBufferCapacity = 16384; // suporta 128 objetos concentrados sem overflow silencioso
     public const int MaxComputeInteractors = GrassInteractionManager.MaxComputeInteractors;
 
     [StructLayout(LayoutKind.Sequential)]
@@ -40,6 +42,21 @@ public sealed class GrassTrailMapSystem : IDisposable
         public uint StartOffset;
         public uint Count;
         public const int StrideBytes = 8;
+    }
+
+    private struct TrailHistoryEntry
+    {
+        public Vector3 LastPos;
+        public int LastSeenGeneration;
+    }
+
+    private struct WorldTileKey : IEquatable<WorldTileKey>
+    {
+        public int TX;
+        public int TZ;
+        public bool Equals(WorldTileKey other) => TX == other.TX && TZ == other.TZ;
+        public override bool Equals(object obj) => obj is WorldTileKey other && Equals(other);
+        public override int GetHashCode() => unchecked((TX * 397) ^ TZ);
     }
 
     private static readonly int _prevTrailMapId = Shader.PropertyToID("_PrevTrailMap");
@@ -90,13 +107,29 @@ public sealed class GrassTrailMapSystem : IDisposable
 
     // Arrays CPU pré-alocados (0 B GC/frame)
     private readonly GpuInteractorData[] _gpuInteractorsStaging = new GpuInteractorData[MaxComputeInteractors];
-    private readonly float[] _tileExpiryRemaining = new float[TotalTileCount];
-    private readonly float[] _tileExpiryScratch = new float[TotalTileCount];
+    private readonly int[] _interactorMinTX = new int[MaxComputeInteractors];
+    private readonly int[] _interactorMaxTX = new int[MaxComputeInteractors];
+    private readonly int[] _interactorMinTZ = new int[MaxComputeInteractors];
+    private readonly int[] _interactorMaxTZ = new int[MaxComputeInteractors];
+    private readonly bool[] _interactorInWindow = new bool[MaxComputeInteractors];
+    private readonly bool[] _interactorProcessedFlag = new bool[MaxComputeInteractors];
+
+    private readonly bool[] _localTileHasRecovery = new bool[TotalTileCount];
     private readonly uint[] _activeTileIndicesStaging = new uint[TotalTileCount];
     private readonly TileSpanGpu[] _tileSpansStaging = new TileSpanGpu[TotalTileCount];
-    private readonly uint[] _tileInteractorIndicesStaging = new uint[TotalTileCount * MaxInteractorsPerTile];
+    private readonly uint[] _tileInteractorIndicesStaging = new uint[TileIndexBufferCapacity];
     private readonly int[] _tileTempCounts = new int[TotalTileCount];
-    private readonly Vector4[] _zeroPrevPosBuffer = new Vector4[MaxComputeInteractors];
+    private readonly int[] _tileWriteCursors = new int[TotalTileCount];
+    private readonly Vector4[] _resolvedPrevPosBuffer = new Vector4[MaxComputeInteractors];
+
+    // Histórico de posição independente POR MAPA (evita conflito entre múltiplos terrenos e rastros retroativos)
+    private readonly Dictionary<int, TrailHistoryEntry> _perMapHistory = new Dictionary<int, TrailHistoryEntry>(MaxComputeInteractors);
+    private readonly List<int> _staleHistoryKeysScratch = new List<int>(MaxComputeInteractors);
+    private int _historyGeneration;
+
+    // Expiração em coordenadas mundiais fixas de tiles (elimina expansão artificial em oscilações sub-tile!)
+    private readonly Dictionary<WorldTileKey, float> _worldTileExpiries = new Dictionary<WorldTileKey, float>(256);
+    private readonly List<WorldTileKey> _worldTileKeysScratch = new List<WorldTileKey>(256);
 
     // Telemetria e estado
     private bool _hasActiveTrails;
@@ -110,6 +143,13 @@ public sealed class GrassTrailMapSystem : IDisposable
     private int _activeTileCount;
     private int _activeContactTileCount;
     private int _activeRecoveryTileCount;
+
+    public int OverflowTileCount { get; private set; }
+    public int DiscardedTileInteractorReferences { get; private set; }
+    public int MaxInteractorsInSingleTile { get; private set; }
+    public float AverageInteractorsPerActiveTile { get; private set; }
+    public int UniqueProcessedInteractorCount { get; private set; }
+    public int HeightmapRebuildCount { get; private set; }
 
     private Texture2D _terrainHeightTex;
     private Terrain _cachedTerrain;
@@ -132,6 +172,7 @@ public sealed class GrassTrailMapSystem : IDisposable
     public int ActiveTileCount => _activeTileCount;
     public int ActiveContactTileCount => _activeContactTileCount;
     public int ActiveRecoveryTileCount => _activeRecoveryTileCount;
+    public int ActiveWorldTileCount => _worldTileExpiries.Count;
     public float ActiveTrailAreaM2 => _activeTileCount * _tileWorldSize * _tileWorldSize;
     public float SecondsSinceLastStamp => _secondsSinceLastStamp;
     public int StepCount => _stepCount;
@@ -140,7 +181,7 @@ public sealed class GrassTrailMapSystem : IDisposable
         _isInitialized
             ? (long)MaxComputeInteractors * GpuInteractorData.StrideBytes +
               (long)TotalTileCount * (4L + TileSpanGpu.StrideBytes) +
-              (long)(TotalTileCount * MaxInteractorsPerTile) * 4L
+              (long)TileIndexBufferCapacity * 4L
             : 0L;
     public long EstimatedGpuMemoryBytes => EstimatedTrailMapTexturesBytes + EstimatedGpuBuffersBytes;
 
@@ -161,6 +202,12 @@ public sealed class GrassTrailMapSystem : IDisposable
     public void InvalidateTerrainHeightmap()
     {
         _heightmapDirty = true;
+    }
+
+    public void ResetPositionHistory()
+    {
+        _perMapHistory.Clear();
+        _historyGeneration++;
     }
 
     public void SetTerrainHeightmap(Terrain terrain, float maxGrassHeight = 1.2f, bool forceRebuild = false, uint heightmapVersion = 0u)
@@ -211,6 +258,7 @@ public sealed class GrassTrailMapSystem : IDisposable
         }
         _terrainHeightTex.SetPixels(pixels);
         _terrainHeightTex.Apply(updateMipmaps: false, makeNoLongerReadable: true);
+        HeightmapRebuildCount++;
     }
 
     private void ReleaseHeightmapTexture()
@@ -263,7 +311,7 @@ public sealed class GrassTrailMapSystem : IDisposable
         _interactorsBuffer = new GraphicsBuffer(GraphicsBuffer.Target.Structured, MaxComputeInteractors, GpuInteractorData.StrideBytes);
         _activeTileIndicesBuffer = new GraphicsBuffer(GraphicsBuffer.Target.Structured, TotalTileCount, sizeof(uint));
         _tileSpansBuffer = new GraphicsBuffer(GraphicsBuffer.Target.Structured, TotalTileCount, TileSpanGpu.StrideBytes);
-        _tileInteractorIndicesBuffer = new GraphicsBuffer(GraphicsBuffer.Target.Structured, TotalTileCount * MaxInteractorsPerTile, sizeof(uint));
+        _tileInteractorIndicesBuffer = new GraphicsBuffer(GraphicsBuffer.Target.Structured, TileIndexBufferCapacity, sizeof(uint));
 
         _readFromA = true;
         _hasOrigin = false;
@@ -317,7 +365,10 @@ public sealed class GrassTrailMapSystem : IDisposable
         _computeShader.SetTexture(_clearKernel, _currTrailMapId, _rtB);
         _computeShader.Dispatch(_clearKernel, groups, groups, 1);
 
-        Array.Clear(_tileExpiryRemaining, 0, TotalTileCount);
+        _worldTileExpiries.Clear();
+        _perMapHistory.Clear();
+        _historyGeneration++;
+        Array.Clear(_localTileHasRecovery, 0, TotalTileCount);
         _hasActiveTrails = false;
         _hasActiveTrailBounds = false;
         _secondsSinceLastStamp = 0f;
@@ -326,46 +377,39 @@ public sealed class GrassTrailMapSystem : IDisposable
         _activeTileCount = 0;
         _activeContactTileCount = 0;
         _activeRecoveryTileCount = 0;
+        OverflowTileCount = 0;
+        DiscardedTileInteractorReferences = 0;
+        MaxInteractorsInSingleTile = 0;
+        AverageInteractorsPerActiveTile = 0f;
+        UniqueProcessedInteractorCount = 0;
     }
 
     /// <summary>
-    /// Consulta espacial O(1) por grade de tiles: retorna true somente se a caixa do chunk intersectar
-    /// ao menos um tile com rastro ativo ou em recuperação (substitui bounding box única acumulada).
+    /// Consulta espacial O(1) por grade de tiles em coordenadas mundiais:
+    /// retorna true somente se worldBounds intersectar ao menos um tile mundial com rastro ativo.
     /// </summary>
     public bool IntersectsAnyActiveTile(in Bounds worldBounds)
     {
-        if (!_isInitialized || !_hasActiveTrails || _activeTileCount <= 0)
+        if (!_isInitialized || !_hasActiveTrails || _worldTileExpiries.Count == 0)
             return false;
 
         float invTile = 1f / Mathf.Max(0.01f, _tileWorldSize);
-        int minTX = Mathf.FloorToInt((worldBounds.min.x - _worldOriginXZ.x) * invTile);
-        int maxTX = Mathf.FloorToInt((worldBounds.max.x - _worldOriginXZ.x) * invTile);
-        int minTZ = Mathf.FloorToInt((worldBounds.min.z - _worldOriginXZ.y) * invTile);
-        int maxTZ = Mathf.FloorToInt((worldBounds.max.z - _worldOriginXZ.y) * invTile);
-
-        if (maxTX < 0 || minTX >= TileGridSize || maxTZ < 0 || minTZ >= TileGridSize)
-            return false;
-
-        minTX = Mathf.Max(0, minTX);
-        maxTX = Mathf.Min(TileGridSize - 1, maxTX);
-        minTZ = Mathf.Max(0, minTZ);
-        maxTZ = Mathf.Min(TileGridSize - 1, maxTZ);
+        int minTX = Mathf.FloorToInt(worldBounds.min.x * invTile);
+        int maxTX = Mathf.FloorToInt(worldBounds.max.x * invTile);
+        int minTZ = Mathf.FloorToInt(worldBounds.min.z * invTile);
+        int maxTZ = Mathf.FloorToInt(worldBounds.max.z * invTile);
 
         for (int tz = minTZ; tz <= maxTZ; tz++)
         {
-            int row = tz * TileGridSize;
             for (int tx = minTX; tx <= maxTX; tx++)
             {
-                if (_tileExpiryRemaining[row + tx] > 0f)
+                if (_worldTileExpiries.ContainsKey(new WorldTileKey { TX = tx, TZ = tz }))
                     return true;
             }
         }
         return false;
     }
 
-    /// <summary>
-    /// Avança a simulação particionada em tiles (0 B GC/frame, suporta até 128 interatores simultâneos).
-    /// </summary>
     public void StepSimulation(
         Vector3 centerWorldPos,
         float dt,
@@ -401,7 +445,10 @@ public sealed class GrassTrailMapSystem : IDisposable
 
         _lastStepHadInteractors = anyActiveInteractor;
         if (!anyActiveInteractor && !_hasActiveTrails)
+        {
+            if (_perMapHistory.Count > 0) _perMapHistory.Clear();
             return;
+        }
 
         _fixedStepAccumulator += safeDt;
         const float eps = 1e-5f;
@@ -421,7 +468,7 @@ public sealed class GrassTrailMapSystem : IDisposable
         }
         _fixedStepAccumulator = 0f;
 
-        // 1. Atualiza origem da janela com snap exato a texel e faz scroll se necessário
+        // 1. Atualiza origem da janela com snap exato a texel e faz scroll da textura GPU se necessário
         float halfWorld = _worldSizeMeters * 0.5f;
         int targetOriginX = Mathf.FloorToInt((centerWorldPos.x - halfWorld) / _texelWorldSize);
         int targetOriginZ = Mathf.FloorToInt((centerWorldPos.z - halfWorld) / _texelWorldSize);
@@ -443,7 +490,6 @@ public sealed class GrassTrailMapSystem : IDisposable
 
         if (scrollTexels.x != 0 || scrollTexels.y != 0)
         {
-            ScrollTileExpiries(scrollTexels);
             RenderTexture prevRt = _readFromA ? _rtA : _rtB;
             RenderTexture currRt = _readFromA ? _rtB : _rtA;
             _computeShader.SetTexture(_scrollKernel, _prevTrailMapId, prevRt);
@@ -455,23 +501,69 @@ public sealed class GrassTrailMapSystem : IDisposable
             _readFromA = !_readFromA;
         }
 
+        // 2. Resolve histórico independente POR MAPA (ignora histórico compartilhado quando selectedInteractors é fornecido)
+        int prevGen = _historyGeneration;
+        int currGen = ++_historyGeneration;
+        for (int k = 0; k < clampedInterCount; k++)
+        {
+            if (selectedInteractors != null && k < selectedInteractors.Length && selectedInteractors[k] != null)
+            {
+                int id = selectedInteractors[k].GetInstanceID();
+                if (_perMapHistory.TryGetValue(id, out TrailHistoryEntry entry) && entry.LastSeenGeneration == prevGen)
+                {
+                    _resolvedPrevPosBuffer[k] = new Vector4(entry.LastPos.x, entry.LastPos.y, entry.LastPos.z, 1f);
+                }
+                else
+                {
+                    _resolvedPrevPosBuffer[k] = Vector4.zero;
+                }
+            }
+            else if (prevPos != null && k < prevPos.Length)
+            {
+                _resolvedPrevPosBuffer[k] = prevPos[k];
+            }
+            else
+            {
+                _resolvedPrevPosBuffer[k] = Vector4.zero;
+            }
+        }
+
         RenderTexture activeRt = _readFromA ? _rtA : _rtB;
         int tileGroups = Mathf.Max(1, _tileSizeTexels / 8);
+        float invTileWorld = 1f / Mathf.Max(0.01f, _tileWorldSize);
+        float winMinX = _worldOriginXZ.x;
+        float winMaxX = _worldOriginXZ.x + _worldSizeMeters;
+        float winMinZ = _worldOriginXZ.y;
+        float winMaxZ = _worldOriginXZ.y + _worldSizeMeters;
 
         for (int sub = 0; sub < substeps; sub++)
         {
-            // Decrementa expiração por tile
-            for (int t = 0; t < TotalTileCount; t++)
+            // 2a. Decrementa expiração em coordenadas mundiais fixas de tiles (zero expansão artificial sub-tile!)
+            _worldTileKeysScratch.Clear();
+            foreach (var kv in _worldTileExpiries)
+                _worldTileKeysScratch.Add(kv.Key);
+
+            for (int i = 0; i < _worldTileKeysScratch.Count; i++)
             {
-                if (_tileExpiryRemaining[t] > 0f)
-                    _tileExpiryRemaining[t] = Mathf.Max(0f, _tileExpiryRemaining[t] - stepDt);
-                _tileTempCounts[t] = 0;
+                WorldTileKey key = _worldTileKeysScratch[i];
+                float rem = _worldTileExpiries[key] - stepDt;
+                float tMinX = key.TX * _tileWorldSize;
+                float tMaxX = tMinX + _tileWorldSize;
+                float tMinZ = key.TZ * _tileWorldSize;
+                float tMaxZ = tMinZ + _tileWorldSize;
+                bool outOfWindow = tMaxX <= winMinX || tMinX >= winMaxX || tMaxZ <= winMinZ || tMinZ >= winMaxZ;
+                if (rem <= 0f || outOfWindow)
+                    _worldTileExpiries.Remove(key);
+                else
+                    _worldTileExpiries[key] = rem;
             }
 
-            // Preenche staging GPU de interatores (com interpolação de subpassos) e distribui pelos tiles intersectados
+            Array.Clear(_tileTempCounts, 0, TotalTileCount);
+            Array.Clear(_localTileHasRecovery, 0, TotalTileCount);
+
+            // 2b. Passe 1: prepara interatores e conta referências por tile local (SEM limite de 16/tile!)
             float t0 = sub / (float)substeps;
             float t1 = (sub + 1) / (float)substeps;
-            float invTileWorld = 1f / Mathf.Max(0.01f, _tileWorldSize);
             int validInterCount = 0;
 
             for (int k = 0; k < clampedInterCount; k++)
@@ -482,7 +574,7 @@ public sealed class GrassTrailMapSystem : IDisposable
                     continue;
 
                 Vector4 shp = shapeParams[k];
-                Vector4 prv = prevPos != null && k < prevPos.Length ? prevPos[k] : Vector4.zero;
+                Vector4 prv = _resolvedPrevPosBuffer[k];
                 Vector4 effCurr = curr;
                 Vector4 effPrev = prv;
 
@@ -511,8 +603,8 @@ public sealed class GrassTrailMapSystem : IDisposable
                     ShapeParams = shp,
                     PrevPos = effPrev
                 };
+                _interactorProcessedFlag[gpuIdx] = false;
 
-                // Calcula AABB XZ do interator (incluindo sweep se ativo) para atribuir apenas aos tiles afetados
                 float r = effCurr.w;
                 if (shp.x >= 1.5f) r += Mathf.Max(shp.y, shp.w);
                 else if (shp.x > 0.5f) r += shp.y;
@@ -534,34 +626,63 @@ public sealed class GrassTrailMapSystem : IDisposable
                     }
                 }
 
-                int minTX = Mathf.Clamp(Mathf.FloorToInt((minX - _worldOriginXZ.x) * invTileWorld), 0, TileGridSize - 1);
-                int maxTX = Mathf.Clamp(Mathf.FloorToInt((maxX - _worldOriginXZ.x) * invTileWorld), 0, TileGridSize - 1);
-                int minTZ = Mathf.Clamp(Mathf.FloorToInt((minZ - _worldOriginXZ.y) * invTileWorld), 0, TileGridSize - 1);
-                int maxTZ = Mathf.Clamp(Mathf.FloorToInt((maxZ - _worldOriginXZ.y) * invTileWorld), 0, TileGridSize - 1);
-
-                // Verifica se o interator realmente sobrepõe a janela
-                if (maxX < _worldOriginXZ.x || minX > _worldOriginXZ.x + _worldSizeMeters ||
-                    maxZ < _worldOriginXZ.y || minZ > _worldOriginXZ.y + _worldSizeMeters)
+                if (maxX <= winMinX || minX >= winMaxX || maxZ <= winMinZ || minZ >= winMaxZ)
+                {
+                    _interactorInWindow[gpuIdx] = false;
                     continue;
+                }
 
-                for (int tz = minTZ; tz <= maxTZ; tz++)
+                _interactorInWindow[gpuIdx] = true;
+                int minLTX = Mathf.Clamp(Mathf.FloorToInt((minX - winMinX) * invTileWorld), 0, TileGridSize - 1);
+                int maxLTX = Mathf.Clamp(Mathf.FloorToInt((maxX - winMinX) * invTileWorld), 0, TileGridSize - 1);
+                int minLTZ = Mathf.Clamp(Mathf.FloorToInt((minZ - winMinZ) * invTileWorld), 0, TileGridSize - 1);
+                int maxLTZ = Mathf.Clamp(Mathf.FloorToInt((maxZ - winMinZ) * invTileWorld), 0, TileGridSize - 1);
+                _interactorMinTX[gpuIdx] = minLTX;
+                _interactorMaxTX[gpuIdx] = maxLTX;
+                _interactorMinTZ[gpuIdx] = minLTZ;
+                _interactorMaxTZ[gpuIdx] = maxLTZ;
+
+                for (int tz = minLTZ; tz <= maxLTZ; tz++)
                 {
                     int row = tz * TileGridSize;
-                    for (int tx = minTX; tx <= maxTX; tx++)
-                    {
-                        int tIdx = row + tx;
-                        int cnt = _tileTempCounts[tIdx];
-                        if (cnt < MaxInteractorsPerTile)
-                        {
-                            _tileInteractorIndicesStaging[tIdx * MaxInteractorsPerTile + cnt] = (uint)gpuIdx;
-                            _tileTempCounts[tIdx] = cnt + 1;
-                        }
-                        _tileExpiryRemaining[tIdx] = _maxExpirySeconds;
-                    }
+                    for (int tx = minLTX; tx <= maxLTX; tx++)
+                        _tileTempCounts[row + tx]++;
                 }
+
+                // Registra expiração nos tiles MUNDIAIS fixos tocados pelo interator
+                int wMinTX = Mathf.FloorToInt(minX * invTileWorld);
+                int wMaxTX = Mathf.FloorToInt(maxX * invTileWorld);
+                int wMinTZ = Mathf.FloorToInt(minZ * invTileWorld);
+                int wMaxTZ = Mathf.FloorToInt(maxZ * invTileWorld);
+                for (int wz = wMinTZ; wz <= wMaxTZ; wz++)
+                    for (int wx = wMinTX; wx <= wMaxTX; wx++)
+                        _worldTileExpiries[new WorldTileKey { TX = wx, TZ = wz }] = _maxExpirySeconds;
             }
 
-            // Compacta lista de tiles ativos (tiles com interatores OU em recuperação) e calcula bounds exatos
+            // 2c. Projeta tiles mundiais em recuperação para os tiles locais correspondentes
+            foreach (var kv in _worldTileExpiries)
+            {
+                float tMinX = kv.Key.TX * _tileWorldSize;
+                float tMaxX = tMinX + _tileWorldSize;
+                float tMinZ = kv.Key.TZ * _tileWorldSize;
+                float tMaxZ = tMinZ + _tileWorldSize;
+                if (tMaxX <= winMinX || tMinX >= winMaxX || tMaxZ <= winMinZ || tMinZ >= winMaxZ)
+                    continue;
+                int lMinX = Mathf.Clamp(Mathf.FloorToInt((tMinX - winMinX) * invTileWorld), 0, TileGridSize - 1);
+                int lMaxX = Mathf.Clamp(Mathf.FloorToInt((tMaxX - 1e-4f - winMinX) * invTileWorld), 0, TileGridSize - 1);
+                int lMinZ = Mathf.Clamp(Mathf.FloorToInt((tMinZ - winMinZ) * invTileWorld), 0, TileGridSize - 1);
+                int lMaxZ = Mathf.Clamp(Mathf.FloorToInt((tMaxZ - 1e-4f - winMinZ) * invTileWorld), 0, TileGridSize - 1);
+                for (int lz = lMinZ; lz <= lMaxZ; lz++)
+                    for (int lx = lMinX; lx <= lMaxX; lx++)
+                        _localTileHasRecovery[lz * TileGridSize + lx] = true;
+            }
+
+            // 2d. Prefix Sum dinâmico (aloca exatamente o espaço necessário por tile -> suporta 128 no mesmo tile!)
+            int runningOffset = 0;
+            int overflowTiles = 0;
+            int discardedRefs = 0;
+            int maxInSingleTile = 0;
+            int totalRefsInActive = 0;
             int activeCount = 0;
             int contactTiles = 0;
             int recoveryTiles = 0;
@@ -570,30 +691,80 @@ public sealed class GrassTrailMapSystem : IDisposable
 
             for (int t = 0; t < TotalTileCount; t++)
             {
-                int ic = _tileTempCounts[t];
+                int wanted = _tileTempCounts[t];
+                int avail = Math.Max(0, TileIndexBufferCapacity - runningOffset);
+                int granted = Math.Min(wanted, avail);
+                if (granted < wanted)
+                {
+                    overflowTiles++;
+                    discardedRefs += (wanted - granted);
+                }
+
                 _tileSpansStaging[t] = new TileSpanGpu
                 {
-                    StartOffset = (uint)(t * MaxInteractorsPerTile),
-                    Count = (uint)ic
+                    StartOffset = (uint)runningOffset,
+                    Count = (uint)granted
                 };
+                _tileWriteCursors[t] = runningOffset;
+                runningOffset += granted;
 
-                if (ic > 0 || _tileExpiryRemaining[t] > 0f)
+                if (granted > maxInSingleTile) maxInSingleTile = granted;
+                totalRefsInActive += granted;
+
+                if (granted > 0 || _localTileHasRecovery[t])
                 {
                     _activeTileIndicesStaging[activeCount++] = (uint)t;
-                    if (ic > 0) contactTiles++;
+                    if (granted > 0) contactTiles++;
                     else recoveryTiles++;
 
                     int tx = t % TileGridSize;
                     int tz = t / TileGridSize;
                     Vector3 bCenter = new Vector3(
-                        _worldOriginXZ.x + (tx + 0.5f) * _tileWorldSize,
+                        winMinX + (tx + 0.5f) * _tileWorldSize,
                         0f,
-                        _worldOriginXZ.y + (tz + 0.5f) * _tileWorldSize);
+                        winMinZ + (tz + 0.5f) * _tileWorldSize);
                     Bounds tb = new Bounds(bCenter, new Vector3(_tileWorldSize, 2000f, _tileWorldSize));
                     if (!hasBounds) { tightBounds = tb; hasBounds = true; }
                     else tightBounds.Encapsulate(tb);
                 }
             }
+
+            // 2e. Passe 2: preenche lista compacta de índices por tile
+            int uniqueProcessed = 0;
+            for (int gpuIdx = 0; gpuIdx < validInterCount; gpuIdx++)
+            {
+                if (!_interactorInWindow[gpuIdx]) continue;
+                int minLTX = _interactorMinTX[gpuIdx];
+                int maxLTX = _interactorMaxTX[gpuIdx];
+                int minLTZ = _interactorMinTZ[gpuIdx];
+                int maxLTZ = _interactorMaxTZ[gpuIdx];
+                for (int tz = minLTZ; tz <= maxLTZ; tz++)
+                {
+                    int row = tz * TileGridSize;
+                    for (int tx = minLTX; tx <= maxLTX; tx++)
+                    {
+                        int tIdx = row + tx;
+                        uint spanEnd = _tileSpansStaging[tIdx].StartOffset + _tileSpansStaging[tIdx].Count;
+                        int cursor = _tileWriteCursors[tIdx];
+                        if (cursor < spanEnd)
+                        {
+                            _tileInteractorIndicesStaging[cursor] = (uint)gpuIdx;
+                            _tileWriteCursors[tIdx] = cursor + 1;
+                            if (!_interactorProcessedFlag[gpuIdx])
+                            {
+                                _interactorProcessedFlag[gpuIdx] = true;
+                                uniqueProcessed++;
+                            }
+                        }
+                    }
+                }
+            }
+
+            OverflowTileCount = overflowTiles;
+            DiscardedTileInteractorReferences = discardedRefs;
+            MaxInteractorsInSingleTile = maxInSingleTile;
+            AverageInteractorsPerActiveTile = activeCount > 0 ? (totalRefsInActive / (float)activeCount) : 0f;
+            UniqueProcessedInteractorCount = uniqueProcessed;
 
             _activeTileCount = activeCount;
             _activeContactTileCount = contactTiles;
@@ -616,7 +787,8 @@ public sealed class GrassTrailMapSystem : IDisposable
                 _interactorsBuffer.SetData(_gpuInteractorsStaging, 0, 0, validInterCount);
             _activeTileIndicesBuffer.SetData(_activeTileIndicesStaging, 0, 0, activeCount);
             _tileSpansBuffer.SetData(_tileSpansStaging, 0, 0, TotalTileCount);
-            _tileInteractorIndicesBuffer.SetData(_tileInteractorIndicesStaging, 0, 0, TotalTileCount * MaxInteractorsPerTile);
+            if (runningOffset > 0)
+                _tileInteractorIndicesBuffer.SetData(_tileInteractorIndicesStaging, 0, 0, runningOffset);
 
             _computeShader.SetTexture(_stepTilesKernel, _currTrailMapId, activeRt);
             _computeShader.SetTexture(_stepTilesKernel, _terrainHeightmapId, _terrainHeightTex != null ? (Texture)_terrainHeightTex : Texture2D.blackTexture);
@@ -638,7 +810,8 @@ public sealed class GrassTrailMapSystem : IDisposable
             _lastStepDispatched = true;
         }
 
-        if (_lastStepDispatched && selectedInteractors != null && clampedInterCount > 0)
+        // 3. Atualiza histórico independente deste mapa e remove interatores que saíram da seleção
+        if (_lastStepDispatched && selectedInteractors != null)
         {
             int lim = Mathf.Min(clampedInterCount, selectedInteractors.Length);
             for (int k = 0; k < lim; k++)
@@ -646,49 +819,28 @@ public sealed class GrassTrailMapSystem : IDisposable
                 if (selectedInteractors[k] != null)
                 {
                     Vector4 c = posRadius[k];
-                    selectedInteractors[k].CommitTrailSimulatedPosition(new Vector3(c.x, c.y, c.z));
-                }
-            }
-        }
-    }
-
-    private void ScrollTileExpiries(Vector2Int scrollTexels)
-    {
-        float fShiftX = scrollTexels.x / (float)Mathf.Max(1, _tileSizeTexels);
-        float fShiftZ = scrollTexels.y / (float)Mathf.Max(1, _tileSizeTexels);
-        int minDX = Mathf.FloorToInt(fShiftX);
-        int maxDX = Mathf.CeilToInt(fShiftX);
-        int minDZ = Mathf.FloorToInt(fShiftZ);
-        int maxDZ = Mathf.CeilToInt(fShiftZ);
-
-        Array.Clear(_tileExpiryScratch, 0, TotalTileCount);
-        for (int tz = 0; tz < TileGridSize; tz++)
-        {
-            for (int tx = 0; tx < TileGridSize; tx++)
-            {
-                float maxExp = 0f;
-                for (int dz = minDZ; dz <= maxDZ; dz++)
-                {
-                    int sz = tz + dz;
-                    if (sz < 0 || sz >= TileGridSize) continue;
-                    for (int dx = minDX; dx <= maxDX; dx++)
+                    Vector3 currPos = new Vector3(c.x, c.y, c.z);
+                    _perMapHistory[selectedInteractors[k].GetInstanceID()] = new TrailHistoryEntry
                     {
-                        int sx = tx + dx;
-                        if (sx < 0 || sx >= TileGridSize) continue;
-                        float e = _tileExpiryRemaining[sz * TileGridSize + sx];
-                        if (e > maxExp) maxExp = e;
-                    }
+                        LastPos = currPos,
+                        LastSeenGeneration = currGen
+                    };
+                    selectedInteractors[k].CommitTrailSimulatedPosition(currPos);
                 }
-                _tileExpiryScratch[tz * TileGridSize + tx] = maxExp;
             }
+
+            // Pruning sem alocação de objetos que saíram da seleção (evita rastros retroativos ao retornarem)
+            _staleHistoryKeysScratch.Clear();
+            foreach (var kv in _perMapHistory)
+            {
+                if (kv.Value.LastSeenGeneration != currGen)
+                    _staleHistoryKeysScratch.Add(kv.Key);
+            }
+            for (int i = 0; i < _staleHistoryKeysScratch.Count; i++)
+                _perMapHistory.Remove(_staleHistoryKeysScratch[i]);
         }
-        Array.Copy(_tileExpiryScratch, _tileExpiryRemaining, TotalTileCount);
     }
 
-    /// <summary>
-    /// Referência matemática na CPU idêntica ao shader HLSL (GrassIndirectURP.shader):
-    /// avalia a recuperação elástica amortecida + retenção de amassamento por espécie.
-    /// </summary>
     public static Vector2 EvaluateElasticRecoveryCpu(
         Vector4 trailSample,
         float recoveryTimeSeconds,
@@ -733,9 +885,6 @@ public sealed class GrassTrailMapSystem : IDisposable
         return peakBend * totalFactor;
     }
 
-    /// <summary>
-    /// Lê um texel específico do mapa GPU (uso exclusivo em testes automatizados e diagnóstico).
-    /// </summary>
     public Color ReadTrailPixelForTesting(Vector3 worldPos)
     {
         RenderTexture src = CurrentTrailTexture;
@@ -785,6 +934,8 @@ public sealed class GrassTrailMapSystem : IDisposable
         _tileSpansBuffer?.Dispose(); _tileSpansBuffer = null;
         _tileInteractorIndicesBuffer?.Dispose(); _tileInteractorIndicesBuffer = null;
         ReleaseHeightmapTexture();
+        _worldTileExpiries.Clear();
+        _perMapHistory.Clear();
         _cachedTerrain = null;
         _cachedTerrainData = null;
         _cachedHeightmapVersion = 0u;

@@ -423,7 +423,8 @@ public class GrassGenerationController : MonoBehaviour
         if (!enabled)
         {
             _trailMapSystem.ClearTrails();
-            _indirectRenderer?.SetTrailMapState(false, default);
+            _trailMapSystem.ResetPositionHistory();
+            _indirectRenderer?.SetTrailMapState(false, default, null, InteractionLodMaxDistance);
         }
         ApplyTrailMapToActiveMaterials();
     }
@@ -432,6 +433,11 @@ public class GrassGenerationController : MonoBehaviour
     {
         _trailStrength = Mathf.Clamp(trailStrength, 0f, 3f);
         ApplyTrailMapToActiveMaterials();
+    }
+
+    public void SetTrailMapResolution(int resolution)
+    {
+        _trailMapResolution = Mathf.Clamp(Mathf.ClosestPowerOfTwo(Mathf.Max(128, resolution)), 128, 1024);
     }
 
     public void ClearInteractionTrails()
@@ -1825,13 +1831,14 @@ public class GrassGenerationController : MonoBehaviour
         }
     }
 
-    public int InvalidateTerrainRegion(Bounds worldBounds)
+    public int InvalidateTerrainRegion(Bounds worldBounds, TerrainInvalidationKind kind = TerrainInvalidationKind.AlphamapPaint)
     {
-        _trailMapSystem.InvalidateTerrainHeightmap();
+        if (kind == TerrainInvalidationKind.HeightSculpt)
+            _trailMapSystem.InvalidateTerrainHeightmap();
         if (!_isIndirectActive || !_streamingManager.IsInitialized)
             return 0;
 
-        int invalidated = _streamingManager.IsInitialized ? _streamingManager.InvalidateRegion(worldBounds) : 0;
+        int invalidated = _streamingManager.IsInitialized ? _streamingManager.InvalidateRegion(worldBounds, kind) : 0;
 
         // Atualiza também o trecho afetado do mapa de cobertura permanente (sem recalcular regiões distantes)
         if (_grassCoverageMap != null && _grassCoverageMap.isReadable)
@@ -2782,7 +2789,7 @@ public class GrassGenerationController : MonoBehaviour
 
             if (_trailMapSystem.IsInitialized)
             {
-                _trailMapSystem.SetTerrainHeightmap(TerrainInstance, CalculateMaxBladeHeight(), forceRebuild: false, heightmapVersion: _streamingManager.CurrentSnapshotVersion);
+                _trailMapSystem.SetTerrainHeightmap(TerrainInstance, CalculateMaxBladeHeight(), forceRebuild: false, heightmapVersion: _streamingManager.CurrentHeightmapVersion);
                 _trailMapSystem.StepSimulation(refPos, dt, computeCount, _computePosRadiusBuffer, _computeVelStrengthBuffer, _computeShapeParamsBuffer, _computePrevPosBuffer, _computeSelectedInteractorsBuffer);
                 _indirectRenderer?.SetTrailMapState(_trailMapSystem.HasActiveTrails, _trailMapSystem.ActiveTrailWorldBounds, _trailMapSystem, InteractionLodMaxDistance);
             }

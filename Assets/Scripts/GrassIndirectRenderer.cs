@@ -55,6 +55,7 @@ public class GrassIndirectRenderer : IDisposable
     {
         public int HandleIndex;
         public int SliceIndex;
+        public uint ChunkInteractorMask;
     }
 
     private struct RefMeshDedupeKey : IEquatable<RefMeshDedupeKey>
@@ -104,8 +105,10 @@ public class GrassIndirectRenderer : IDisposable
         public GraphicsBuffer InstanceBuffer;
         public GraphicsBuffer CommandBuffer;
         public GraphicsBuffer ChunkTransformBuffer;
+        public GraphicsBuffer ChunkInteractorMaskBuffer;
         public GraphicsBuffer.IndirectDrawIndexedArgs[] CommandStaging;
         public GrassChunkQuantizationTransform[] TransformStaging;
+        public uint[] ChunkMaskStaging;
 
         // Buckets pré-alocados indexados por [(isEnrichment ? 1 : 0) * speciesCount * bandCount + speciesIndex * bandCount + lodBand] -> 0 alocações por frame
         public readonly List<PendingSliceDraw>[] BucketDraws;
@@ -156,8 +159,11 @@ public class GrassIndirectRenderer : IDisposable
             CommandBuffer = null;
             ChunkTransformBuffer?.Release();
             ChunkTransformBuffer = null;
+            ChunkInteractorMaskBuffer?.Release();
+            ChunkInteractorMaskBuffer = null;
             CommandStaging = null;
             TransformStaging = null;
+            ChunkMaskStaging = null;
             Capacity = 0;
             UsedInstances = 0;
             ReservedChunkCount = 0;
@@ -174,6 +180,8 @@ public class GrassIndirectRenderer : IDisposable
     private static readonly int _grassInstancesId = Shader.PropertyToID("_GrassInstances");
     private static readonly int _grassCompactInstancesId = Shader.PropertyToID("_GrassCompactInstances");
     private static readonly int _grassChunkTransformsId = Shader.PropertyToID("_GrassChunkTransforms");
+    private static readonly int _grassChunkInteractorMasksId = Shader.PropertyToID("_GrassChunkInteractorMasks");
+    private static readonly int _hasPerChunkInteractorMasksId = Shader.PropertyToID("_HasPerChunkInteractorMasks");
     private static readonly int _useCompactInstancesId = Shader.PropertyToID("_UseCompactInstances");
     private static readonly int _currentLodBandId = Shader.PropertyToID("_CurrentLodBand");
     private static readonly int _lodBandCountId = Shader.PropertyToID("_LodBandCount");
@@ -206,6 +214,7 @@ public class GrassIndirectRenderer : IDisposable
     private GrassTrailMapSystem _trailMapSystem;
     private float _interactionLodMaxDistance = 110f;
     private const uint TrailOnlyChunkMaskFlag = 1u << 20;
+    private const uint NoInteractionChunkMaskFlag = 1u << 21;
     public int LastInteractionAffectedChunkCount { get; private set; }
     public bool LastInteractionAffectedChunkCountValid { get; private set; }
     public int LastInteractionAffectedSliceCount { get; private set; }
@@ -1180,6 +1189,9 @@ public class GrassIndirectRenderer : IDisposable
                 (_trailMapSystem != null
                     ? _trailMapSystem.IntersectsAnyActiveTile(in h.WorldBounds)
                     : h.WorldBounds.Intersects(_activeTrailWorldBounds));
+            uint resolvedChunkMask = chunkInterMask != 0u
+                ? chunkInterMask
+                : (chunkHasTrail ? TrailOnlyChunkMaskFlag : NoInteractionChunkMaskFlag);
             if (chunkInterMask != 0u || chunkHasTrail)
                 LastInteractionAffectedChunkCount++;
 
@@ -1192,7 +1204,8 @@ public class GrassIndirectRenderer : IDisposable
                     blk.BucketDraws[bIdx].Add(new PendingSliceDraw
                     {
                         HandleIndex = i,
-                        SliceIndex = s
+                        SliceIndex = s,
+                        ChunkInteractorMask = resolvedChunkMask
                     });
                     blk.BucketInteractorMasks[bIdx] |= chunkInterMask;
                     if (chunkHasTrail) blk.BucketHasTrail[bIdx] = true;
@@ -1206,7 +1219,8 @@ public class GrassIndirectRenderer : IDisposable
                 blk.BucketDraws[bIdx].Add(new PendingSliceDraw
                 {
                     HandleIndex = i,
-                    SliceIndex = -1
+                    SliceIndex = -1,
+                    ChunkInteractorMask = resolvedChunkMask
                 });
                 blk.BucketInteractorMasks[bIdx] |= chunkInterMask;
                 if (chunkHasTrail) blk.BucketHasTrail[bIdx] = true;
@@ -1338,6 +1352,10 @@ public class GrassIndirectRenderer : IDisposable
                             {
                                 block.TransformStaging[writeCursor] = h.QuantizationTransform;
                             }
+                            if (block.ChunkMaskStaging != null)
+                            {
+                                block.ChunkMaskStaging[writeCursor] = entry.ChunkInteractorMask;
+                            }
 
                             writeCursor++;
                             emittedForBucket++;
@@ -1373,6 +1391,10 @@ public class GrassIndirectRenderer : IDisposable
             if (_layout.IsCompact16 && block.ChunkTransformBuffer != null)
             {
                 block.ChunkTransformBuffer.SetData(block.TransformStaging, 0, 0, writeCursor);
+            }
+            if (block.ChunkInteractorMaskBuffer != null && block.ChunkMaskStaging != null)
+            {
+                block.ChunkInteractorMaskBuffer.SetData(block.ChunkMaskStaging, 0, 0, writeCursor);
             }
 
             for (int layer = 0; layer < 2; layer++)
@@ -1508,7 +1530,14 @@ public class GrassIndirectRenderer : IDisposable
                 distanceMetric,
                 _speciesCount,
                 bandCount,
-                useGpuTerrainOcclusion);
+                useGpuTerrainOcclusion,
+                outputChunkMaskBuffer: block.ChunkInteractorMaskBuffer,
+                interactorCount: _activeInteractorCount,
+                interactorPosRadius: _activeInteractorPosRadius,
+                interactorShapeParams: _activeInteractorShapeParams,
+                interactionMaxDistance: _interactionLodMaxDistance,
+                hasActiveTrails: _hasActiveTrails,
+                activeTrailBounds: _activeTrailWorldBounds);
 
             block.CommandCount = state.TotalCommandSlots;
             LastSubmittedCommandCount += state.TotalCommandSlots;
@@ -1866,6 +1895,11 @@ public class GrassIndirectRenderer : IDisposable
         {
             mpb.SetBuffer(_grassInstancesId, blk.InstanceBuffer);
         }
+        if (blk.ChunkInteractorMaskBuffer != null)
+        {
+            mpb.SetBuffer(_grassChunkInteractorMasksId, blk.ChunkInteractorMaskBuffer);
+            mpb.SetFloat(_hasPerChunkInteractorMasksId, 1f);
+        }
         mpb.SetFloat(_useCompactInstancesId, _layout.IsCompact16 ? 1f : 0f);
         mpb.SetFloat(_currentLodBandId, lodBand);
         mpb.SetFloat(_lodBandCountId, blk.BandCount);
@@ -2084,13 +2118,18 @@ public class GrassIndirectRenderer : IDisposable
             transformStaging = new GrassChunkQuantizationTransform[safeInitialCmds];
         }
 
+        GraphicsBuffer maskBuf = new GraphicsBuffer(GraphicsBuffer.Target.Structured, safeInitialCmds, sizeof(uint));
+        uint[] maskStaging = new uint[safeInitialCmds];
+
         GpuInstanceBlock block = new GpuInstanceBlock(_speciesCount, _activeBandCount)
         {
             InstanceBuffer = instanceBuf,
             CommandBuffer = commandBuf,
             ChunkTransformBuffer = transformBuf,
+            ChunkInteractorMaskBuffer = maskBuf,
             CommandStaging = new GraphicsBuffer.IndirectDrawIndexedArgs[safeInitialCmds],
             TransformStaging = transformStaging,
+            ChunkMaskStaging = maskStaging,
             Capacity = capacity,
             UsedInstances = 0,
             ReservedChunkCount = 0,
@@ -2144,6 +2183,11 @@ public class GrassIndirectRenderer : IDisposable
             mpb.SetBuffer(_grassInstancesId, block.InstanceBuffer);
         }
 
+        if (block.ChunkInteractorMaskBuffer != null)
+        {
+            mpb.SetBuffer(_grassChunkInteractorMasksId, block.ChunkInteractorMaskBuffer);
+            mpb.SetFloat(_hasPerChunkInteractorMasksId, 1f);
+        }
         mpb.SetFloat(_useCompactInstancesId, _layout.IsCompact16 ? 1f : 0f);
         mpb.SetFloat(_currentLodBandId, lodBand);
         mpb.SetFloat(_lodBandCountId, block.BandCount);
@@ -2260,13 +2304,17 @@ public class GrassIndirectRenderer : IDisposable
         block.CommandBuffer = new GraphicsBuffer(cmdTarget, desiredLen, GraphicsBuffer.IndirectDrawIndexedArgs.size);
         Array.Resize(ref block.CommandStaging, desiredLen);
 
+        block.ChunkInteractorMaskBuffer?.Release();
+        block.ChunkInteractorMaskBuffer = new GraphicsBuffer(GraphicsBuffer.Target.Structured, desiredLen, sizeof(uint));
+        Array.Resize(ref block.ChunkMaskStaging, desiredLen);
+
         if (_layout.IsCompact16)
         {
             block.ChunkTransformBuffer?.Release();
             block.ChunkTransformBuffer = new GraphicsBuffer(GraphicsBuffer.Target.Structured, desiredLen, GrassChunkQuantizationTransform.StrideBytes);
             Array.Resize(ref block.TransformStaging, desiredLen);
-            BindBlockPropertyBlocks(block);
         }
+        BindBlockPropertyBlocks(block);
 
         RecalculateAuxBufferBytes();
         return true;

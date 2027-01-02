@@ -138,6 +138,7 @@ public class GrassValidationCourse : MonoBehaviour
     private int _gpuOcclusionOverride = -1; // -1 = default da cena, 0 = OFF, 1 = ON
     private int _asyncStreamingOverride = -1; // -1 = default da cena, 0 = Síncrono, 1 = Jobs+Burst Assíncrono
     private int _trailsOverride = -1; // -1 = default da cena, 0 = desligado, 1 = ligado
+    private int _trailResolutionOverride = -1;
     private bool _trailsRecoveryOnly = false;
     private bool _trailsRecoveryCleaned = false;
     private int _benchmarkInteractorCount = 0;
@@ -235,6 +236,7 @@ public class GrassValidationCourse : MonoBehaviour
         int gpuOcclusionOverride = -1;
         int asyncStreamingOverride = -1;
         int trailsOverride = -1;
+        int trailResOverride = -1;
         bool trailsRecoveryOnly = false;
         int benchmarkInteractors = 0;
         bool freezeCamera = false;
@@ -269,6 +271,8 @@ public class GrassValidationCourse : MonoBehaviour
                 int.TryParse(args[++i], out benchmarkInteractors);
             else if (string.Equals(args[i], "-trailsEnabled", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
                 int.TryParse(args[++i], out trailsOverride);
+            else if (string.Equals(args[i], "-trailResolution", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+                int.TryParse(args[++i], out trailResOverride);
             else if (string.Equals(args[i], "-trailsRecoveryOnly", StringComparison.OrdinalIgnoreCase))
                 trailsRecoveryOnly = true;
             else if (string.Equals(args[i], "-courseFreezeCamera", StringComparison.OrdinalIgnoreCase))
@@ -289,6 +293,7 @@ public class GrassValidationCourse : MonoBehaviour
         course._gpuOcclusionOverride = gpuOcclusionOverride;
         course._asyncStreamingOverride = asyncStreamingOverride;
         course._trailsOverride = trailsOverride;
+        course._trailResolutionOverride = trailResOverride;
         course._trailsRecoveryOnly = trailsRecoveryOnly;
         course._benchmarkInteractorCount = Mathf.Clamp(benchmarkInteractors, 0, GrassInteractionManager.MaxComputeInteractors);
         course._freezeCamera = freezeCamera;
@@ -409,6 +414,8 @@ public class GrassValidationCourse : MonoBehaviour
             _settleTimer.Reset();
 
         ApplyPoseForStep(0);
+        if (_controller != null && _trailResolutionOverride > 0)
+            _controller.SetTrailMapResolution(_trailResolutionOverride);
         if (_controller != null && _trailsOverride >= 0)
             _controller.SetInteractionTrailsEnabled(_trailsOverride > 0);
         if (_controller != null && _trailsRecoveryOnly)

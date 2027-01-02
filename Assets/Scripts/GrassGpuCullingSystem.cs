@@ -119,6 +119,14 @@ public sealed class GrassGpuCullingSystem : IDisposable
     private static readonly int _bucketCapacitiesId = Shader.PropertyToID("_BucketCapacities");
     private static readonly int _outputCommandsId = Shader.PropertyToID("_OutputCommands");
     private static readonly int _outputTransformsId = Shader.PropertyToID("_OutputTransforms");
+    private static readonly int _outputChunkInteractorMasksId = Shader.PropertyToID("_OutputChunkInteractorMasks");
+    private static readonly int _interactorCountId = Shader.PropertyToID("_InteractorCount");
+    private static readonly int _interactionMaxDistSqrId = Shader.PropertyToID("_InteractionMaxDistSqr");
+    private static readonly int _hasActiveTrailsId = Shader.PropertyToID("_HasActiveTrails");
+    private static readonly int _activeTrailBoundsMinId = Shader.PropertyToID("_ActiveTrailBoundsMin");
+    private static readonly int _activeTrailBoundsMaxId = Shader.PropertyToID("_ActiveTrailBoundsMax");
+    private static readonly int _interactorPosRadiusId = Shader.PropertyToID("_InteractorPosRadius");
+    private static readonly int _interactorShapeParamsId = Shader.PropertyToID("_InteractorShapeParams");
     private static readonly int _bucketWriteCountersId = Shader.PropertyToID("_BucketWriteCounters");
     private static readonly int _telemetryCountersId = Shader.PropertyToID("_TelemetryCounters");
 
@@ -494,7 +502,14 @@ public sealed class GrassGpuCullingSystem : IDisposable
         GrassDistanceMetric distanceMetric,
         int speciesCount,
         int bandCount,
-        bool useTerrainOcclusion)
+        bool useTerrainOcclusion,
+        GraphicsBuffer outputChunkMaskBuffer = null,
+        int interactorCount = 0,
+        Vector4[] interactorPosRadius = null,
+        Vector4[] interactorShapeParams = null,
+        float interactionMaxDistance = 110f,
+        bool hasActiveTrails = false,
+        Bounds activeTrailBounds = default)
     {
         if (!IsReady || state == null || state.CandidateCount <= 0 || state.TotalCommandSlots <= 0)
             return;
@@ -558,10 +573,25 @@ public sealed class GrassGpuCullingSystem : IDisposable
         _computeShader.SetVectorArray(_frustumPlanesId, _frustumPlanesVec);
         _computeShader.SetVectorArray(_lodBandMaxDistAndDensityId, _lodBandParamsVec);
 
+        int safeInterCount = (interactorPosRadius != null && interactorShapeParams != null) ? Mathf.Clamp(interactorCount, 0, 16) : 0;
+        _computeShader.SetInt(_interactorCountId, safeInterCount);
+        _computeShader.SetFloat(_interactionMaxDistSqrId, Mathf.Max(10f, interactionMaxDistance) * Mathf.Max(10f, interactionMaxDistance));
+        _computeShader.SetInt(_hasActiveTrailsId, hasActiveTrails ? 1 : 0);
+        _computeShader.SetVector(_activeTrailBoundsMinId, hasActiveTrails ? (Vector4)activeTrailBounds.min : Vector4.zero);
+        _computeShader.SetVector(_activeTrailBoundsMaxId, hasActiveTrails ? (Vector4)activeTrailBounds.max : Vector4.zero);
+        if (safeInterCount > 0)
+        {
+            _computeShader.SetVectorArray(_interactorPosRadiusId, interactorPosRadius);
+            _computeShader.SetVectorArray(_interactorShapeParamsId, interactorShapeParams);
+        }
+
+        GraphicsBuffer maskBuf = outputChunkMaskBuffer != null ? outputChunkMaskBuffer : outputCommandBuffer;
+
         // Pass 1: zera contadores, telemetria e marca instanceCount = 0 em todos os slots
         _computeShader.SetBuffer(_clearKernel, _bucketWriteCountersId, state.BucketWriteCountersBuffer);
         _computeShader.SetBuffer(_clearKernel, _telemetryCountersId, state.TelemetryBuffer);
         _computeShader.SetBuffer(_clearKernel, _outputCommandsId, outputCommandBuffer);
+        _computeShader.SetBuffer(_clearKernel, _outputChunkInteractorMasksId, maskBuf);
         int clearGroups = Mathf.CeilToInt(Mathf.Max(9, Mathf.Max(state.TotalCommandSlots, state.BucketCount)) / 64f);
         _computeShader.Dispatch(_clearKernel, Mathf.Max(1, clearGroups), 1, 1);
 
@@ -574,6 +604,7 @@ public sealed class GrassGpuCullingSystem : IDisposable
         _computeShader.SetBuffer(_cullKernel, _telemetryCountersId, state.TelemetryBuffer);
         _computeShader.SetBuffer(_cullKernel, _outputCommandsId, outputCommandBuffer);
         _computeShader.SetBuffer(_cullKernel, _outputTransformsId, outputTransformBuffer != null ? outputTransformBuffer : outputCommandBuffer);
+        _computeShader.SetBuffer(_cullKernel, _outputChunkInteractorMasksId, maskBuf);
 
         int cullGroups = Mathf.CeilToInt(state.CandidateCount / 64f);
         _computeShader.Dispatch(_cullKernel, Mathf.Max(1, cullGroups), 1, 1);

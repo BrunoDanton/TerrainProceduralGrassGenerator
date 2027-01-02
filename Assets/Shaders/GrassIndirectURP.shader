@@ -117,6 +117,7 @@ Shader "Grass/IndirectURP"
         #else
         StructuredBuffer<GrassInstanceGPU> _GrassInstances;
         #endif
+        StructuredBuffer<uint> _GrassChunkInteractorMasks;
 
         TEXTURE2D(_TerrainColorMap);
         SAMPLER(sampler_TerrainColorMap);
@@ -150,6 +151,7 @@ Shader "Grass/IndirectURP"
             float _InteractionRadius;
             float _GrassInteractorCount;
             float _ChunkInteractorMask;
+            float _HasPerChunkInteractorMasks;
             float4 _InteractionBendParams;
             float4 _InteractionLodParams;
             float4 _GrassTrailMapParams;
@@ -587,7 +589,11 @@ Shader "Grass/IndirectURP"
 
             #ifdef _GRASS_INTERACTION_ON
             float interMaxDist = _InteractionLodParams.z > 1.0 ? _InteractionLodParams.z : 110.0;
-            if (metricDist < interMaxDist)
+            uint perChunkCmdId = (uint)round(max(0.0, _CommandStartOffset)) + GetCommandID(0);
+            uint chunkMask = _HasPerChunkInteractorMasks > 0.5
+                ? _GrassChunkInteractorMasks[perChunkCmdId]
+                : (uint)round(max(0.0, _ChunkInteractorMask));
+            if (metricDist < interMaxDist && chunkMask != 2097152u)
             {
                 float interFullDist = _InteractionLodParams.x > 1.0 ? _InteractionLodParams.x : 35.0;
                 float interFadeW = max(2.0, _InteractionLodParams.w > 0.5 ? _InteractionLodParams.w : 10.0);
@@ -598,7 +604,6 @@ Shader "Grass/IndirectURP"
                 float2 sumBendXZ = float2(0.0, 0.0);
                 float safeFalloff = clamp(_InteractionBendParams.y, 0.5, 5.0);
                 int interCount = min(16, (int)round(_GrassInteractorCount));
-                uint chunkMask = (uint)round(max(0.0, _ChunkInteractorMask));
                 bool skipLiveLoop = (chunkMask == 1048576u) || (liveLodWeight <= 0.001); // bit 20 ou fora da faixa de contato ao vivo
 
                 if (interCount > 0 && !skipLiveLoop)

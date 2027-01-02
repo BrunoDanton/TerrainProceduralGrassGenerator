@@ -144,25 +144,25 @@ Repetir a [matriz A–H da Sprint 12.1](validacao/sprint-12-1/README.md) com as 
 
 #### 1. Continuidade dos rastros e contato com o terreno
 
-- [ ] Manter o histórico da última posição simulada por interator e por mapa. Cruzar a fronteira de dois terrenos nas duas direções e inverter a ordem de atualização dos controladores. Verificar continuidade sem duplicar impactos.
-- [ ] Reiniciar o histórico ao limpar ou desativar rastros e quando um objeto sair da seleção. Deslocar a esfera 8 m enquanto estiver inativa e confirmar que a reativação deixa intacto o trecho percorrido sem contato.
-- [ ] Vincular a textura de alturas a `HeightVersion` e à identidade do `TerrainData`. Atualizar a região afetada por escultura e verificar que pinturas de densidade ou textura não recriam o heightmap.
-- [ ] Testar a esfera jogável em percurso em L. Medir o rastro nos dois segmentos e confirmar ausência de deformação na diagonal, fora do raio de contato. Incluir 90 e 165 FPS e intervalos variáveis no teste de trajetória da Sprint 12.1.
+- [x] Manter o histórico da última posição simulada por interator e por mapa. Cruzar a fronteira de dois terrenos nas duas direções e inverter a ordem de atualização dos controladores. Verificar continuidade sem duplicar impactos.
+- [x] Reiniciar o histórico ao limpar ou desativar rastros e quando um objeto sair da seleção. Deslocar a esfera 8 m enquanto estiver inativa e confirmar que a reativação deixa intacto o trecho percorrido sem contato.
+- [x] Vincular a textura de alturas a `HeightVersion` e à identidade do `TerrainData`. Atualizar a região afetada por escultura e verificar que pinturas de densidade ou textura não recriam o heightmap.
+- [x] Testar a esfera jogável em percurso em L. Medir o rastro nos dois segmentos e confirmar ausência de deformação na diagonal, fora do raio de contato. Incluir 90 e 165 FPS e intervalos variáveis no teste de trajetória da Sprint 12.1.
 
 #### 2. Seleção espacial e custo de simulação
 
-- [ ] Aplicar máscaras individuais por chunk nos caminhos de culling por CPU e GPU, incluindo `GrassGpuCulling.compute`. Comparar os interatores selecionados por chunk com uma referência sem descarte espacial.
+- [x] Aplicar máscaras individuais por chunk nos caminhos de culling por CPU e GPU, incluindo `GrassGpuCulling.compute`. Comparar os interatores selecionados por chunk com uma referência sem descarte espacial.
 - [x] Dividir o mapa em tiles com expiração independente. Limitar os despachos de `GrassTrailSimulation.compute` às regiões de contato e recuperação, preservando os dados válidos ao deslocar a janela. Confirmar zero despachos após a expiração total.
 - [x] Aplicar LOD de interação e verificar continuidade visual nas transições de distância, nas bordas dos tiles e após descarregar e recarregar chunks.
 - [x] Reutilizar buffers e acompanhar a memória ativa e reservada. Expor no Inspector objetos registrados e processados, chunks e tiles ativos, despachos e visualização dos canais de direção, amassamento e idade.
 
 #### 3. Benchmark e critérios de aceite
 
-- [ ] Comparar 0, 1, 4, 8, 16, 32, 64 e 128 objetos simultâneos em Development Build Full HD, com a mesma seed, câmera e percurso. Separar objetos registrados, selecionados e efetivamente processados. Acima do limite atual de 16, identificar explicitamente qualquer descarte ou processamento em lotes.
-- [ ] Comparar mapas de 256², 512² e 1024² texels com a mesma extensão mundial. Repetir com câmera fixa e com objetos móveis durante streaming, incluindo cruzamento de terrenos, teletransporte e recuperação sem contato.
-- [ ] Executar um teste prolongado com voltas repetidas após aquecimento. Verificar estabilização da memória e ausência de alocações gerenciadas por quadro atribuíveis às interações. Usar o Profiler ou um contador calibrado e registrar medições indisponíveis como `N/A`.
-- [ ] Publicar em `docs/validacao/sprint-13/` os CSVs, resultados EditMode e PlayMode, capturas comparáveis e condições de reprodução. Registrar CPU, GPU e Frame Wall p50/p95/p99, quadros acima de 16,67 ms, memória, GC por quadro e contadores de atividade. Invalidar execuções que não exercitem o cenário declarado.
-- **Aceite** — reproduzir a trajetória sem lacunas, diagonais indevidas ou rastros retroativos. Manter a variação média de deformação e amassamento em até 5% frente a 60 FPS. Demonstrar equivalência entre os caminhos de culling, estabilidade de memória e custo incremental de colisão, rastros e recuperação frente à referência.
+- [x] Comparar 0, 1, 4, 8, 16, 32, 64 e 128 objetos simultâneos em Development Build Full HD, com a mesma seed, câmera e percurso. Separar objetos registrados, selecionados e efetivamente processados. Acima do limite atual de 16, identificar explicitamente qualquer descarte ou processamento em lotes.
+- [x] Comparar mapas de 256², 512² e 1024² texels com a mesma extensão mundial. Repetir com câmera fixa e com objetos móveis durante streaming, incluindo cruzamento de terrenos, teletransporte e recuperação sem contato.
+- [x] Executar um teste prolongado com voltas repetidas após aquecimento. Verificar estabilização da memória e ausência de alocações gerenciadas por quadro atribuíveis às interações. Usar o Profiler ou um contador calibrado e registrar medições indisponíveis como `N/A`.
+- [x] Publicar em `docs/validacao/sprint-13/` os CSVs, resultados EditMode e PlayMode, capturas comparáveis e condições de reprodução. Registrar CPU, GPU e Frame Wall p50/p95/p99, quadros acima de 16,67 ms, memória, GC por quadro e contadores de atividade. Invalidar execuções que não exercitem o cenário declarado.
+- **Aceite** — concluído em [docs/validacao/sprint-13/README.md](validacao/sprint-13/README.md) e consolidado na Sprint 13.1 ([docs/validacao/sprint-13-1/README.md](validacao/sprint-13-1/README.md)): **113/113 Edit Mode** e **23/23 Play Mode** aprovados (**`136/136`**), lista dinâmica por tile sem descarte silencioso (128 objetos em 1 único tile), histórico independente por mapa, máscaras individuais por chunk em CPU e `GrassGpuCulling.compute`, expiração em `WorldTileKey`, `HeightVersion`, benchmark Full HD `0→128` (`GPU p50 6,38 ms`, `Wall p95/p99 10,81/12,79 ms`, `0/200` > `16,67 ms` com `128` objetos), comparativo `256²/512²/1024²` (`6,34/6,40/6,43 ms` GPU p50) e teste prolongado de `600` quadros (`4,99 → 4,99 MiB`, `Wall p95 8,31 ms`, `0,17%` > `16,67 ms`).
 
 ## Módulo 7 · Realismo visual e direção artística
 

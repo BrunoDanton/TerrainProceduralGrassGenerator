@@ -34,6 +34,7 @@ StructuredBuffer<uint> _BucketCapacities;       // capacidade máxima de comando
 // Buffers de saída na GPU (consumidos diretamente por Graphics.RenderMeshIndirect sem readback CPU)
 RWStructuredBuffer<IndirectDrawIndexedArgsGPU> _OutputCommands;
 RWStructuredBuffer<GrassChunkTransformGPU> _OutputTransforms;
+RWStructuredBuffer<uint> _OutputChunkInteractorMasks;
 RWStructuredBuffer<uint> _BucketWriteCounters;
 // Telemetria assíncrona (9 uints = 36 B):
 // [0]=Candidates, [1]=VisibleSlices, [2]=DistCulled, [3]=FrustumCulled,
@@ -65,6 +66,15 @@ SamplerState sampler_TerrainHeightmapTex;
 float4 _TerrainWorldPos;
 float4 _TerrainWorldSize;
 
+// Máscaras individuais de interação por chunk na GPU (Sprint 13.1 — paridade com CPU Culling)
+uint _InteractorCount;
+float _InteractionMaxDistSqr;
+uint _HasActiveTrails;
+float4 _ActiveTrailBoundsMin;
+float4 _ActiveTrailBoundsMax;
+float4 _InteractorPosRadius[16];
+float4 _InteractorShapeParams[16];
+
 [numthreads(64, 1, 1)]
 void CSClearCommands(uint3 id : SV_DispatchThreadID)
 {
@@ -84,7 +94,53 @@ void CSClearCommands(uint3 id : SV_DispatchThreadID)
         _OutputCommands[idx].startIndex = 0u;
         _OutputCommands[idx].baseVertexIndex = 0u;
         _OutputCommands[idx].startInstance = 0u;
+        _OutputChunkInteractorMasks[idx] = 2097152u; // bit 21: sem interação
     }
+}
+
+uint ComputeChunkInteractorMaskGPU(float3 center, float3 extents, float sqrDist)
+{
+    if (sqrDist > _InteractionMaxDistSqr)
+        return 2097152u;
+
+    float3 bMin = center - extents;
+    float3 bMax = center + extents;
+    uint mask = 0u;
+    uint count = min(16u, _InteractorCount);
+
+    [loop]
+    for (uint i = 0u; i < count; i++)
+    {
+        float4 pr = _InteractorPosRadius[i];
+        float r = pr.w;
+        if (r <= 0.0001)
+            continue;
+        float4 sp = _InteractorShapeParams[i];
+        float boundR = r;
+        if (sp.x >= 1.5)
+            boundR += length(max(float3(0.1, 0.1, 0.1), sp.yzw));
+        else if (sp.x > 0.5)
+            boundR += max(0.0, sp.y);
+
+        float3 clamped = clamp(pr.xyz, bMin, bMax);
+        float3 d = pr.xyz - clamped;
+        if (dot(d, d) <= boundR * boundR)
+            mask |= (1u << i);
+    }
+
+    if (mask != 0u)
+        return mask;
+
+    if (_HasActiveTrails != 0u)
+    {
+        bool intersectsTrail =
+            bMax.x >= _ActiveTrailBoundsMin.x && bMin.x <= _ActiveTrailBoundsMax.x &&
+            bMax.z >= _ActiveTrailBoundsMin.z && bMin.z <= _ActiveTrailBoundsMax.z;
+        if (intersectsTrail)
+            return 1048576u; // bit 20: somente rastros
+    }
+
+    return 2097152u; // bit 21: sem interação nem rastro
 }
 
 float ComputeBoundsSqrDistance(float3 center, float3 extents, float3 camPos, uint horizontalOnly)
@@ -273,6 +329,7 @@ void CSCullAndCompact(uint3 id : SV_DispatchThreadID)
     xf.originAndScaleMin = cand.quantOriginAndScaleMin;
     xf.extentAndScaleRange = cand.quantExtentAndScaleRange;
     _OutputTransforms[writeIdx] = xf;
+    _OutputChunkInteractorMasks[writeIdx] = ComputeChunkInteractorMaskGPU(center, extents, sqrDist);
 
     InterlockedAdd(_TelemetryCounters[1], 1u);
     InterlockedAdd(_TelemetryCounters[5], drawInstances);

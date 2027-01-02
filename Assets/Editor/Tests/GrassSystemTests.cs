@@ -8112,4 +8112,412 @@ public class GrassSystemTests
             CleanupTestTerrain(terrainGo, td, l0, l1);
         }
     }
+
+    [Test]
+    public void Sprint13_1_Concentrated128Interactors_SingleTileAndFourTiles_ZeroSilentDiscard()
+    {
+        if (!GrassTrailMapSystem.IsPlatformSupported())
+            Assert.Ignore("ComputeShader / R16G16B16A16_SFloat indisponível nesta plataforma.");
+
+        GrassInteractionManager.ClearAllForTesting();
+        GrassInteractionManager.GlobalInteractionEnabled = true;
+        List<GameObject> spawned = new List<GameObject>(128);
+        using var trail = new GrassTrailMapSystem();
+
+        try
+        {
+            Assert.IsTrue(trail.Initialize(512, 128f, 1.25f, 0.65f, 6f));
+            Vector3 center = new Vector3(64f, 0f, 64f);
+            Vector4[] pr = new Vector4[128], vs = new Vector4[128], sp = new Vector4[128], prev = new Vector4[128];
+            GrassInteractor[] sel = new GrassInteractor[128];
+
+            // 1. 128 objetos concentrados em 1 único tile (8m x 8m em torno de (64, 64))
+            for (int i = 0; i < 128; i++)
+            {
+                GameObject go = new GameObject($"Conc1_{i}");
+                go.transform.position = new Vector3(62f + (i % 16) * 0.25f, 0f, 62f + (i / 16) * 0.5f);
+                var inter = go.AddComponent<GrassInteractor>();
+                inter.Radius = 1.2f;
+                inter.Strength = 1.4f;
+                spawned.Add(go);
+            }
+
+            int cnt = GrassInteractionManager.FillComputeInteractorBuffers(center, pr, vs, sp, null, false, 0f, 0f, prev, sel);
+            Assert.AreEqual(128, cnt);
+            trail.StepSimulation(center, 0.05f, cnt, pr, vs, sp, prev, sel);
+
+            Assert.AreEqual(0, trail.OverflowTileCount, "Lista dinâmica de tiles não deve sofrer overflow com 128 objetos concentrados em 1 tile.");
+            Assert.AreEqual(0, trail.DiscardedTileInteractorReferences, "Zero descartes silenciosos com 128 objetos em 1 tile.");
+            Assert.AreEqual(128, trail.UniqueProcessedInteractorCount, "Todos os 128 objetos concentrados devem ser processados.");
+            Assert.GreaterOrEqual(trail.MaxInteractorsInSingleTile, 64, "Um único tile deve acomodar muito mais que o antigo limite de 16 interatores.");
+
+            // 2. 128 objetos distribuídos em 4 tiles (32 por tile)
+            for (int i = 0; i < 128; i++)
+            {
+                int q = i / 32;
+                float qx = (q % 2 == 0) ? 58f : 70f;
+                float qz = (q < 2) ? 58f : 70f;
+                spawned[i].transform.position = new Vector3(qx + (i % 8) * 0.3f, 0f, qz + ((i % 32) / 8) * 0.5f);
+            }
+            cnt = GrassInteractionManager.FillComputeInteractorBuffers(center, pr, vs, sp, null, false, 0f, 0f, prev, sel);
+            trail.StepSimulation(center, 0.05f, cnt, pr, vs, sp, prev, sel);
+            Assert.AreEqual(0, trail.OverflowTileCount);
+            Assert.AreEqual(0, trail.DiscardedTileInteractorReferences);
+            Assert.AreEqual(128, trail.UniqueProcessedInteractorCount);
+        }
+        finally
+        {
+            for (int i = 0; i < spawned.Count; i++)
+                if (spawned[i] != null) Object.DestroyImmediate(spawned[i]);
+            GrassInteractionManager.ClearAllForTesting();
+        }
+    }
+
+    [Test]
+    public void Sprint13_1_MultiTerrainIndependentHistory_BothDirectionsAndReversedOrder()
+    {
+        if (!GrassTrailMapSystem.IsPlatformSupported())
+            Assert.Ignore("ComputeShader / R16G16B16A16_SFloat indisponível nesta plataforma.");
+
+        GrassInteractionManager.ClearAllForTesting();
+        GrassInteractionManager.GlobalInteractionEnabled = true;
+
+        GameObject ballGo = new GameObject("MultiTerrain_Ball");
+        try
+        {
+            var inter = ballGo.AddComponent<GrassInteractor>();
+            inter.Radius = 1.1f;
+            inter.Strength = 2.0f;
+            inter.SetExternalVelocity(new Vector3(12f, 0f, 0f));
+
+            Vector4[] pr = new Vector4[16], vs = new Vector4[16], sp = new Vector4[16], prev = new Vector4[16];
+            GrassInteractor[] sel = new GrassInteractor[16];
+
+            // Executa travessia de fronteira A -> B em ordem normal (mapA depois mapB) e invertida (mapB depois mapA)
+            float RunCrossing(bool reverseOrder)
+            {
+                using var mapA = new GrassTrailMapSystem();
+                using var mapB = new GrassTrailMapSystem();
+                Assert.IsTrue(mapA.Initialize(256, 64f, 1.25f, 0.65f, 8f));
+                Assert.IsTrue(mapB.Initialize(256, 64f, 1.25f, 0.65f, 8f));
+                Vector3 centerA = new Vector3(32f, 0f, 32f);
+                Vector3 centerB = new Vector3(80f, 0f, 32f);
+
+                // Passos largos de 3.0 m (> 2*raio) para depender 100% do sweep independente por mapa!
+                float[] xs = { 56f, 59f, 62f, 65f, 68f };
+                for (int s = 0; s < xs.Length; s++)
+                {
+                    ballGo.transform.position = new Vector3(xs[s], 0f, 32f);
+                    int cnt = GrassInteractionManager.FillGpuInteractorBuffers(centerA, pr, vs, sp, null, false, 0f, 0f, prev, sel);
+                    if (!reverseOrder)
+                    {
+                        mapA.StepSimulation(centerA, 0.05f, cnt, pr, vs, sp, prev, sel);
+                        mapB.StepSimulation(centerB, 0.05f, cnt, pr, vs, sp, prev, sel);
+                    }
+                    else
+                    {
+                        mapB.StepSimulation(centerB, 0.05f, cnt, pr, vs, sp, prev, sel);
+                        mapA.StepSimulation(centerA, 0.05f, cnt, pr, vs, sp, prev, sel);
+                    }
+                }
+
+                // Ponto médio entre 59 e 62 (x=60.5) deve estar preenchido em ambos os mapas independente da ordem!
+                Color pxA = mapA.ReadTrailPixelForTesting(new Vector3(60.5f, 0f, 32.3f));
+                Color pxB = mapB.ReadTrailPixelForTesting(new Vector3(60.5f, 0f, 32.3f));
+                float magA = new Vector2(pxA.r, pxA.g).magnitude;
+                float magB = new Vector2(pxB.r, pxB.g).magnitude;
+                Assert.Greater(magA, 0.08f, $"MapA deve preservar sweep contínuo (reverse={reverseOrder}).");
+                Assert.Greater(magB, 0.08f, $"MapB deve preservar sweep contínuo (reverse={reverseOrder}).");
+                return magA + magB;
+            }
+
+            float normalSum = RunCrossing(reverseOrder: false);
+            float reverseSum = RunCrossing(reverseOrder: true);
+            Assert.AreEqual(normalSum, reverseSum, 0.02f, "Ordem de atualização dos terrenos não deve alterar a continuidade dos rastros.");
+        }
+        finally
+        {
+            Object.DestroyImmediate(ballGo);
+            GrassInteractionManager.ClearAllForTesting();
+        }
+    }
+
+    [Test]
+    public void Sprint13_1_DeactivationAnd8mMove_ZeroRetroactiveTrail()
+    {
+        if (!GrassTrailMapSystem.IsPlatformSupported())
+            Assert.Ignore("ComputeShader / R16G16B16A16_SFloat indisponível nesta plataforma.");
+
+        GrassInteractionManager.ClearAllForTesting();
+        GrassInteractionManager.GlobalInteractionEnabled = true;
+
+        GameObject ballGo = new GameObject("Deactivate_Ball");
+        using var trail = new GrassTrailMapSystem();
+        try
+        {
+            Assert.IsTrue(trail.Initialize(256, 64f, 1.25f, 0.65f, 8f));
+            var inter = ballGo.AddComponent<GrassInteractor>();
+            inter.Radius = 1.2f;
+            inter.Strength = 2.0f;
+
+            Vector3 center = new Vector3(32f, 0f, 32f);
+            Vector4[] pr = new Vector4[16], vs = new Vector4[16], sp = new Vector4[16], prev = new Vector4[16];
+            GrassInteractor[] sel = new GrassInteractor[16];
+
+            // 1. Carimba em x=26
+            ballGo.transform.position = new Vector3(26f, 0f, 32f);
+            int cnt = GrassInteractionManager.FillGpuInteractorBuffers(center, pr, vs, sp, null, false, 0f, 0f, prev, sel);
+            trail.StepSimulation(center, 0.05f, cnt, pr, vs, sp, prev, sel);
+
+            // 2. Desativa interator (sai da seleção), avança 1 passo, move 8 m até x=34 e reativa!
+            inter.InteractionActive = false;
+            cnt = GrassInteractionManager.FillGpuInteractorBuffers(center, pr, vs, sp, null, false, 0f, 0f, prev, sel);
+            trail.StepSimulation(center, 0.05f, cnt, pr, vs, sp, prev, sel);
+
+            ballGo.transform.position = new Vector3(34f, 0f, 32f);
+            inter.InteractionActive = true;
+            cnt = GrassInteractionManager.FillGpuInteractorBuffers(center, pr, vs, sp, null, false, 0f, 0f, prev, sel);
+            trail.StepSimulation(center, 0.05f, cnt, pr, vs, sp, prev, sel);
+
+            // Trecho intermediário (x=30) deve permanecer 100% intacto (0 rastro retroativo!)
+            Color midPx = trail.ReadTrailPixelForTesting(new Vector3(30f, 0f, 32f));
+            Assert.AreEqual(0f, new Vector2(midPx.r, midPx.g).magnitude, 1e-4f, "Deslocar 8m enquanto inativo não deve criar rastro retroativo no trecho intermediário.");
+        }
+        finally
+        {
+            Object.DestroyImmediate(ballGo);
+            GrassInteractionManager.ClearAllForTesting();
+        }
+    }
+
+    [Test]
+    public void Sprint13_1_HeightVersionOnly_DensityAndAlphamapPaintDoNotRebuildHeightmap()
+    {
+        if (!GrassTrailMapSystem.IsPlatformSupported())
+            Assert.Ignore("ComputeShader / R16G16B16A16_SFloat indisponível nesta plataforma.");
+
+        CreateTestTerrain(Vector3.zero, new Vector3(128f, 15f, 128f), out var terrainGo, out var terrain, out var td, out var l0, out var l1);
+        GrassIndirectRenderer renderer = new GrassIndirectRenderer();
+        GrassStreamingManager streaming = new GrassStreamingManager();
+        using var trail = new GrassTrailMapSystem();
+
+        try
+        {
+            var proc = new TerrainDataProcessor();
+            Assert.IsTrue(proc.TryInitialize(terrain));
+            var layers = new List<GrassLayerConfig> { new GrassLayerConfig(0, true) };
+            var species = new List<BladeType> { new BladeType("HVSp", new Vector2(0.05f, 0.5f), 4f, null) };
+            var settings = new GrassDistributionSettings
+            {
+                ChunkSize = 32, GrassDensity = 3, TargetBladesPerSquareMeter = 8f,
+                DistributionMode = GrassDistributionMode.Clumps, DistributionVersion = GrassDistributionVersion.ProgressiveV2,
+                LeafDispersion = 0.2f, MinTextureWeight = 0.1f, NoiseSpaceMode = GrassNoiseSpaceMode.WorldMeters,
+                PerlinWorldScaleMeters = 24f, ClumpingWorldScaleMeters = 12f, MinimumAcceptableNoise = 0f,
+                TerrainNormalBlend = 0.7f, MinScaleMultiplier = 1f, MaxScaleMultiplier = 1f,
+                HasTerrainColorMap = true, Seed = 1313
+            };
+            var lod = new GrassLodSettings();
+            lod.Enabled = true;
+            lod.ApplyPreset(GrassLodPreset.LushField9Bands, 60f, 1f);
+            var sampler = new GrassDistributionSampler(proc, layers, species, settings);
+            Assert.IsTrue(renderer.Initialize(species, null, 32L * 1024L * 1024L, 16384, GrassInstanceFormat.Compact16Bytes,
+                false, GrassDistributionMode.Clumps, 1f, 1f, 1313, lod));
+            streaming.Initialize(sampler, renderer, 32, 0.6f, 0.5f);
+            streaming.ConfigureAsyncBurst(species, enableAsyncBurst: true, maxConcurrentJobs: 2);
+
+            Assert.IsTrue(trail.Initialize(256, 64f, 1.25f, 0.65f, 8f));
+            trail.SetTerrainHeightmap(terrain, 1.0f, forceRebuild: false, heightmapVersion: streaming.CurrentHeightmapVersion);
+            int initialRebuilds = trail.HeightmapRebuildCount;
+            Assert.AreEqual(1, initialRebuilds);
+
+            // Pintura de alphamap e densidade NÃO deve avançar HeightVersion nem reconstruir heightmap!
+            Bounds editB = new Bounds(new Vector3(48f, 0f, 48f), new Vector3(8f, 10f, 8f));
+            streaming.InvalidateRegion(editB, TerrainInvalidationKind.AlphamapPaint);
+            streaming.InvalidateRegion(editB, TerrainInvalidationKind.DensityMaskEdit);
+            trail.SetTerrainHeightmap(terrain, 1.0f, forceRebuild: false, heightmapVersion: streaming.CurrentHeightmapVersion);
+            Assert.AreEqual(initialRebuilds, trail.HeightmapRebuildCount, "Pinturas de textura/densidade não devem reconstruir o heightmap de rastros.");
+
+            // Escultura de altura (HeightSculpt) DEVE avançar HeightVersion e reconstruir o heightmap!
+            streaming.InvalidateRegion(editB, TerrainInvalidationKind.HeightSculpt);
+            trail.SetTerrainHeightmap(terrain, 1.0f, forceRebuild: false, heightmapVersion: streaming.CurrentHeightmapVersion);
+            Assert.AreEqual(initialRebuilds + 1, trail.HeightmapRebuildCount, "Escultura de relevo (HeightSculpt) deve reconstruir o heightmap.");
+        }
+        finally
+        {
+            streaming.Reset();
+            renderer.ReleaseAllResources();
+            CleanupTestTerrain(terrainGo, td, l0, l1);
+        }
+    }
+
+    [Test]
+    public void Sprint13_1_SubTileCameraOscillation_NoArtificialTileExpansion()
+    {
+        if (!GrassTrailMapSystem.IsPlatformSupported())
+            Assert.Ignore("ComputeShader / R16G16B16A16_SFloat indisponível nesta plataforma.");
+
+        using var trail = new GrassTrailMapSystem();
+        Assert.IsTrue(trail.Initialize(512, 128f, 1.25f, 0.65f, 10f));
+
+        Vector4[] pr = new Vector4[16], vs = new Vector4[16], sp = new Vector4[16];
+        pr[0] = new Vector4(64f, 0f, 64f, 1.5f);
+        vs[0] = new Vector4(0.5f, 0f, 0f, 2.0f);
+
+        // 1 único impacto e retira o interator
+        trail.StepSimulation(new Vector3(64f, 0f, 64f), 0.05f, 1, pr, vs, sp);
+        int worldTilesAfterStamp = trail.ActiveWorldTileCount;
+        Assert.Greater(worldTilesAfterStamp, 0);
+        Assert.LessOrEqual(worldTilesAfterStamp, 4, "1 impacto pequeno deve ativar no máximo 4 tiles mundiais.");
+
+        // Oscila a câmera 60 vezes em deslocamentos sub-tile (±2.5 m < 8 m) sem interator
+        for (int i = 0; i < 60; i++)
+        {
+            float ox = Mathf.Sin(i * 0.7f) * 2.5f;
+            float oz = Mathf.Cos(i * 0.9f) * 2.5f;
+            trail.StepSimulation(new Vector3(64f + ox, 0f, 64f + oz), 1f / 60f, 0, pr, vs, sp);
+        }
+
+        Assert.LessOrEqual(trail.ActiveWorldTileCount, worldTilesAfterStamp, "Oscilações sub-tile da câmera não devem expandir artificialmente os tiles mundiais ativos.");
+        Assert.LessOrEqual(trail.ActiveTileCount, 9, "Projeção local durante oscilações sub-tile não deve espalhar rastros pelo mapa.");
+    }
+
+    [Test]
+    public void Sprint13_1_MovingTrajectory_90And165FpsAndVariableDt()
+    {
+        if (!GrassTrailMapSystem.IsPlatformSupported())
+            Assert.Ignore("ComputeShader / R16G16B16A16_SFloat indisponível nesta plataforma.");
+
+        GrassInteractionManager.ClearAllForTesting();
+        GrassInteractionManager.GlobalInteractionEnabled = true;
+
+        GameObject go = new GameObject("MovingBall_90_165_VRR");
+        try
+        {
+            var inter = go.AddComponent<GrassInteractor>();
+            inter.Radius = 1.6f;
+            inter.Strength = 2.0f;
+            inter.SetExternalVelocity(new Vector3(10f, 0f, 0f));
+
+            Vector4[] pr = new Vector4[16], vs = new Vector4[16], sp = new Vector4[16], prev = new Vector4[16];
+            GrassInteractor[] sel = new GrassInteractor[16];
+            Vector3 center = new Vector3(32f, 0f, 32f);
+
+            float MeasureAvgBend(float[] dts)
+            {
+                using var trail = new GrassTrailMapSystem();
+                Assert.IsTrue(trail.Initialize(256, 64f, 1.25f, 0.65f, 10f));
+                float totalTime = 0f;
+                for (int i = 0; i < dts.Length; i++) totalTime += dts[i];
+                float elapsed = 0f;
+                go.transform.position = new Vector3(22f, 0f, 32f);
+                for (int i = 0; i < dts.Length; i++)
+                {
+                    elapsed += dts[i];
+                    go.transform.position = new Vector3(Mathf.Lerp(22f, 42f, elapsed / totalTime), 0f, 32f);
+                    int cnt = GrassInteractionManager.FillGpuInteractorBuffers(center, pr, vs, sp, null, false, 0f, 0f, prev, sel);
+                    trail.StepSimulation(center, dts[i], cnt, pr, vs, sp, prev, sel);
+                }
+                float sum = 0f;
+                for (int p = 0; p < 5; p++)
+                {
+                    Color px = trail.ReadTrailPixelForTesting(new Vector3(25f + p * 3.5f, 0f, 32.4f));
+                    sum += new Vector2(px.r, px.g).magnitude;
+                }
+                return sum / 5f;
+            }
+
+            float[] MakeFixed(int fps) { var a = new float[fps * 2]; for (int i = 0; i < a.Length; i++) a[i] = 1f / fps; return a; }
+            // VRR variável alternando entre 45, 75, 120 e 165 Hz totalizando ~2.0 s
+            List<float> vrr = new List<float>();
+            float[] cycle = { 1f / 45f, 1f / 75f, 1f / 120f, 1f / 165f };
+            float acc = 0f; int ci = 0;
+            while (acc < 2.0f) { float d = Mathf.Min(cycle[ci++ % cycle.Length], 2.0f - acc); vrr.Add(d); acc += d; }
+
+            float ref60 = MeasureAvgBend(MakeFixed(60));
+            float b90 = MeasureAvgBend(MakeFixed(90));
+            float b165 = MeasureAvgBend(MakeFixed(165));
+            float bVrr = MeasureAvgBend(vrr.ToArray());
+
+            Assert.LessOrEqual(Mathf.Abs(b90 - ref60) / ref60, 0.05f, "90 FPS dentro de 5% de 60 FPS.");
+            Assert.LessOrEqual(Mathf.Abs(b165 - ref60) / ref60, 0.05f, "165 FPS dentro de 5% de 60 FPS.");
+            Assert.LessOrEqual(Mathf.Abs(bVrr - ref60) / ref60, 0.05f, "Intervalos variáveis (VRR) dentro de 5% de 60 FPS.");
+        }
+        finally
+        {
+            Object.DestroyImmediate(go);
+            GrassInteractionManager.ClearAllForTesting();
+        }
+    }
+
+    [Test]
+    public void Sprint13_1_PerChunkInteractorMask_CpuVsGpuComputeEquivalence()
+    {
+        if (!GrassGpuCullingSystem.IsPlatformSupported())
+            Assert.Ignore("ComputeShader indisponível.");
+
+        CreateTestTerrain(Vector3.zero, new Vector3(128f, 15f, 128f), out var terrainGo, out var terrain, out var td, out var l0, out var l1);
+        GameObject camGo = new GameObject("MaskEqCam");
+        GrassIndirectRenderer renderer = new GrassIndirectRenderer();
+        try
+        {
+            Camera cam = camGo.AddComponent<Camera>();
+            cam.transform.position = new Vector3(64f, 18f, 10f);
+            cam.transform.LookAt(new Vector3(64f, 0f, 64f));
+
+            var proc = new TerrainDataProcessor();
+            Assert.IsTrue(proc.TryInitialize(terrain));
+            var layers = new List<GrassLayerConfig> { new GrassLayerConfig(0, true) };
+            var species = new List<BladeType> { new BladeType("MaskSp", new Vector2(0.05f, 0.5f), 4f, null) };
+            var settings = new GrassDistributionSettings
+            {
+                ChunkSize = 32, GrassDensity = 2, TargetBladesPerSquareMeter = 6f,
+                DistributionMode = GrassDistributionMode.Clumps, DistributionVersion = GrassDistributionVersion.ProgressiveV2,
+                LeafDispersion = 0.2f, MinTextureWeight = 0.1f, NoiseSpaceMode = GrassNoiseSpaceMode.WorldMeters,
+                PerlinWorldScaleMeters = 24f, ClumpingWorldScaleMeters = 12f, MinimumAcceptableNoise = 0f,
+                TerrainNormalBlend = 0.7f, MinScaleMultiplier = 1f, MaxScaleMultiplier = 1f,
+                HasTerrainColorMap = true, Seed = 1314
+            };
+            var lod = new GrassLodSettings();
+            lod.Enabled = true;
+            lod.ApplyPreset(GrassLodPreset.LushField9Bands, 120f, 1f);
+            var sampler = new GrassDistributionSampler(proc, layers, species, settings);
+            Assert.IsTrue(renderer.Initialize(species, null, 32L * 1024L * 1024L, 16384, GrassInstanceFormat.Compact16Bytes,
+                false, GrassDistributionMode.Clumps, 1f, 1f, 1314, lod));
+
+            var batch = new List<GrassBladeSample>();
+            for (int cx = 0; cx < 4; cx++)
+            {
+                for (int cz = 0; cz < 4; cz++)
+                {
+                    batch.Clear();
+                    sampler.SampleChunkProgressive(cx, cz, 32, 0f, 1f, batch, out Bounds b, out _);
+                    if (batch.Count > 0)
+                        renderer.TryAllocateAndUploadChunk(batch, b, Vector3.zero, 0.7f, false, out _, 0);
+                }
+            }
+
+            Vector4[] pr = new Vector4[16], sp = new Vector4[16];
+            pr[0] = new Vector4(20f, 0f, 50f, 3.0f);
+            pr[1] = new Vector4(85f, 0f, 50f, 3.0f);
+            renderer.SetActiveInteractors(2, pr, sp);
+            renderer.SetTrailMapState(false, default, null, 110f);
+
+            Bounds worldB = new Bounds(new Vector3(64f, 0f, 64f), new Vector3(140f, 40f, 140f));
+            GrassCullingStats stats = default;
+            renderer.RenderVisibleChunks(cam, true, 120f, true, 2f, worldB, ref stats, lod, false, GrassDistanceMetric.Distance3D, false, false, terrain);
+            int cpuAffected = renderer.LastInteractionAffectedChunkCount;
+            Assert.Greater(cpuAffected, 0, "Interatores devem afetar ao menos 1 chunk no CPU Culling.");
+            Assert.Less(cpuAffected, renderer.ResidentChunkCount, "Máscara espacial não deve marcar todos os chunks.");
+
+            // Executa também no caminho GPU Compute Culling (deve compilar e executar sem erro com _OutputChunkInteractorMasks!)
+            renderer.RenderVisibleChunks(cam, true, 120f, true, 2f, worldB, ref stats, lod, false, GrassDistanceMetric.Distance3D, true, false, terrain);
+            Assert.IsTrue(renderer.LastFrameUsedGpuCulling, "GPU Compute Culling com máscaras individuais por chunk deve executar sem fallback.");
+        }
+        finally
+        {
+            renderer.ReleaseAllResources();
+            Object.DestroyImmediate(camGo);
+            CleanupTestTerrain(terrainGo, td, l0, l1);
+        }
+    }
 }

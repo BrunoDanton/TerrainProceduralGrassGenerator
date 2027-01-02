@@ -254,6 +254,7 @@ public class GrassStreamingManager
     public long PeakTotalNativeBytes => _parallelSampler != null ? _parallelSampler.PeakTotalNativeBytes : 0L;
     public int GenerationToken => _generationToken;
     public uint CurrentSnapshotVersion => _nativeSnapshot != null ? _nativeSnapshot.DataVersion : 0u;
+    public uint CurrentHeightmapVersion => _nativeSnapshot != null ? _nativeSnapshot.HeightVersion : 0u;
     public int LastInvalidatedKeptVisibleCount { get; private set; }
     public int EndToEndLatencySampleCount => _endToEndLatencyCount;
     public int LatencyRingBufferCapacity => LatencyRingCapacity;
@@ -1204,9 +1205,15 @@ public class GrassStreamingManager
 
             if (_nativeSnapshot != null && _nativeSnapshot.IsCreated)
             {
-                proc.RefreshNativeSnapshotRegion(_nativeSnapshot, snapshotBounds, TerrainInvalidationKind.AlphamapPaint, _chunkSize);
-                proc.RefreshNativeSnapshotRegion(_nativeSnapshot, snapshotBounds, TerrainInvalidationKind.HeightSculpt, _chunkSize);
-                if (_sampler.DensityMapR != null)
+                if (kind == TerrainInvalidationKind.HeightSculpt)
+                {
+                    proc.RefreshNativeSnapshotRegion(_nativeSnapshot, snapshotBounds, TerrainInvalidationKind.HeightSculpt, _chunkSize);
+                }
+                if (kind == TerrainInvalidationKind.AlphamapPaint)
+                {
+                    proc.RefreshNativeSnapshotRegion(_nativeSnapshot, snapshotBounds, TerrainInvalidationKind.AlphamapPaint, _chunkSize);
+                }
+                if (_sampler.DensityMapR != null && (kind == TerrainInvalidationKind.DensityMaskEdit || kind == TerrainInvalidationKind.AlphamapPaint))
                 {
                     proc.RefreshNativeSnapshotRegion(_nativeSnapshot, snapshotBounds, TerrainInvalidationKind.DensityMaskEdit, _chunkSize,
                         _sampler.DensityMapR, _sampler.DensityMapWidth, _sampler.DensityMapHeight);
