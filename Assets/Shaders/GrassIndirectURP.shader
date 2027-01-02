@@ -137,6 +137,7 @@ Shader "Grass/IndirectURP"
         float4 _GrassSpeciesShapeParams[16];     // x=curvature, y=maxTwistDeg, z=stiffness, w=useCustomShape
         float4 _GrassSpeciesTrailParams[16];     // x=recoveryTimeSec, y=elasticity, z=damping, w=trampleRetention
         float4 _GrassSpeciesLightingParams[16];  // x=translucency, y=roughness, z=anisoSpec, w=clumpDensityAo
+        float4 _GrassSpeciesMaturityParams[16];  // x=tYoung, y=tAdult, z=tMature, w=1.0 (CDF acumulada)
         float4 _LodWidthCurvePoints[12];         // x=bandMidDist, y=widthMult, z=bandLower, w=bandUpper
         float4 _LodSmoothBandParams[12];         // x=maxDist, y=densityFrac, z=geomTier, w=widthMult
         float4 _LodSmoothTransitionWindows[12];  // x=transStart, y=transEnd, z=nextDensityFrac, w=nextGeomTier
@@ -214,6 +215,8 @@ Shader "Grass/IndirectURP"
             float4 _GrassLightingParams;   // x=enabled, y=translucencyIntensity, z=translucencyPower, w=aoStrength
             float4 _GrassLightingParams2;  // x=anisoIntensity, y=anisoShift, z=0, w=0
             float4 _GrassTranslucencyTint; // rgb=tint linear
+            float4 _GrassMaturityParams;   // x=enabled, y=vFoldStrength, z=midribNormalStrength, w=widthProfileStrength
+            float4 _GrassMaturityParams2;  // x=tipWeightStrength, y=maturityColorStrength, z=seedNorm, w=0
         CBUFFER_END
 
         void EvaluateSmoothLodForRoot(
@@ -423,12 +426,15 @@ Shader "Grass/IndirectURP"
             float profileIndexF;
             float isRootFill;
             float lodTransitionHeat;
+            float maturityStageF;
+            float acrossSigned;
         };
 
         ReconstructedBladeVertex ReconstructGrassVertex(
             float3 localPos,
             float3 localNormal,
             float4 refVertColor,
+            float2 uv0,
             float4 localBladeRootAndRand,
             float4 refBladeMeta, // x=isFill, y=windScale, z=shrinkStartDist, w=shrinkEndDist
             float4 lateralAndSeg, // xyz=lateralOffset em espaço do tufo, w=isSegmented
@@ -479,28 +485,51 @@ Shader "Grass/IndirectURP"
                 transitionHeat
             );
 
+            // 0b. Maturidade determinística por raiz/folha e forma botânica (Sprint 15)
+            bool maturityEnabled = _GrassMaturityParams.x > 0.5;
+            float4 matCdf = _GrassSpeciesMaturityParams[min(inst.profileIndex, 15u)];
+            float maturityStageF = maturityEnabled
+                ? EvaluateGrassMaturityStage(_GrassMaturityParams2.z, inst.clumpRandom01, bladeRand, matCdf)
+                : 1.0; // Adult neutro
+            float matHScale = 1.0, matWScale = 1.0, matCurvScale = 1.0, matTipWScale = 1.0, matStiffDelta = 0.0;
+            if (maturityEnabled)
+            {
+                GetGrassMaturityGeometryParams(maturityStageF, matHScale, matWScale, matCurvScale, matTipWScale, matStiffDelta);
+            }
+            float acrossSigned = clamp((uv0.x - 0.5) * 2.0, -1.0, 1.0);
+            float longWidthFactor = 1.0;
+            if (maturityEnabled && _GrassMaturityParams.w > 1e-4)
+            {
+                float swell = sin(height01 * 3.14159265) * (1.0 - 0.55 * height01);
+                float taper = 1.0 - 0.22 * height01 * height01;
+                longWidthFactor = lerp(1.0, (1.0 + 0.28 * swell) * taper, saturate(_GrassMaturityParams.w));
+            }
+
             // 1. Compensação de largura lateral relativa ao centro de cada seção (preserva raiz, altura e afilamento)
             float curveWidth = EvaluateDistanceWidthMultiplier(metricDist);
             float maxCap = clamp(_MaxWidthMultiplier, 1.0, 2.5);
             float targetWidth = (_SmoothLodFlags.x > 0.5 && _SmoothLodParams.w > 0.5)
                 ? clamp(max(curveWidth, continuousWidth), 1.0, maxCap)
                 : curveWidth;
-            float widthMult = lerp(targetWidth, 1.0, isFill);
+            float widthMult = lerp(targetWidth, 1.0, isFill) * lerp(matWScale * longWidthFactor, 1.0, isFill);
             // Geomorphing geométrico completo: projeta vértices excedentes exatamente sobre a aresta do LOD destino
             float hasMorphUv = step(0.001, morphRatios.x + morphRatios.y);
             float targetLatRatio = morphTargetTier >= 1.5 ? morphRatios.y : morphRatios.x;
             float morphedLatRatio = lerp(1.0, lerp(1.0, max(0.0, targetLatRatio), hasMorphUv), geomMorph);
             float3 scaledLateral = lateralAndSeg.xyz * (widthMult * morphedLatRatio);
-            float3 sectionCenter = localPos - lateralAndSeg.xyz;
+            float3 rawSectionCenter = localPos - lateralAndSeg.xyz;
+            // Escala de altura por maturidade em torno da raiz local (raiz estritamente fixa em t=0!)
+            float3 sectionCenter = localBladeRootAndRand.xyz + (rawSectionCenter - localBladeRootAndRand.xyz) * lerp(matHScale, 1.0, isFill);
             float3 shapedLocalNormal = localNormal;
 
-            // 2. Curva quadrática de Bézier + torção axial progressiva + geomorphing contínuo (Sprints 06 e 07.1)
+            // 2. Curva quadrática de Bézier + peso da ponta + torção axial progressiva + dobra em V (Sprints 06, 07.1 e 15)
             //    Raiz estritamente fixa em t=0; padrão 0 preserva perfis antigos; 1 triângulo conserva silhueta simples.
             float4 spShape = _GrassSpeciesShapeParams[min(inst.profileIndex, 15u)];
             float useSpShape = step(0.5, spShape.w);
-            float effCurvStrength = lerp(_BladeCurvatureStrength, spShape.x, useSpShape);
+            float effCurvStrength = lerp(_BladeCurvatureStrength, spShape.x, useSpShape) * matCurvScale;
             float effTwistDeg = lerp(_BladeTwistDegrees, spShape.y, useSpShape);
-            float stiffnessFactor = 1.0 - saturate(spShape.z) * 0.75;
+            float effStiffness = saturate(spShape.z + matStiffDelta);
+            float stiffnessFactor = 1.0 - effStiffness * 0.75;
 
             // Geomorphing: atenua progressivamente curvatura/torção nas seções intermediárias antes da troca de malha
             float morphShapeTarget = morphTargetTier >= 1.5 ? 0.0 : 0.45;
@@ -522,11 +551,15 @@ Shader "Grass/IndirectURP"
 
             float bzT = height01;
             float bzT2 = bzT * bzT;
-            float deltaU = -0.22 * bendAmt * bendAmt * bzT2 * bladeHeight;
-            float deltaF = bendAmt * bladeHeight * (0.70 * bzT + 0.30 * bzT2);
+            float bzT3 = bzT2 * bzT;
+            float tipWeightAmt = maturityEnabled ? (saturate(_GrassMaturityParams2.x) * matTipWScale * 0.24 * isSegmented * hasHeight * morphShapeScale) : 0.0;
+            float effBladeH = bladeHeight * lerp(matHScale, 1.0, isFill);
+            float deltaU = (-0.22 * bendAmt * bendAmt * bzT2 - 0.35 * tipWeightAmt * bzT3) * effBladeH;
+            float deltaF = (bendAmt * (0.70 * bzT + 0.30 * bzT2) + tipWeightAmt * bzT3) * effBladeH;
             float3 bentCenter = sectionCenter + bladeUp * deltaU + bladeFwd * deltaF;
 
-            float3 tangentVec = bladeUp * max(0.05, 1.0 - 0.44 * bendAmt * bendAmt * bzT) + bladeFwd * (bendAmt * (0.70 + 0.60 * bzT));
+            float3 tangentVec = bladeUp * max(0.05, 1.0 - 0.44 * bendAmt * bendAmt * bzT - 1.05 * tipWeightAmt * bzT2)
+                              + bladeFwd * (bendAmt * (0.70 + 0.60 * bzT) + 3.0 * tipWeightAmt * bzT2);
             float3 tangentDir = normalize(tangentVec);
             float3 bendSide = cross(bladeUp, bladeFwd);
             float sideLenSq = dot(bendSide, bendSide);
@@ -545,7 +578,11 @@ Shader "Grass/IndirectURP"
             float3 rotatedLateral = scaledLateral * cosTw
                                   + cross(tangentDir, scaledLateral) * sinTw
                                   + tangentDir * (dot(tangentDir, scaledLateral) * (1.0 - cosTw));
-            float3 shapedLocalPos = bentCenter + rotatedLateral;
+            // Dobra transversal em V (estritamente 0 na raiz h=0 e na ponta h=1; sem alterar triângulos)
+            float vFoldDisp = (maturityEnabled && _GrassMaturityParams.y > 1e-4 && isFill < 0.5)
+                ? (abs(acrossSigned) * length(scaledLateral) * 0.56 * saturate(_GrassMaturityParams.y) * sin(height01 * 3.14159265))
+                : 0.0;
+            float3 shapedLocalPos = bentCenter + rotatedLateral + curvedNorm * vFoldDisp;
 
             float3 twistedNorm = normalize(
                 curvedNorm * cosTw
@@ -854,6 +891,8 @@ Shader "Grass/IndirectURP"
             OUT.profileIndexF = float(min(inst.profileIndex, 15u));
             OUT.isRootFill = isFill;
             OUT.lodTransitionHeat = transitionHeat;
+            OUT.maturityStageF = maturityStageF;
+            OUT.acrossSigned = acrossSigned;
             return OUT;
         }
         ENDHLSL
@@ -910,6 +949,7 @@ Shader "Grass/IndirectURP"
                 float3 vertexSH       : TEXCOORD5;
                 float4 extra2         : TEXCOORD6; // x=profileIndexF, y=camDistXZ, z=isRootFill
                 float3 tangentWS      : TEXCOORD8;
+                float2 maturityUv     : TEXCOORD9; // x=maturityStageF, y=acrossSigned
                 #if defined(REQUIRES_VERTEX_SHADOW_COORD_INTERPOLATOR)
                 float4 shadowCoord    : TEXCOORD7;
                 #endif
@@ -917,13 +957,14 @@ Shader "Grass/IndirectURP"
 
             Varyings VertForward(Attributes IN)
             {
-                ReconstructedBladeVertex v = ReconstructGrassVertex(IN.positionOS.xyz, IN.normalOS, IN.color, IN.uv1, IN.uv2, IN.uv3, IN.uv4, IN.uv5, IN.instanceID);
+                ReconstructedBladeVertex v = ReconstructGrassVertex(IN.positionOS.xyz, IN.normalOS, IN.color, IN.uv0, IN.uv1, IN.uv2, IN.uv3, IN.uv4, IN.uv5, IN.instanceID);
 
                 Varyings OUT;
                 OUT.positionWS = v.positionWS;
                 OUT.positionCS = TransformWorldToHClip(GetCameraRelativePositionWS(v.positionWS));
                 OUT.normalWS = v.normalWS;
                 OUT.tangentWS = v.tangentWS;
+                OUT.maturityUv = float2(v.maturityStageF, v.acrossSigned);
                 OUT.rootWS = v.bladeRootWS;
                 OUT.vertexColor = v.vertexColor;
                 OUT.extra = float4(v.cameraDistance3D, v.clumpRandom01, ComputeFogFactor(OUT.positionCS.z), v.bladeRandom01);
@@ -1058,13 +1099,37 @@ Shader "Grass/IndirectURP"
                 inputData.normalizedScreenSpaceUV = GetNormalizedScreenSpaceUV(IN.positionCS);
                 inputData.shadowMask = half4(1, 1, 1, 1);
 
-                // Sprint 14: Iluminacao aprimorada (AO por altura/densidade sem escurecimento duplicado na raiz,
-                // translucencia em contraluz e brilho anisotropico + rugosidade por especie)
+                // Sprint 14 + Sprint 15: Maturidade (cor/optica), nervura central + V-fold por normais,
+                // AO por altura/densidade, translucencia em contraluz e brilho anisotropico
                 bool enhancedLighting = _GrassLightingParams.x > 0.5;
+                bool maturityActive = _GrassMaturityParams.x > 0.5;
                 float4 spLight = _GrassSpeciesLightingParams[pIdx];
+                float effTranslucency = spLight.x;
                 float effRoughness = spLight.y > 0.01 ? clamp(spLight.y, 0.05, 1.0) : saturate(1.0 - _Smoothness);
+                float effAniso = spLight.z;
                 float farTForLight = smoothstep(max(0.0, _ColorBlendStart), max(max(0.0, _ColorBlendStart) + 0.001, _ColorBlendEnd), IN.extra2.y);
                 float farMaskLight = farTForLight * saturate(_DistanceColorBlendStrength);
+                if (maturityActive)
+                {
+                    ApplyGrassMaturityColorAndOptics(
+                        IN.maturityUv.x,
+                        IN.vertexColor.a,
+                        _GrassMaturityParams2.y * (1.0 - farMaskLight * 0.85),
+                        baseColor,
+                        effTranslucency,
+                        effRoughness,
+                        effAniso
+                    );
+                    finalNormalWS = ApplyGrassMidribAndVFoldNormal(
+                        finalNormalWS,
+                        normalize(IN.tangentWS),
+                        IN.maturityUv.y,
+                        IN.vertexColor.a,
+                        farMaskLight,
+                        IN.extra2.z,
+                        _GrassMaturityParams.z
+                    );
+                }
                 if (enhancedLighting)
                 {
                     float covR = _HasGrassCoverageMap > 0.5 ? covSample.r : 1.0;
@@ -1105,7 +1170,7 @@ Shader "Grass/IndirectURP"
                         IN.vertexColor.a,
                         IN.extra2.z,
                         farMaskLight,
-                        spLight.x,
+                        effTranslucency,
                         _GrassLightingParams.y,
                         _GrassLightingParams.z,
                         _GrassTranslucencyTint.rgb
@@ -1122,7 +1187,7 @@ Shader "Grass/IndirectURP"
                         IN.extra2.z,
                         farMaskLight,
                         effRoughness,
-                        spLight.z,
+                        effAniso,
                         _GrassLightingParams2.x,
                         _GrassLightingParams2.y
                     );
@@ -1157,6 +1222,7 @@ Shader "Grass/IndirectURP"
                 float4 positionOS : POSITION;
                 float3 normalOS   : NORMAL;
                 float4 color      : COLOR;
+                float2 uv0        : TEXCOORD0;
                 float4 uv1        : TEXCOORD1;
                 float4 uv2        : TEXCOORD2;
                 float4 uv3        : TEXCOORD3;
@@ -1172,7 +1238,7 @@ Shader "Grass/IndirectURP"
 
             Varyings VertDepth(Attributes IN)
             {
-                ReconstructedBladeVertex v = ReconstructGrassVertex(IN.positionOS.xyz, IN.normalOS, IN.color, IN.uv1, IN.uv2, IN.uv3, IN.uv4, IN.uv5, IN.instanceID);
+                ReconstructedBladeVertex v = ReconstructGrassVertex(IN.positionOS.xyz, IN.normalOS, IN.color, IN.uv0, IN.uv1, IN.uv2, IN.uv3, IN.uv4, IN.uv5, IN.instanceID);
                 Varyings OUT;
                 OUT.positionCS = TransformWorldToHClip(GetCameraRelativePositionWS(v.positionWS));
                 return OUT;
@@ -1207,6 +1273,7 @@ Shader "Grass/IndirectURP"
                 float4 positionOS : POSITION;
                 float3 normalOS   : NORMAL;
                 float4 color      : COLOR;
+                float2 uv0        : TEXCOORD0;
                 float4 uv1        : TEXCOORD1;
                 float4 uv2        : TEXCOORD2;
                 float4 uv3        : TEXCOORD3;
@@ -1223,7 +1290,7 @@ Shader "Grass/IndirectURP"
 
             Varyings VertDepthNormals(Attributes IN)
             {
-                ReconstructedBladeVertex v = ReconstructGrassVertex(IN.positionOS.xyz, IN.normalOS, IN.color, IN.uv1, IN.uv2, IN.uv3, IN.uv4, IN.uv5, IN.instanceID);
+                ReconstructedBladeVertex v = ReconstructGrassVertex(IN.positionOS.xyz, IN.normalOS, IN.color, IN.uv0, IN.uv1, IN.uv2, IN.uv3, IN.uv4, IN.uv5, IN.instanceID);
                 Varyings OUT;
                 OUT.positionCS = TransformWorldToHClip(GetCameraRelativePositionWS(v.positionWS));
                 OUT.normalWS = v.normalWS;

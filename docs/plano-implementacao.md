@@ -190,11 +190,12 @@ Registrar a referência em `ChunkMeshes` antes de migrar. Guardar as evidências
 
 ### Sprint 15 · Variar a forma e a maturidade das folhas · [#24](https://github.com/BrunoDanton/TerrainProceduralGrassGenerator/issues/24)
 
-- [ ] Derivar maturidade estável da seed e da identidade da raiz. Permitir configurar as proporções de folhas jovens, adultas, maduras e secas.
-- [ ] Relacionar maturidade a altura, cor, largura, curvatura, peso da ponta e rigidez.
-- [ ] Implementar dobra transversal em V, nervura por normais e variação longitudinal de largura. Avaliar custo com a mesma densidade e segmentação.
-- [ ] Validar raízes fixas, normais, silhueta e identidade após recarga, troca de LOD e regeneração regional.
-- [ ] Anexar comparativos visuais, testes reproduzíveis e medições conforme o protocolo de [#22](https://github.com/BrunoDanton/TerrainProceduralGrassGenerator/issues/22).
+- [x] Derivar maturidade estável da seed e da identidade da raiz. Permitir configurar as proporções de folhas jovens, adultas, maduras e secas.
+- [x] Relacionar maturidade a altura, cor, largura, curvatura, peso da ponta e rigidez.
+- [x] Implementar dobra transversal em V, nervura por normais e variação longitudinal de largura. Avaliar custo com a mesma densidade e segmentação.
+- [x] Validar raízes fixas, normais, silhueta e identidade após recarga, troca de LOD e regeneração regional.
+- [x] Anexar comparativos visuais, testes reproduzíveis e medições conforme o protocolo de [#22](https://github.com/BrunoDanton/TerrainProceduralGrassGenerator/issues/22).
+- **Aceite** — concluído em [docs/validacao/sprint-15/README.md](validacao/sprint-15/README.md): **125/125 Edit Mode** e **28/28 Play Mode** aprovados (**`153/153`**), 4 estágios determinísticos (`Young/Adult/Mature/Dry`) invariantes a recarga/LOD/regeneração regional (`0` pixels divergentes após recarga), dobra transversal em V (raiz estritamente fixa em `h = 0`), nervura central por normais, variação longitudinal de largura e peso cúbico da ponta com **`0` triângulos extras** e **`0 B` por instância**, benchmark estacionário A/B com `790.896` folhas idênticas (`+0,11 ms` GPU p50 `5,61 → 5,72 ms`, `+0,09 ms` GPU p95, `4,99 MiB`), resistência dinâmica de `60 s` com **`0 / 11.353` (`0,000%`) quadros > `16,67 ms`** (`GPU p50/p95 5,17/6,23 ms`, `Wall p95/p99 10,41/11,98 ms`, pior quadro `14,53 ms`, drenagem `24 → 0` em `125,2 ms`) e comparativos visuais anexados ([comparison-closeup-shape.png](validacao/sprint-15/comparison-closeup-shape.png), [comparison-maturity-mix.png](validacao/sprint-15/comparison-maturity-mix.png), [comparison-lod-silhouette.png](validacao/sprint-15/comparison-lod-silhouette.png)).
 
 ### Sprint 16 · Implementar vento procedural em três escalas · [#25](https://github.com/BrunoDanton/TerrainProceduralGrassGenerator/issues/25)
 
@@ -217,6 +218,8 @@ Registrar a referência em `ChunkMeshes` antes de migrar. Guardar as evidências
 ### Sprint 17.1 · Preservar a cobertura visual da grama à distância · [#29](https://github.com/BrunoDanton/TerrainProceduralGrassGenerator/issues/29)
 
 Preservar a percepção de densidade, volume, cor e movimento quando os LODs reduzem as folhas visíveis e o terreno assume a representação do campo.
+
+- [ ] Antes de calibrar a cobertura distante, investigar e reduzir os picos de tempo de quadro no afastamento da câmera (`Retreat`) na [tarefa de otimização #30](https://github.com/BrunoDanton/TerrainProceduralGrassGenerator/issues/30). Comparar o custo de GPU, o overdraw e o streaming com a [referência da Sprint 14](validacao/sprint-14/README.md) e verificar a continuidade visual em movimento.
 
 #### Implementação
 

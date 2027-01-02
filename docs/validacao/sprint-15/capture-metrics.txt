@@ -1,0 +1,3 @@
+﻿closeup-shape: changedPixels=499657 (54,22%)
+maturity-mix: changedPixels=496855 (53,91%)
+lod-silhouette: changedPixels=349757 (37,95%)

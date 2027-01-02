@@ -206,6 +206,7 @@ public class GrassValidationCourse : MonoBehaviour
     private int _trailsOverride = -1; // -1 = default da cena, 0 = desligado, 1 = ligado
     private int _trailResolutionOverride = -1;
     private int _enhancedLightingOverride = -1; // -1 = default da cena, 0 = pré-Sprint 14, 1 = Sprint 14 ON
+    private int _maturityShapeOverride = -1; // -1 = default da cena, 0 = pré-Sprint 15, 1 = Sprint 15 ON
     private float _durationTargetSeconds = 0f;
     private readonly Stopwatch _durationTimer = new Stopwatch();
     private int _drainMaxFrames = 0;
@@ -315,6 +316,7 @@ public class GrassValidationCourse : MonoBehaviour
         int trailsOverride = -1;
         int trailResOverride = -1;
         int enhancedLightingOverride = -1;
+        int maturityShapeOverride = -1;
         float durationTargetSec = 0f;
         int drainMaxFrames = 0;
         bool trailsRecoveryOnly = false;
@@ -355,6 +357,8 @@ public class GrassValidationCourse : MonoBehaviour
                 int.TryParse(args[++i], out trailResOverride);
             else if (string.Equals(args[i], "-enhancedLighting", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
                 int.TryParse(args[++i], out enhancedLightingOverride);
+            else if (string.Equals(args[i], "-maturityShape", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+                int.TryParse(args[++i], out maturityShapeOverride);
             else if (string.Equals(args[i], "-courseDurationSeconds", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
                 float.TryParse(args[++i], NumberStyles.Float, CultureInfo.InvariantCulture, out durationTargetSec);
             else if (string.Equals(args[i], "-courseDrainFrames", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
@@ -381,6 +385,7 @@ public class GrassValidationCourse : MonoBehaviour
         course._trailsOverride = trailsOverride;
         course._trailResolutionOverride = trailResOverride;
         course._enhancedLightingOverride = enhancedLightingOverride;
+        course._maturityShapeOverride = maturityShapeOverride;
         course._durationTargetSeconds = Mathf.Max(0f, durationTargetSec);
         course._drainMaxFrames = Mathf.Max(0, drainMaxFrames);
         course._trailsRecoveryOnly = trailsRecoveryOnly;
@@ -471,6 +476,8 @@ public class GrassValidationCourse : MonoBehaviour
             _controller.SetUseAsyncBurstStreaming(_asyncStreamingOverride > 0);
         if (_controller != null && _enhancedLightingOverride >= 0)
             _controller.SetEnhancedLightingEnabled(_enhancedLightingOverride > 0);
+        if (_controller != null && _maturityShapeOverride >= 0)
+            _controller.SetMaturityAndBladeShapeEnabled(_maturityShapeOverride > 0);
 
         if (_controller != null && _activeLodRegime != GrassLodBenchmarkRegime.SceneDefault)
         {

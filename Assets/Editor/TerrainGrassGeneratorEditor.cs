@@ -32,6 +32,8 @@ public class TerrainGrassGeneratorEditor : Editor
         "_bladeTwistDegrees", "_bladeTwistVariation",
         "_enableEnhancedLighting", "_translucencyIntensity", "_translucencyPower", "_translucencyTint",
         "_ambientOcclusionStrength", "_anisotropicIntensity", "_anisotropicShift",
+        "_enableMaturityAndBladeShape", "_bladeVFoldStrength", "_bladeMidribNormalStrength",
+        "_bladeWidthProfileStrength", "_bladeTipWeightStrength", "_maturityColorStrength",
         // Movimento
         "_isWindEnabled", "_windSpeed", "_windStrength", "_windDirection", "_windTurbulence",
         "_canInteract", "_playerTransform", "_interactionRadius", "_interactionStrength",
@@ -812,6 +814,21 @@ public class TerrainGrassGeneratorEditor : Editor
             EditorGUILayout.Slider(serializedObject.FindProperty("_ambientOcclusionStrength"), 0f, 1f, new GUIContent("Oclusão ambiente (tufo/altura)"));
             EditorGUILayout.Slider(serializedObject.FindProperty("_anisotropicIntensity"), 0f, 2f, new GUIContent("Brilho anisotrópico global"));
             EditorGUILayout.Slider(serializedObject.FindProperty("_anisotropicShift"), -0.5f, 0.5f, new GUIContent("Deslocamento tangencial"));
+            EditorGUI.indentLevel--;
+        }
+
+        EditorGUILayout.Space(4);
+        EditorGUILayout.LabelField("Forma e maturidade das folhas (Sprint 15 • ao vivo)", EditorStyles.miniBoldLabel);
+        SerializedProperty matShapeProp = serializedObject.FindProperty("_enableMaturityAndBladeShape");
+        EditorGUILayout.PropertyField(matShapeProp, new GUIContent("Ativar maturidade e forma botânica", "Deriva estágios jovem/adulta/madura/seca da seed e raiz + dobra em V, nervura central e variação longitudinal de largura sem triângulos extras"));
+        using (new EditorGUI.DisabledScope(!matShapeProp.boolValue))
+        {
+            EditorGUI.indentLevel++;
+            EditorGUILayout.Slider(serializedObject.FindProperty("_bladeVFoldStrength"), 0f, 1f, new GUIContent("Dobra transversal em V"));
+            EditorGUILayout.Slider(serializedObject.FindProperty("_bladeMidribNormalStrength"), 0f, 1f, new GUIContent("Nervura central (normais)"));
+            EditorGUILayout.Slider(serializedObject.FindProperty("_bladeWidthProfileStrength"), 0f, 1f, new GUIContent("Perfil longitudinal de largura"));
+            EditorGUILayout.Slider(serializedObject.FindProperty("_bladeTipWeightStrength"), 0f, 1f, new GUIContent("Peso da ponta (tombamento)"));
+            EditorGUILayout.Slider(serializedObject.FindProperty("_maturityColorStrength"), 0f, 1f, new GUIContent("Influência cromática/óptica da maturidade"));
             EditorGUI.indentLevel--;
         }
 

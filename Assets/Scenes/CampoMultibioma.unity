@@ -453,6 +453,10 @@ MonoBehaviour:
       _roughness: 0.38
       _anisotropicSpecStrength: 0.55
       _clumpOcclusionStrength: 0.5
+      _youngProportion: 0.25
+      _adultProportion: 0.48
+      _matureProportion: 0.2
+      _dryProportion: 0.07
       _clumpSettings:
         _bladesPerClump: 6
         _clumpRadius: 0.22
@@ -602,6 +606,10 @@ MonoBehaviour:
       _roughness: 0.5
       _anisotropicSpecStrength: 0.42
       _clumpOcclusionStrength: 0.55
+      _youngProportion: 0.15
+      _adultProportion: 0.35
+      _matureProportion: 0.35
+      _dryProportion: 0.15
       _clumpSettings:
         _bladesPerClump: 4
         _clumpRadius: 0.19
@@ -760,6 +768,10 @@ MonoBehaviour:
       _roughness: 0.82
       _anisotropicSpecStrength: 0.12
       _clumpOcclusionStrength: 0.48
+      _youngProportion: 0.05
+      _adultProportion: 0.2
+      _matureProportion: 0.3
+      _dryProportion: 0.45
       _clumpSettings:
         _bladesPerClump: 7
         _clumpRadius: 0.16
@@ -914,6 +926,10 @@ MonoBehaviour:
       _roughness: 0.46
       _anisotropicSpecStrength: 0.36
       _clumpOcclusionStrength: 0.42
+      _youngProportion: 0.35
+      _adultProportion: 0.45
+      _matureProportion: 0.15
+      _dryProportion: 0.05
       _clumpSettings:
         _bladesPerClump: 8
         _clumpRadius: 0.14
@@ -1162,6 +1178,12 @@ MonoBehaviour:
   _ambientOcclusionStrength: 0.65
   _anisotropicIntensity: 1
   _anisotropicShift: 0.15
+  _enableMaturityAndBladeShape: 1
+  _bladeVFoldStrength: 0.55
+  _bladeMidribNormalStrength: 0.6
+  _bladeWidthProfileStrength: 0.65
+  _bladeTipWeightStrength: 0.5
+  _maturityColorStrength: 0.75
   _debugVisualizationMode: 0
   _showChunkBoundsGizmos: 0
   _showDistanceRangesGizmos: 1

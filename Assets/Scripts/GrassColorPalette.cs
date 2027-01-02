@@ -628,6 +628,12 @@ public class GrassSpeciesAppearance
     [Range(0f, 1.5f)] [SerializeField] private float _anisotropicSpecStrength = 0.35f;
     [Range(0f, 1f)] [SerializeField] private float _clumpOcclusionStrength = 0.45f;
 
+    [Header("Maturidade das Folhas (Sprint 15)")]
+    [Range(0f, 1f)] [SerializeField] private float _youngProportion = 0.20f;
+    [Range(0f, 1f)] [SerializeField] private float _adultProportion = 0.45f;
+    [Range(0f, 1f)] [SerializeField] private float _matureProportion = 0.25f;
+    [Range(0f, 1f)] [SerializeField] private float _dryProportion = 0.10f;
+
     [SerializeField] private GrassClumpSettings _clumpSettings = new GrassClumpSettings();
     [SerializeField] private GrassSpeciesHabitatSettings _habitatSettings = new GrassSpeciesHabitatSettings();
 
@@ -724,6 +730,50 @@ public class GrassSpeciesAppearance
         set => _clumpOcclusionStrength = Mathf.Clamp01(value);
     }
 
+    public float YoungProportion
+    {
+        get => Mathf.Clamp01(_youngProportion);
+        set => _youngProportion = Mathf.Clamp01(value);
+    }
+
+    public float AdultProportion
+    {
+        get => Mathf.Clamp01(_adultProportion);
+        set => _adultProportion = Mathf.Clamp01(value);
+    }
+
+    public float MatureProportion
+    {
+        get => Mathf.Clamp01(_matureProportion);
+        set => _matureProportion = Mathf.Clamp01(value);
+    }
+
+    public float DryProportion
+    {
+        get => Mathf.Clamp01(_dryProportion);
+        set => _dryProportion = Mathf.Clamp01(value);
+    }
+
+    /// <summary>
+    /// Retorna os limiares acumulados (CDF) normalizados [tYoung, tAdult, tMature, 1.0]
+    /// para classificação determinística O(1) de maturidade na GPU e CPU.
+    /// </summary>
+    public Vector4 GetNormalizedMaturityThresholds()
+    {
+        float y = Mathf.Max(0f, _youngProportion);
+        float a = Mathf.Max(0f, _adultProportion);
+        float m = Mathf.Max(0f, _matureProportion);
+        float d = Mathf.Max(0f, _dryProportion);
+        float sum = y + a + m + d;
+        if (sum <= 1e-5f)
+            return new Vector4(0f, 1f, 1f, 1f); // fallback neutro: 100% adulta
+        float inv = 1f / sum;
+        float t0 = y * inv;
+        float t1 = (y + a) * inv;
+        float t2 = (y + a + m) * inv;
+        return new Vector4(t0, t1, t2, 1f);
+    }
+
     /// <summary>
     /// Empacota parâmetros ópticos por espécie para _GrassSpeciesLightingParams[i]:
     /// x=translucency, y=roughness, z=anisotropicSpecStrength, w=effectiveClumpDensityAo [0..1].
@@ -805,6 +855,10 @@ public class GrassSpeciesAppearance
                 _roughness = 0.85f;
                 _anisotropicSpecStrength = 0f;
                 _clumpOcclusionStrength = 0.35f;
+                _youngProportion = 0f;
+                _adultProportion = 1f;
+                _matureProportion = 0f;
+                _dryProportion = 0f;
                 break;
             case GrassAppearancePreset.GreenMeadow:
                 _terrainColorInfluence = 0.35f;
@@ -818,6 +872,10 @@ public class GrassSpeciesAppearance
                 _roughness = 0.44f;
                 _anisotropicSpecStrength = 0.42f;
                 _clumpOcclusionStrength = 0.45f;
+                _youngProportion = 0.25f;
+                _adultProportion = 0.50f;
+                _matureProportion = 0.20f;
+                _dryProportion = 0.05f;
                 break;
             case GrassAppearancePreset.DryVegetation:
                 _terrainColorInfluence = 0.25f;
@@ -831,6 +889,10 @@ public class GrassSpeciesAppearance
                 _roughness = 0.78f;
                 _anisotropicSpecStrength = 0.14f;
                 _clumpOcclusionStrength = 0.50f;
+                _youngProportion = 0.05f;
+                _adultProportion = 0.20f;
+                _matureProportion = 0.30f;
+                _dryProportion = 0.45f;
                 break;
             case GrassAppearancePreset.Autumn:
                 _terrainColorInfluence = 0.20f;
@@ -844,6 +906,10 @@ public class GrassSpeciesAppearance
                 _roughness = 0.62f;
                 _anisotropicSpecStrength = 0.24f;
                 _clumpOcclusionStrength = 0.48f;
+                _youngProportion = 0.08f;
+                _adultProportion = 0.27f;
+                _matureProportion = 0.40f;
+                _dryProportion = 0.25f;
                 break;
         }
     }
@@ -869,6 +935,10 @@ public class GrassSpeciesAppearance
             _roughness = _roughness,
             _anisotropicSpecStrength = _anisotropicSpecStrength,
             _clumpOcclusionStrength = _clumpOcclusionStrength,
+            _youngProportion = _youngProportion,
+            _adultProportion = _adultProportion,
+            _matureProportion = _matureProportion,
+            _dryProportion = _dryProportion,
             _clumpSettings = ClumpSettings.Clone(),
             _habitatSettings = HabitatSettings.Clone()
         };
@@ -2011,5 +2081,146 @@ public static class GrassLightingEvaluator
     {
         float t = Mathf.Clamp01((x - edge0) / Mathf.Max(1e-6f, edge1 - edge0));
         return t * t * (3f - 2f * t);
+    }
+}
+
+public enum GrassMaturityStage
+{
+    Young = 0,
+    Adult = 1,
+    Mature = 2,
+    Dry = 3
+}
+
+public struct GrassMaturityProfile
+{
+    public GrassMaturityStage Stage;
+    public float HeightScale;
+    public float WidthScale;
+    public float CurvatureScale;
+    public float TipWeightScale;
+    public float StiffnessDelta;
+    public Vector3 ColorTint;
+    public float SaturationScale;
+    public float TranslucencyScale;
+    public float RoughnessDelta;
+    public float AnisoScale;
+}
+
+/// <summary>
+/// Avaliador determinístico de maturidade e forma da folha (Sprint 15),
+/// espelhando 1:1 as funções HLSL em GrassColorCommon.hlsl e GrassIndirectURP.shader.
+/// A maturidade é derivada exclusivamente de (seed, clumpRandom01, bladeRandom01),
+/// permanecendo 100% estável após recarga, troca de LOD e regeneração regional.
+/// </summary>
+public static class GrassMaturityEvaluator
+{
+    public static float ComputeMaturityHash01(int seed, float clumpRandom01, float bladeRandom01)
+    {
+        float s = (seed & 0x7FFF) * 0.00137f;
+        float v = Mathf.Sin(clumpRandom01 * 127.1f + bladeRandom01 * 311.7f + s * 74.7f) * 43758.5453f;
+        return v - Mathf.Floor(v);
+    }
+
+    public static GrassMaturityStage EvaluateStage(int seed, float clumpRandom01, float bladeRandom01, Vector4 cdfThresholds)
+    {
+        float u = ComputeMaturityHash01(seed, clumpRandom01, bladeRandom01);
+        if (u < cdfThresholds.x) return GrassMaturityStage.Young;
+        if (u < cdfThresholds.y) return GrassMaturityStage.Adult;
+        if (u < cdfThresholds.z) return GrassMaturityStage.Mature;
+        return GrassMaturityStage.Dry;
+    }
+
+    public static GrassMaturityProfile EvaluateProfile(GrassMaturityStage stage)
+    {
+        switch (stage)
+        {
+            case GrassMaturityStage.Young:
+                return new GrassMaturityProfile
+                {
+                    Stage = stage,
+                    HeightScale = 0.72f,
+                    WidthScale = 0.82f,
+                    CurvatureScale = 0.55f,
+                    TipWeightScale = 0.35f,
+                    StiffnessDelta = 0.22f,
+                    ColorTint = new Vector3(1.06f, 1.14f, 0.88f),
+                    SaturationScale = 1.12f,
+                    TranslucencyScale = 1.22f,
+                    RoughnessDelta = -0.08f,
+                    AnisoScale = 1.12f
+                };
+            case GrassMaturityStage.Mature:
+                return new GrassMaturityProfile
+                {
+                    Stage = stage,
+                    HeightScale = 1.16f,
+                    WidthScale = 1.10f,
+                    CurvatureScale = 1.35f,
+                    TipWeightScale = 1.45f,
+                    StiffnessDelta = -0.16f,
+                    ColorTint = new Vector3(1.08f, 1.01f, 0.84f),
+                    SaturationScale = 0.94f,
+                    TranslucencyScale = 0.88f,
+                    RoughnessDelta = 0.08f,
+                    AnisoScale = 0.82f
+                };
+            case GrassMaturityStage.Dry:
+                return new GrassMaturityProfile
+                {
+                    Stage = stage,
+                    HeightScale = 0.94f,
+                    WidthScale = 0.78f,
+                    CurvatureScale = 1.55f,
+                    TipWeightScale = 1.65f,
+                    StiffnessDelta = -0.25f,
+                    ColorTint = new Vector3(1.24f, 1.04f, 0.66f),
+                    SaturationScale = 0.52f,
+                    TranslucencyScale = 0.35f,
+                    RoughnessDelta = 0.28f,
+                    AnisoScale = 0.30f
+                };
+            default: // Adult
+                return new GrassMaturityProfile
+                {
+                    Stage = GrassMaturityStage.Adult,
+                    HeightScale = 1.0f,
+                    WidthScale = 1.0f,
+                    CurvatureScale = 1.0f,
+                    TipWeightScale = 1.0f,
+                    StiffnessDelta = 0f,
+                    ColorTint = Vector3.one,
+                    SaturationScale = 1.0f,
+                    TranslucencyScale = 1.0f,
+                    RoughnessDelta = 0f,
+                    AnisoScale = 1.0f
+                };
+        }
+    }
+
+    /// <summary>
+    /// Variação longitudinal de largura: mantém raiz ancorada em h=0 (1.0),
+    /// produz leve alargamento orgânico na região média-baixa (h~0.32) e afinamento suave até a ponta.
+    /// </summary>
+    public static float EvaluateLongitudinalWidthFactor(float height01, float profileStrength)
+    {
+        float s = Mathf.Clamp01(profileStrength);
+        if (s <= 1e-4f) return 1f;
+        float h = Mathf.Clamp01(height01);
+        float swell = Mathf.Sin(h * Mathf.PI) * (1f - 0.55f * h); // pico em h~0.35, zero em h=0 e h=1
+        float taper = 1f - 0.22f * h * h;
+        return Mathf.Lerp(1f, (1f + 0.28f * swell) * taper, s);
+    }
+
+    /// <summary>
+    /// Deslocamento perpendicular da dobra transversal em V (estritamente 0 na raiz h=0 e na ponta h=1).
+    /// </summary>
+    public static float EvaluateVFoldDisplacement(float acrossSigned, float height01, float bladeWidth, float vFoldStrength)
+    {
+        float s = Mathf.Clamp01(vFoldStrength);
+        if (s <= 1e-4f) return 0f;
+        float h = Mathf.Clamp01(height01);
+        float env = Mathf.Sin(h * Mathf.PI); // 0 na raiz (h=0) e 0 na ponta (h=1)
+        return Mathf.Abs(Mathf.Clamp(acrossSigned, -1f, 1f)) * bladeWidth * 0.28f * s * env;
     }
 }

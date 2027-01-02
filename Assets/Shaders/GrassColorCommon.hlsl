@@ -529,4 +529,147 @@ float3 EvaluateGrassAnisotropicSpecular(
     return specColor * (spec * strength * saturate(shadowAtten) * saturate(occlusion) * distFade * fillAtten);
 }
 
+// =============================================================================
+// Sprint 15: Maturidade deterministica (Jovem/Adulta/Madura/Seca),
+// Dobra transversal em V, Nervura central por normais e Perfil longitudinal
+// =============================================================================
+
+float ComputeGrassMaturityHash01(float seedNorm, float clumpRandom01, float bladeRandom01)
+{
+    return frac(sin(clumpRandom01 * 127.1 + bladeRandom01 * 311.7 + seedNorm * 74.7) * 43758.5453);
+}
+
+// Retorna 0=Young, 1=Adult, 2=Mature, 3=Dry
+float EvaluateGrassMaturityStage(float seedNorm, float clumpRandom01, float bladeRandom01, float4 cdfThresholds)
+{
+    float u = ComputeGrassMaturityHash01(seedNorm, clumpRandom01, bladeRandom01);
+    if (u < cdfThresholds.x) return 0.0;
+    if (u < cdfThresholds.y) return 1.0;
+    if (u < cdfThresholds.z) return 2.0;
+    return 3.0;
+}
+
+void GetGrassMaturityGeometryParams(
+    float stageF,
+    out float outHeightScale,
+    out float outWidthScale,
+    out float outCurvScale,
+    out float outTipWeightScale,
+    out float outStiffnessDelta)
+{
+    if (stageF < 0.5) // Young
+    {
+        outHeightScale = 0.72;
+        outWidthScale = 0.82;
+        outCurvScale = 0.55;
+        outTipWeightScale = 0.35;
+        outStiffnessDelta = 0.22;
+    }
+    else if (stageF < 1.5) // Adult
+    {
+        outHeightScale = 1.0;
+        outWidthScale = 1.0;
+        outCurvScale = 1.0;
+        outTipWeightScale = 1.0;
+        outStiffnessDelta = 0.0;
+    }
+    else if (stageF < 2.5) // Mature
+    {
+        outHeightScale = 1.16;
+        outWidthScale = 1.10;
+        outCurvScale = 1.35;
+        outTipWeightScale = 1.45;
+        outStiffnessDelta = -0.16;
+    }
+    else // Dry
+    {
+        outHeightScale = 0.94;
+        outWidthScale = 0.78;
+        outCurvScale = 1.55;
+        outTipWeightScale = 1.65;
+        outStiffnessDelta = -0.25;
+    }
+}
+
+void ApplyGrassMaturityColorAndOptics(
+    float stageF,
+    float height01,
+    float colorStrength,
+    inout float3 baseColor,
+    inout float spTranslucency,
+    inout float spRoughness,
+    inout float spAniso)
+{
+    float s = saturate(colorStrength);
+    if (s <= 1e-4) return;
+
+    float3 tint = float3(1.0, 1.0, 1.0);
+    float satScale = 1.0;
+    float transScale = 1.0;
+    float roughDelta = 0.0;
+    float anisoScale = 1.0;
+
+    if (stageF < 0.5) // Young
+    {
+        tint = float3(1.06, 1.14, 0.88);
+        satScale = 1.12;
+        transScale = 1.22;
+        roughDelta = -0.08;
+        anisoScale = 1.12;
+    }
+    else if (stageF >= 1.5 && stageF < 2.5) // Mature (ponta levemente aquecida)
+    {
+        float tipMix = smoothstep(0.35, 0.95, saturate(height01));
+        tint = lerp(float3(1.0, 1.0, 1.0), float3(1.10, 1.01, 0.80), tipMix);
+        satScale = lerp(1.0, 0.92, tipMix);
+        transScale = 0.88;
+        roughDelta = 0.08;
+        anisoScale = 0.82;
+    }
+    else if (stageF >= 2.5) // Dry (tom palha fosco)
+    {
+        tint = float3(1.24, 1.04, 0.66);
+        satScale = 0.52;
+        transScale = 0.35;
+        roughDelta = 0.28;
+        anisoScale = 0.30;
+    }
+
+    float luma = dot(baseColor, float3(0.2126, 0.7152, 0.0722));
+    float3 modColor = saturate(lerp(float3(luma, luma, luma), baseColor, satScale) * tint);
+    baseColor = lerp(baseColor, modColor, s);
+    spTranslucency *= lerp(1.0, transScale, s);
+    spRoughness = clamp(spRoughness + roughDelta * s, 0.05, 1.0);
+    spAniso *= lerp(1.0, anisoScale, s);
+}
+
+// Dobra transversal em V + nervura central por normais no fragment shader (zero triangulos extras)
+float3 ApplyGrassMidribAndVFoldNormal(
+    float3 normalWS,
+    float3 tangentWS,
+    float acrossSigned,
+    float height01,
+    float farMask,
+    float fillMask,
+    float midribStrength)
+{
+    float s = saturate(midribStrength) * (1.0 - saturate(farMask) * 0.85) * (1.0 - saturate(fillMask) * 0.80);
+    if (s <= 1e-4)
+        return normalWS;
+
+    float3 sideVec = cross(tangentWS, normalWS);
+    float sideLenSq = dot(sideVec, sideVec);
+    if (sideLenSq <= 1e-6)
+        return normalWS;
+    float3 sideWS = sideVec * rsqrt(sideLenSq);
+
+    // Transicao suave no centro (nervura central) e inclinacao oposta nas duas metades do V
+    float vSlope = clamp(acrossSigned * 3.5, -1.0, 1.0);
+    float midribCrease = exp(-abs(acrossSigned) * 7.0) * 0.28 * sign(acrossSigned);
+    float env = sin(saturate(height01) * 3.14159265);
+    float tilt = (vSlope * 0.42 + midribCrease) * s * env;
+
+    return normalize(normalWS + sideWS * tilt);
+}
+
 #endif

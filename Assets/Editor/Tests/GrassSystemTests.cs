@@ -8963,4 +8963,126 @@ public class GrassSystemTests
             CleanupTestTerrain(terrainGo, td, l0, l1);
         }
     }
+
+    [Test]
+    public void Sprint15_MaturityDistribution_DeterministicFromSeedAndRoot_RespectsConfiguredProportions()
+    {
+        var app = GrassSpeciesAppearance.CreateDefault(GrassAppearancePreset.GreenMeadow);
+        app.YoungProportion = 0.25f;
+        app.AdultProportion = 0.45f;
+        app.MatureProportion = 0.20f;
+        app.DryProportion = 0.10f;
+        Vector4 cdf = app.GetNormalizedMaturityThresholds();
+        Assert.AreEqual(0.25f, cdf.x, 1e-4f);
+        Assert.AreEqual(0.70f, cdf.y, 1e-4f);
+        Assert.AreEqual(0.90f, cdf.z, 1e-4f);
+        Assert.AreEqual(1.00f, cdf.w, 1e-4f);
+
+        // 1. Determinismo absoluto: mesma seed + mesma identidade (clumpRandom01, bladeRandom01) -> sempre mesmo estágio
+        for (int i = 0; i < 200; i++)
+        {
+            float cr = (i * 0.6180339f) % 1f;
+            float br = (i * 0.3819660f) % 1f;
+            var s1 = GrassMaturityEvaluator.EvaluateStage(1337, cr, br, cdf);
+            var s2 = GrassMaturityEvaluator.EvaluateStage(1337, cr, br, cdf);
+            Assert.AreEqual(s1, s2, "Estágio de maturidade deve ser 100% determinístico para a mesma seed e raiz.");
+        }
+
+        // 2. Distribuição estatística sobre 4.000 folhas converge para as proporções configuradas (±3%)
+        int[] counts = new int[4];
+        const int total = 4000;
+        for (int i = 0; i < total; i++)
+        {
+            float cr = ((i * 73856093u) & 0xFFFFu) / 65535f;
+            float br = ((i * 19349663u) & 0xFFFFu) / 65535f;
+            var st = GrassMaturityEvaluator.EvaluateStage(2027, cr, br, cdf);
+            counts[(int)st]++;
+        }
+        Assert.AreEqual(0.25, counts[0] / (double)total, 0.03, "Proporção de folhas jovens deve convergir para 25%.");
+        Assert.AreEqual(0.45, counts[1] / (double)total, 0.03, "Proporção de folhas adultas deve convergir para 45%.");
+        Assert.AreEqual(0.20, counts[2] / (double)total, 0.03, "Proporção de folhas maduras deve convergir para 20%.");
+        Assert.AreEqual(0.10, counts[3] / (double)total, 0.03, "Proporção de folhas secas deve convergir para 10%.");
+    }
+
+    [Test]
+    public void Sprint15_MaturityProfilesAndBladeShape_FixedRoot_VFoldAndLongitudinalWidth()
+    {
+        var young = GrassMaturityEvaluator.EvaluateProfile(GrassMaturityStage.Young);
+        var adult = GrassMaturityEvaluator.EvaluateProfile(GrassMaturityStage.Adult);
+        var mature = GrassMaturityEvaluator.EvaluateProfile(GrassMaturityStage.Mature);
+        var dry = GrassMaturityEvaluator.EvaluateProfile(GrassMaturityStage.Dry);
+
+        // Relação coerente entre maturidade e altura, largura, curvatura, peso da ponta, rigidez e óptica
+        Assert.Less(young.HeightScale, adult.HeightScale);
+        Assert.Greater(mature.HeightScale, adult.HeightScale);
+        Assert.Less(young.CurvatureScale, adult.CurvatureScale);
+        Assert.Less(adult.CurvatureScale, mature.CurvatureScale);
+        Assert.Less(mature.CurvatureScale, dry.CurvatureScale);
+        Assert.Less(young.TipWeightScale, mature.TipWeightScale);
+        Assert.Greater(young.StiffnessDelta, dry.StiffnessDelta);
+        Assert.Greater(young.TranslucencyScale, dry.TranslucencyScale);
+        Assert.Less(young.RoughnessDelta, dry.RoughnessDelta);
+
+        // Dobra transversal em V: estritamente 0 na raiz (h=0) e na ponta (h=1), positiva nas bordas intermediárias
+        Assert.AreEqual(0f, GrassMaturityEvaluator.EvaluateVFoldDisplacement(-1f, 0f, 0.08f, 1f), 1e-6f, "Raiz deve permanecer estritamente fixa (V-fold = 0 em h=0).");
+        Assert.AreEqual(0f, GrassMaturityEvaluator.EvaluateVFoldDisplacement(1f, 1f, 0.08f, 1f), 1e-5f, "Ponta deve fechar suavemente (V-fold = 0 em h=1).");
+        Assert.AreEqual(0f, GrassMaturityEvaluator.EvaluateVFoldDisplacement(0f, 0.5f, 0.08f, 1f), 1e-6f, "Nervura central (across=0) não desloca.");
+        Assert.Greater(GrassMaturityEvaluator.EvaluateVFoldDisplacement(1f, 0.5f, 0.08f, 1f), 0.005f, "Bordas intermediárias devem apresentar dobra em V positiva.");
+
+        // Variação longitudinal de largura: raiz fixa em 1.0, leve alargamento em h=0.35 e afinamento na ponta
+        Assert.AreEqual(1f, GrassMaturityEvaluator.EvaluateLongitudinalWidthFactor(0f, 1f), 1e-5f, "Raiz (h=0) deve preservar largura nominal.");
+        Assert.Greater(GrassMaturityEvaluator.EvaluateLongitudinalWidthFactor(0.35f, 1f), 1.05f, "Região média-baixa deve apresentar leve alargamento orgânico.");
+        Assert.Less(GrassMaturityEvaluator.EvaluateLongitudinalWidthFactor(1f, 1f), 0.85f, "Ponta deve afinar suavemente.");
+    }
+
+    [Test]
+    public void Sprint15_ControllerSync_MaturityAndBladeShape_InvarianceAcrossReloadAndLod()
+    {
+        CreateTestTerrain(Vector3.zero, new Vector3(64f, 8f, 64f), out var terrainGo, out var terrain, out var td, out var l0, out var l1);
+        try
+        {
+            GrassGenerationController ctrl = terrainGo.AddComponent<GrassGenerationController>();
+            ctrl.InjectDefaultTestData();
+            ctrl.SetMaturityAndBladeShapeEnabled(true);
+            Assert.IsTrue(ctrl.EnableMaturityAndBladeShape);
+            ctrl.SetMaturityAndBladeShapeEnabled(false);
+            Assert.IsFalse(ctrl.EnableMaturityAndBladeShape);
+
+            // Verifica invariância de identidade de maturidade para os mesmos tufos em dois LODs / após recarga
+            var proc = new TerrainDataProcessor();
+            Assert.IsTrue(proc.TryInitialize(terrain));
+            var layers = new List<GrassLayerConfig> { new GrassLayerConfig(0, true) };
+            var species = new List<BladeType> { new BladeType("MatSp", new Vector2(0.06f, 0.7f), 5f, null) };
+            var settings = new GrassDistributionSettings
+            {
+                ChunkSize = 32, GrassDensity = 2, TargetBladesPerSquareMeter = 6f,
+                DistributionMode = GrassDistributionMode.Clumps, DistributionVersion = GrassDistributionVersion.ProgressiveV2,
+                NoiseSpaceMode = GrassNoiseSpaceMode.WorldMeters, MinimumAcceptableNoise = 0f, Seed = 4242
+            };
+            var samplerA = new GrassDistributionSampler(proc, layers, species, settings);
+            var samplerB = new GrassDistributionSampler(proc, layers, species, settings);
+            var listA = new List<GrassBladeSample>();
+            var listB = new List<GrassBladeSample>();
+            samplerA.SampleChunkProgressive(0, 0, 32, 0f, 1f, listA, out _, out _);
+            samplerB.SampleChunkProgressive(0, 0, 32, 0f, 0.5f, listB, out _, out _); // subconjunto LOD 50%
+            Assert.Greater(listB.Count, 50);
+            var mapA = new Dictionary<(int cx, int cz, int att), GrassBladeSample>(listA.Count);
+            for (int i = 0; i < listA.Count; i++)
+                mapA[(listA[i].SourceCellX, listA[i].SourceCellZ, listA[i].SourceAttemptIndex)] = listA[i];
+
+            Vector4 cdf = species[0].Appearance.GetNormalizedMaturityThresholds();
+            for (int i = 0; i < listB.Count; i++)
+            {
+                var key = (listB[i].SourceCellX, listB[i].SourceCellZ, listB[i].SourceAttemptIndex);
+                Assert.IsTrue(mapA.TryGetValue(key, out GrassBladeSample sampleA), $"Raiz {key} do LOD 50% deve existir no LOD 100%.");
+                var stA = GrassMaturityEvaluator.EvaluateStage(4242, sampleA.BladeRandom01, 0.37f, cdf);
+                var stB = GrassMaturityEvaluator.EvaluateStage(4242, listB[i].BladeRandom01, 0.37f, cdf);
+                Assert.AreEqual(stA, stB, "Mesma raiz deve manter exatamente a mesma maturidade entre LOD 100% e LOD 50% (subconjunto aninhado).");
+            }
+        }
+        finally
+        {
+            CleanupTestTerrain(terrainGo, td, l0, l1);
+        }
+    }
 }

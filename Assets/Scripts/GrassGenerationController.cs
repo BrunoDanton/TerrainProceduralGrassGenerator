@@ -120,6 +120,14 @@ public class GrassGenerationController : MonoBehaviour
     [Range(0f, 2f)] [SerializeField] private float _anisotropicIntensity = 1.0f;
     [Range(-0.5f, 0.5f)] [SerializeField] private float _anisotropicShift = 0.15f;
 
+    [Header("Forma e Maturidade das Folhas (Sprint 15)")]
+    [SerializeField] private bool _enableMaturityAndBladeShape = true;
+    [Range(0f, 1f)] [SerializeField] private float _bladeVFoldStrength = 0.55f;
+    [Range(0f, 1f)] [SerializeField] private float _bladeMidribNormalStrength = 0.60f;
+    [Range(0f, 1f)] [SerializeField] private float _bladeWidthProfileStrength = 0.65f;
+    [Range(0f, 1f)] [SerializeField] private float _bladeTipWeightStrength = 0.50f;
+    [Range(0f, 1f)] [SerializeField] private float _maturityColorStrength = 0.75f;
+
     [Header("Diagnóstico")]
     [SerializeField] private GrassDebugVisualizationMode _debugVisualizationMode = GrassDebugVisualizationMode.None;
     [SerializeField] private bool _showChunkBoundsGizmos = false;
@@ -197,6 +205,9 @@ public class GrassGenerationController : MonoBehaviour
     private static readonly int _grassLightingParamsId = Shader.PropertyToID("_GrassLightingParams");
     private static readonly int _grassLightingParams2Id = Shader.PropertyToID("_GrassLightingParams2");
     private static readonly int _grassTranslucencyTintId = Shader.PropertyToID("_GrassTranslucencyTint");
+    private static readonly int _speciesMaturityParamsId = Shader.PropertyToID("_GrassSpeciesMaturityParams");
+    private static readonly int _grassMaturityParamsId = Shader.PropertyToID("_GrassMaturityParams");
+    private static readonly int _grassMaturityParams2Id = Shader.PropertyToID("_GrassMaturityParams2");
 
     private static readonly int _terrainColorMapId = Shader.PropertyToID("_TerrainColorMap");
     private static readonly int _hasTerrainColorMapId = Shader.PropertyToID("_HasTerrainColorMap");
@@ -335,6 +346,7 @@ public class GrassGenerationController : MonoBehaviour
     private readonly GrassTrailMapSystem _trailMapSystem = new GrassTrailMapSystem();
     private readonly Vector4[] _speciesTrailParamsBuffer = new Vector4[GrassPaletteLutBuilder.MaxSupportedSpecies];
     private readonly Vector4[] _speciesLightingParamsBuffer = new Vector4[GrassPaletteLutBuilder.MaxSupportedSpecies];
+    private readonly Vector4[] _speciesMaturityParamsBuffer = new Vector4[GrassPaletteLutBuilder.MaxSupportedSpecies];
     private readonly Vector4[] _interactorPrevPosBuffer = new Vector4[GrassInteractionManager.MaxGpuInteractors];
     private readonly GrassInteractor[] _selectedInteractorsBuffer = new GrassInteractor[GrassInteractionManager.MaxGpuInteractors];
     // Buffers pré-alocados para até 128 interatores no Compute Shader particionado em tiles (0 B GC/frame)
@@ -404,6 +416,19 @@ public class GrassGenerationController : MonoBehaviour
     public void SetEnhancedLightingEnabled(bool enabled)
     {
         _enableEnhancedLighting = enabled;
+        SyncShaderProperties();
+    }
+
+    public bool EnableMaturityAndBladeShape => _enableMaturityAndBladeShape;
+    public float BladeVFoldStrength => Mathf.Clamp01(_bladeVFoldStrength);
+    public float BladeMidribNormalStrength => Mathf.Clamp01(_bladeMidribNormalStrength);
+    public float BladeWidthProfileStrength => Mathf.Clamp01(_bladeWidthProfileStrength);
+    public float BladeTipWeightStrength => Mathf.Clamp01(_bladeTipWeightStrength);
+    public float MaturityColorStrength => Mathf.Clamp01(_maturityColorStrength);
+
+    public void SetMaturityAndBladeShapeEnabled(bool enabled)
+    {
+        _enableMaturityAndBladeShape = enabled;
         SyncShaderProperties();
     }
     public float StreamingPreloadRadius => _streamingPreloadRadius;
@@ -2239,14 +2264,27 @@ public class GrassGenerationController : MonoBehaviour
                 );
                 _speciesTrailParamsBuffer[i] = cs.GetTrailRecoveryParamsVector();
                 _speciesLightingParamsBuffer[i] = _bladeTypesList[i].Appearance.GetLightingParamsVector();
+                _speciesMaturityParamsBuffer[i] = _bladeTypesList[i].Appearance.GetNormalizedMaturityThresholds();
             }
             else
             {
                 _speciesShapeParamsBuffer[i] = Vector4.zero;
                 _speciesTrailParamsBuffer[i] = new Vector4(6.0f, 0.45f, 0.65f, 0.40f);
                 _speciesLightingParamsBuffer[i] = new Vector4(0.55f, 0.52f, 0.35f, 0.35f);
+                _speciesMaturityParamsBuffer[i] = new Vector4(0.20f, 0.65f, 0.90f, 1.0f);
             }
         }
+
+        Vector4 maturityParams = new Vector4(
+            _enableMaturityAndBladeShape ? 1f : 0f,
+            Mathf.Clamp01(_bladeVFoldStrength),
+            Mathf.Clamp01(_bladeMidribNormalStrength),
+            Mathf.Clamp01(_bladeWidthProfileStrength));
+        Vector4 maturityParams2 = new Vector4(
+            Mathf.Clamp01(_bladeTipWeightStrength),
+            Mathf.Clamp01(_maturityColorStrength),
+            (_randomSeed & 0x7FFF) * 0.00137f,
+            0f);
 
         Vector4 lightingParams = new Vector4(
             _enableEnhancedLighting ? 1f : 0f,
@@ -2289,6 +2327,9 @@ public class GrassGenerationController : MonoBehaviour
                 mpb.SetVector(_grassLightingParamsId, lightingParams);
                 mpb.SetVector(_grassLightingParams2Id, lightingParams2);
                 mpb.SetVector(_grassTranslucencyTintId, translucencyTintVec);
+                mpb.SetVectorArray(_speciesMaturityParamsId, _speciesMaturityParamsBuffer);
+                mpb.SetVector(_grassMaturityParamsId, maturityParams);
+                mpb.SetVector(_grassMaturityParams2Id, maturityParams2);
                 mpb.SetFloat(_widthCompensationEnabledId, _widthCompensationEnabled ? 1f : 0f);
                 mpb.SetFloat(_maxWidthMultiplierId, _maxWidthMultiplier);
                 mpb.SetFloat(_lodWidthCurveCountId, widthCurveCount);
@@ -2694,6 +2735,17 @@ public class GrassGenerationController : MonoBehaviour
             0f, 0f));
         Color tintLinMat = _translucencyTint.linear;
         mat.SetVector(_grassTranslucencyTintId, new Vector4(tintLinMat.r, tintLinMat.g, tintLinMat.b, 1f));
+        mat.SetVectorArray(_speciesMaturityParamsId, _speciesMaturityParamsBuffer);
+        mat.SetVector(_grassMaturityParamsId, new Vector4(
+            _enableMaturityAndBladeShape ? 1f : 0f,
+            Mathf.Clamp01(_bladeVFoldStrength),
+            Mathf.Clamp01(_bladeMidribNormalStrength),
+            Mathf.Clamp01(_bladeWidthProfileStrength)));
+        mat.SetVector(_grassMaturityParams2Id, new Vector4(
+            Mathf.Clamp01(_bladeTipWeightStrength),
+            Mathf.Clamp01(_maturityColorStrength),
+            (_randomSeed & 0x7FFF) * 0.00137f,
+            0f));
         mat.SetFloat(_widthCompensationEnabledId, _widthCompensationEnabled ? 1f : 0f);
         mat.SetFloat(_maxWidthMultiplierId, _maxWidthMultiplier);
         mat.SetFloat(_lodWidthCurveCountId, widthCurveCount);

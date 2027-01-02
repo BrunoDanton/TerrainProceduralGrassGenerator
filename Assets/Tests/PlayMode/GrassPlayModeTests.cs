@@ -2471,6 +2471,100 @@ public class GrassPlayModeTests
         }
     }
 
+    [UnityTest]
+    public IEnumerator Sprint15_PlayMode_GpuMaturityAndVFold_ModifiesSilhouetteAndPreservesReloadIdentity()
+    {
+        CreateSlopedDisplacedTerrain(
+            Vector3.zero,
+            new Vector3(128f, 12f, 128f),
+            out var terrainGo, out var terrain, out var td, out var layers, out var texs);
+
+        GameObject camGo = new GameObject("Sprint15_ShapeCam");
+        GameObject lightGo = new GameObject("Sprint15_ShapeSun");
+        RenderTexture rt = new RenderTexture(256, 144, 24, RenderTextureFormat.ARGB32);
+        Texture2D texOff = new Texture2D(256, 144, TextureFormat.RGB24, false);
+        Texture2D texOn1 = new Texture2D(256, 144, TextureFormat.RGB24, false);
+        Texture2D texOn2 = new Texture2D(256, 144, TextureFormat.RGB24, false);
+
+        try
+        {
+            RenderSettings.ambientMode = UnityEngine.Rendering.AmbientMode.Flat;
+            RenderSettings.ambientLight = new Color(0.24f, 0.26f, 0.24f, 1f);
+
+            Light sun = lightGo.AddComponent<Light>();
+            sun.type = LightType.Directional;
+            sun.intensity = 1.6f;
+            lightGo.transform.rotation = Quaternion.Euler(28f, 130f, 0f);
+
+            Camera cam = camGo.AddComponent<Camera>();
+            cam.clearFlags = CameraClearFlags.SolidColor;
+            cam.backgroundColor = Color.black;
+            float gy = terrain.SampleHeight(new Vector3(32f, 0f, 44f));
+            float gyLook = terrain.SampleHeight(new Vector3(32f, 0f, 52f));
+            cam.transform.position = new Vector3(32f, gy + 1.8f, 44f);
+            cam.transform.LookAt(new Vector3(32f, gyLook + 0.35f, 52f));
+            terrain.drawHeightmap = false;
+
+            GrassGenerationController ctrl = terrainGo.AddComponent<GrassGenerationController>();
+            ctrl.InjectDefaultTestData();
+            ctrl.SetReferenceCamera(cam);
+            var bf = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
+            typeof(GrassGenerationController).GetField("_renderingMode", bf)?.SetValue(ctrl, GrassRenderingMode.IndirectInstanced);
+            typeof(GrassGenerationController).GetField("_instanceFormat", bf)?.SetValue(ctrl, GrassInstanceFormat.Compact16Bytes);
+            typeof(GrassGenerationController).GetField("_colorSourceMode", bf)?.SetValue(ctrl, GrassColorSourceMode.PalettePlusTerrain);
+            typeof(GrassGenerationController).GetField("_enableProximityStreaming", bf)?.SetValue(ctrl, false);
+            typeof(GrassGenerationController).GetField("_minimumAcceptableNoise", bf)?.SetValue(ctrl, 0f);
+            ctrl.SetWindRuntime(false, 0f);
+            ctrl.SetEnhancedLightingEnabled(true);
+            ctrl.GenerateGrass();
+            yield return null;
+
+            // 1. OFF (pré-Sprint 15)
+            ctrl.SetMaturityAndBladeShapeEnabled(false);
+            yield return null;
+            CaptureCameraToTexture(cam, rt, texOff);
+
+            // 2. ON (Sprint 15)
+            ctrl.SetMaturityAndBladeShapeEnabled(true);
+            yield return null;
+            CaptureCameraToTexture(cam, rt, texOn1);
+
+            // 3. Regenera completamente (simula recarga) com mesma seed -> deve produzir imagem idêntica!
+            ctrl.GenerateGrass();
+            yield return null;
+            CaptureCameraToTexture(cam, rt, texOn2);
+
+            Color32[] pxOff = texOff.GetPixels32();
+            Color32[] pxOn1 = texOn1.GetPixels32();
+            Color32[] pxOn2 = texOn2.GetPixels32();
+            int changedOffVsOn = 0;
+            int changedAfterReload = 0;
+            for (int i = 0; i < pxOff.Length; i++)
+            {
+                int d1 = Mathf.Abs(pxOff[i].r - pxOn1[i].r) + Mathf.Abs(pxOff[i].g - pxOn1[i].g) + Mathf.Abs(pxOff[i].b - pxOn1[i].b);
+                if (d1 > 10) changedOffVsOn++;
+                int d2 = Mathf.Abs(pxOn1[i].r - pxOn2[i].r) + Mathf.Abs(pxOn1[i].g - pxOn2[i].g) + Mathf.Abs(pxOn1[i].b - pxOn2[i].b);
+                if (d2 > 2) changedAfterReload++;
+            }
+
+            Assert.Greater(changedOffVsOn, 100,
+                $"Maturidade + dobra em V + variação longitudinal devem alterar visivelmente silhueta/cor na GPU (changed={changedOffVsOn}).");
+            Assert.AreEqual(0, changedAfterReload,
+                $"Recarga completa com mesma seed deve preservar 100% a identidade de maturidade e silhueta (changedAfterReload={changedAfterReload}).");
+        }
+        finally
+        {
+            if (terrain != null) terrain.drawHeightmap = true;
+            Object.Destroy(rt);
+            Object.Destroy(texOff);
+            Object.Destroy(texOn1);
+            Object.Destroy(texOn2);
+            Object.Destroy(lightGo);
+            Object.Destroy(camGo);
+            DestroyTerrainBundle(terrainGo, td, layers, texs);
+        }
+    }
+
     private static void CaptureCameraToTexture(Camera cam, RenderTexture rt, Texture2D dst)
     {
         RenderTexture prevTarget = cam.targetTexture;
